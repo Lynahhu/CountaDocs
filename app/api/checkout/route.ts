@@ -1,8 +1,10 @@
 import { NextResponse } from "next/server";
+import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
+import { resolveTrustedOrigin } from "@/lib/security";
 
 const priceCache: Record<string, string> = {};
 
-const PLAN_PRICES: Record<string, { monthly: number; yearly: number }> = {
+const PLAN_PRICES: Record<"starter" | "pro", { monthly: number; yearly: number }> = {
   starter: { monthly: 1500, yearly: 15000 },
   pro: { monthly: 3500, yearly: 35000 },
 };
@@ -73,6 +75,15 @@ async function getOrCreatePrice(apiUrl: string, secretKey: string, planName: str
 
 export async function POST(request: Request) {
   try {
+    const ip = getClientIp(request);
+    const rate = checkRateLimit("checkout-national", ip, 15, 10 * 60 * 1000);
+    if (!rate.allowed) {
+      return NextResponse.json(
+        { error: "Too many checkout attempts. Please wait a moment and try again." },
+        { status: 429, headers: { "Retry-After": String(rate.retryAfterSeconds) } }
+      );
+    }
+
     const { secretKey, apiUrl } = getChargilyConfig();
 
     if (!secretKey) {
@@ -82,24 +93,30 @@ export async function POST(request: Request) {
       );
     }
 
-    const body = await request.json().catch(() => ({}));
-    const plan = (body.plan || "starter") as "starter" | "pro";
-    const billingCycle = (body.billingCycle || "monthly") as "monthly" | "yearly";
-    const locale = (body.locale || "fr") as "ar" | "fr" | "en";
-    const paymentMethod = body.paymentMethod === "cib" ? "cib" : "edahabia";
+    const body = await request.json().catch(() => null);
+    if (!body || typeof body !== "object") {
+      return NextResponse.json({ error: "Invalid request payload" }, { status: 400 });
+    }
 
-    const planConfig = PLAN_PRICES[plan] || PLAN_PRICES.starter;
+    const rawPlan = String((body as Record<string, unknown>).plan || "starter");
+    const rawBilling = String((body as Record<string, unknown>).billingCycle || "monthly");
+    const locale = String((body as Record<string, unknown>).locale || "fr");
+    const paymentMethod = (body as Record<string, unknown>).paymentMethod === "cib" ? "cib" : "edahabia";
+
+    if (rawPlan !== "starter" && rawPlan !== "pro") {
+      return NextResponse.json({ error: "Invalid subscription plan" }, { status: 400 });
+    }
+    if (rawBilling !== "monthly" && rawBilling !== "yearly") {
+      return NextResponse.json({ error: "Invalid billing cycle" }, { status: 400 });
+    }
+
+    const plan = rawPlan;
+    const billingCycle = rawBilling;
+    const planConfig = PLAN_PRICES[plan];
     const amount = billingCycle === "yearly" ? planConfig.yearly : planConfig.monthly;
     const planLabel = `${plan} (${billingCycle})`;
 
-    const host = request.headers.get("host") || "localhost:3000";
-    const protocol = host.startsWith("localhost") || host.startsWith("127.0.0.1") ? "http" : "https";
-    const origin =
-      request.headers.get("origin") ||
-      process.env.NEXT_PUBLIC_APP_URL ||
-      `${protocol}://${host}`;
-
-    const cleanOrigin = origin.replace(/\/+$/, "");
+    const cleanOrigin = resolveTrustedOrigin(request);
 
     // Get or create price in Chargily
     const priceId = await getOrCreatePrice(apiUrl, secretKey, planLabel, amount);

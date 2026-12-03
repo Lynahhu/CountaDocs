@@ -5,24 +5,34 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { getCountries, getCountryCallingCode, parsePhoneNumberFromString, type CountryCode } from "libphonenumber-js";
 import type { User } from "@supabase/supabase-js";
+import QRCode from "qrcode";
 import { getSupabaseClient } from "@/lib/supabase";
 
 type RequestStatus = "Awaiting client action" | "Reminder sent";
 type Locale = "en" | "fr" | "ar";
 type Screen = "landing" | "plans" | "checkout" | "auth" | "app";
-type AuthMode = "signup" | "login" | "reset";
+type AuthMode = "signup" | "login";
 type BillingCycle = "monthly" | "yearly";
 type Greeting = "Good morning" | "Good afternoon" | "Good evening";
 type PlanId = "starter" | "pro";
 type DocumentRequest = {
-  id: number;
+  id: string;
+  clientId: string;
   client: string;
   service: string;
   progress: number;
   status: RequestStatus;
   detail?: string;
 };
-type DocumentCategory = "bank_statements" | "invoices" | "tax_forms" | "payroll" | "receipts" | "other";
+type DocumentCategory = string;
+type DocumentTypeColor = "teal" | "blue" | "violet" | "amber";
+type DocumentTypeOption = {
+  value: string;
+  label: string;
+  description?: string;
+  color?: DocumentTypeColor;
+  isDefault?: boolean;
+};
 type ClientDocument = {
   id: string;
   clientId: string;
@@ -102,29 +112,69 @@ type StoredClientMessage = {
   forwarded_from_message_id: string | null;
   pinned_at: string | null;
 };
-type View = "Dashboard" | "Clients" | "Messages" | "Documents" | "Templates" | "Settings";
+type View = "Dashboard" | "Clients" | "Messages" | "Documents" | "Document Types" | "Settings";
 
 const phoneCountries = getCountries()
   .map((country) => ({ country, callingCode: getCountryCallingCode(country) }))
   .sort((a, b) => b.callingCode.length - a.callingCode.length);
 
-const documentCategoryOptions: { value: DocumentCategory | "all"; label: string }[] = [
-  { value: "all", label: "All" },
-  { value: "bank_statements", label: "Bank Statements" },
-  { value: "invoices", label: "Invoices" },
-  { value: "tax_forms", label: "Tax Forms" },
-  { value: "payroll", label: "Payroll" },
-  { value: "receipts", label: "Receipts" },
-  { value: "other", label: "Other" },
+const documentTypeColors: DocumentTypeColor[] = ["teal", "blue", "violet", "amber"];
+const defaultDocumentTypes: DocumentTypeOption[] = [
+  { value: "bank_statements", label: "Bank Statements", description: "Monthly bank account statements and transaction summaries.", color: "teal", isDefault: true },
+  { value: "invoices", label: "Invoices", description: "Sales invoices, supplier bills, and credit notes.", color: "blue", isDefault: true },
+  { value: "tax_forms", label: "Tax Forms", description: "Tax declarations, filings, and official tax notices.", color: "violet", isDefault: true },
+  { value: "payroll", label: "Payroll", description: "Employee payslips, timesheets, and social contributions.", color: "amber", isDefault: true },
+  { value: "receipts", label: "Receipts", description: "Expense receipts, proof of payment, and petty cash.", color: "teal", isDefault: true },
+  { value: "other", label: "Other", description: "Additional supporting documents and miscellaneous files.", color: "blue", isDefault: true },
 ];
-const documentCategoryLabels: Record<DocumentCategory, string> = {
-  bank_statements: "Bank Statements",
-  invoices: "Invoices",
-  tax_forms: "Tax Forms",
-  payroll: "Payroll",
-  receipts: "Receipts",
-  other: "Other",
-};
+const defaultDocumentTypesByValue = new Map(defaultDocumentTypes.map((item) => [item.value, item]));
+const defaultDocumentTypeLabels: Record<string, string> = Object.fromEntries(
+  defaultDocumentTypes.map((item) => [item.value, item.label]),
+);
+
+function createDocumentTypeValue(label: string, existing: DocumentTypeOption[]) {
+  const asciiSlug = label
+    .trim()
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "");
+  const base = asciiSlug || "custom_type";
+  if (!existing.some((item) => item.value === base)) return base;
+  let suffix = 2;
+  while (existing.some((item) => item.value === `${base}_${suffix}`)) suffix += 1;
+  return `${base}_${suffix}`;
+}
+
+function readDocumentTypes(userId: string): DocumentTypeOption[] {
+  try {
+    const stored = window.localStorage.getItem(`autolyn-document-types-${userId}`);
+    if (stored === null) return defaultDocumentTypes;
+    const parsed: unknown = JSON.parse(stored);
+    if (!Array.isArray(parsed)) return defaultDocumentTypes;
+    const valid = parsed
+      .filter((item): item is DocumentTypeOption => (
+        Boolean(item)
+        && typeof item === "object"
+        && typeof (item as DocumentTypeOption).value === "string"
+        && (item as DocumentTypeOption).value.trim().length > 0
+        && typeof (item as DocumentTypeOption).label === "string"
+        && (item as DocumentTypeOption).label.trim().length > 0
+      ))
+      .map((item, index) => {
+        const defaults = defaultDocumentTypesByValue.get(item.value);
+        return {
+          ...item,
+          description: typeof item.description === "string" ? item.description : defaults?.description,
+          color: item.color ?? defaults?.color ?? documentTypeColors[index % documentTypeColors.length],
+        };
+      });
+    return valid;
+  } catch {
+    return defaultDocumentTypes;
+  }
+}
 
 function flagForCountry(country: CountryCode) {
   return String.fromCodePoint(...Array.from(country, (letter) => 127397 + letter.charCodeAt(0)));
@@ -202,7 +252,9 @@ function isMissingInteractiveMessageColumns(error: { message: string }) {
 }
 
 function documentCategoryFromDatabase(category: string): DocumentCategory {
-  return category === "Other" ? "other" : documentCategoryLabels[category as DocumentCategory] ? category as DocumentCategory : "other";
+  const trimmed = category.trim();
+  if (!trimmed || trimmed === "Other") return "other";
+  return trimmed;
 }
 
 function isMissingClientDocumentCategory(error: { code?: string; message: string }) {
@@ -310,6 +362,24 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
     All: "Tout", "All Clients": "Tous les clients", "Bank Statements": "Relevés bancaires",
     Invoices: "Factures", "Tax Forms": "Formulaires fiscaux", Payroll: "Paie", Receipts: "Reçus", Other: "Autre",
     "Search documents...": "Rechercher des documents...", "Upload document": "Téléverser un document",
+    "New document type...": "Nouveau type de document...",
+    Add: "Ajouter", "This document type already exists.": "Ce type de document existe déjà.",
+    "Document types": "Types de documents", "Document Types": "Types de documents", "Added document types": "Types ajoutés",
+    "Add type": "Ajouter un type", "Add document type": "Ajouter un type de document",
+    "Delete document type": "Supprimer le type de document", "Delete type": "Supprimer le type",
+    "Use type": "Utiliser ce type", document: "document", "Type name": "Nom du type",
+    Description: "Description", Optional: "Optionnel", "Custom document type.": "Type de document personnalisé.",
+    "e.g. Balance sheet": "Ex. Bilan annuel", "e.g. Annual balance sheet and notes.": "Ex. Bilan financier annuel et annexes.",
+    "Create and manage document types for your client requests and uploads.": "Créez et gérez les types de documents pour vos demandes et dépôts clients.",
+    "Add a new document type for your requests and uploads.": "Ajoutez un nouveau type de document pour vos demandes et dépôts.",
+    "Existing uploaded files will remain accessible under All.": "Les fichiers déjà téléversés resteront accessibles sous Tout.",
+    "No document types yet. Click Add type to create one.": "Aucun type de document pour le moment. Cliquez sur Ajouter un type pour en créer un.",
+    "Monthly bank account statements and transaction summaries.": "Relevés bancaires mensuels et récapitulatifs des opérations.",
+    "Sales invoices, supplier bills, and credit notes.": "Factures de vente, factures fournisseurs et avoirs.",
+    "Tax declarations, filings, and official tax notices.": "Déclarations fiscales, dépôts et avis officiels.",
+    "Employee payslips, timesheets, and social contributions.": "Fiches de paie, feuilles de temps et cotisations sociales.",
+    "Expense receipts, proof of payment, and petty cash.": "Reçus de dépenses, justificatifs de paiement et petite caisse.",
+    "Additional supporting documents and miscellaneous files.": "Pièces justificatives complémentaires et fichiers divers.",
     "Select a client": "Sélectionner un client", "No documents found": "Aucun document trouvé",
     "Could not load documents.": "Impossible de charger les documents.", "Document uploaded successfully.": "Document téléversé.",
     "Share link copied. It expires in 1 hour.": "Lien copié. Il expire dans une heure.",
@@ -325,17 +395,16 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
     "New request": "Nouvelle demande", "Workspace overview": "Aperçu de l’espace", "Active requests": "Demandes actives",
     "from last month": "par rapport au mois dernier", "Pending uploads": "Documents en attente", Across: "Pour",
     "4 clients": "4 clients", "Documents received": "Documents reçus", "this month": "ce mois-ci",
-    "Waiting on clients": "En attente des clients", "Needs your attention": "À traiter", "Client document requests": "Demandes de documents clients",
+    "Waiting on clients": "En attente des clients", "Needs your attention": "À traiter", "No uploads yet": "Aucun dépôt pour le moment", "Awaiting first upload": "En attente d’un premier dépôt", "All clients up to date": "Tous les clients sont à jour", From: "De", client: "client", "Client document requests": "Demandes de documents clients",
     "Keep your client work moving forward.": "Faites avancer le travail de vos clients.", "View all": "Tout voir",
     "Document activity": "Activité des documents", "Reminder sent": "Rappel envoyé",
     "Awaiting client action": "En attente du client", "complete": "terminé", "More options for": "Plus d’options pour",
-    "Open": "Ouvrir", "No requests match": "Aucune demande ne correspond à", "Review file": "Examiner le fichier",
+    "Open": "Ouvrir", "No requests match": "Aucune demande ne correspond à", "No active client requests yet.": "Aucune demande client active pour le moment.", "Review file": "Examiner le fichier",
     "No uploads match": "Aucun document ne correspond à", "Showing": "Affichage de", "active requests": "demandes actives",
     "recent uploads": "documents récents", "See all activity": "Voir toute l’activité", "Recent activity": "Activité récente",
     "The latest updates from your workspace.": "Les dernières nouveautés de votre espace.", "More activity options": "Plus d’options d’activité",
     "uploaded": "a téléversé", "12 minutes ago": "il y a 12 minutes", "Reminder sent to": "Rappel envoyé à",
     "1 hour ago": "il y a 1 heure", "completed": "a terminé", "Payroll documents": "Documents de paie", Yesterday: "Hier",
-    "A LITTLE TIP": "PETIT CONSEIL", "Less chasing,": "Moins de relances,", "more accounting.": "plus de comptabilité.",
     "Set up a request template once and reuse it for every client.": "Créez un modèle de demande et réutilisez-le pour chaque client.",
     "Explore templates": "Découvrir les modèles", "YOUR WORKSPACE": "VOTRE ESPACE", "Manage your client relationships and their documents.": "Gérez vos clients et leurs documents.",
     "Your clients": "Vos clients", "client workspaces": "espaces clients", request: "demande", requests: "demandes",
@@ -408,6 +477,28 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
     "Simple client document management": "Gestion simple des documents clients",
     "Create your workspace": "Créer votre espace",
     "Welcome back": "Ravi de vous revoir",
+    "Enter your email and we’ll send you a 6-digit verification code.": "Saisissez votre e-mail et nous vous enverrons un code de vérification à 6 chiffres.",
+    "Enter the 6-digit code sent to your email.": "Saisissez le code à 6 chiffres envoyé à votre e-mail.",
+    "A 6-digit verification code has been sent to your email.": "Un code de vérification à 6 chiffres a été envoyé à votre e-mail.",
+    "No account found with this email. Please sign up first.": "Aucun compte trouvé avec cet e-mail. Veuillez d’abord vous inscrire.",
+    "Invalid or expired 6-digit code. Please check and try again.": "Code à 6 chiffres invalide ou expiré. Vérifiez et réessayez.",
+    "6-digit verification code": "Code de vérification à 6 chiffres",
+    "Change email": "Changer d’e-mail",
+    "Check your inbox or spam folder.": "Vérifiez votre boîte de réception ou vos spams.",
+    "Resend code": "Renvoyer le code",
+    "Resend in": "Renvoyer dans",
+    "Send 6-digit code": "Envoyer le code à 6 chiffres",
+    "Verify & sign in": "Vérifier et se connecter",
+    "Verify & create workspace": "Vérifier et créer l’espace",
+    "Secured by email verification · Authentication powered by Supabase.": "Sécurisé par vérification e-mail · Authentification par Supabase.",
+    "Client Access Password & QR Code": "Mot de passe d’accès client et code QR",
+    "Permanent credentials for your clients to enter or scan in the CountaDocs app. They never expire.": "Identifiants permanents à saisir ou scanner par vos clients dans l’application CountaDocs. Ils n’expirent jamais.",
+    "Access Code / Password": "Code d’accès / Mot de passe",
+    "Permanent · Never expires": "Permanent · N’expire jamais",
+    "Download QR": "Télécharger le QR",
+    Regenerate: "Régénérer",
+    "Generating...": "Génération...",
+    "Previous codes remain active forever.": "Les codes précédents restent actifs indéfiniment.",
     "Sign in to your accounting workspace.": "Connectez-vous à votre espace comptable.",
     "Enter your email and we’ll send a sign-up link to create your account.": "Saisissez votre e-mail et nous vous enverrons un lien pour créer votre compte.",
     "A sign-up link is on its way. Check your email to finish creating your account.": "Un lien d’inscription a été envoyé. Consultez votre e-mail pour terminer la création du compte.",
@@ -590,6 +681,24 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
     All: "الكل", "All Clients": "كل العملاء", "Bank Statements": "كشوف الحسابات",
     Invoices: "الفواتير", "Tax Forms": "النماذج الضريبية", Payroll: "الرواتب", Receipts: "الإيصالات", Other: "أخرى",
     "Search documents...": "ابحث عن المستندات...", "Upload document": "رفع مستند",
+    "New document type...": "نوع مستند جديد...",
+    Add: "إضافة", "This document type already exists.": "نوع المستند هذا موجود بالفعل.",
+    "Document types": "أنواع المستندات", "Document Types": "أنواع المستندات", "Added document types": "الأنواع المضافة",
+    "Add type": "إضافة نوع", "Add document type": "إضافة نوع مستند",
+    "Delete document type": "حذف نوع المستند", "Delete type": "حذف النوع",
+    "Use type": "استخدام النوع", document: "مستند", "Type name": "اسم النوع",
+    Description: "الوصف", Optional: "اختياري", "Custom document type.": "نوع مستند مخصص.",
+    "e.g. Balance sheet": "مثال: الميزانية العمومية", "e.g. Annual balance sheet and notes.": "مثال: الميزانية المالية السنوية والملاحق.",
+    "Create and manage document types for your client requests and uploads.": "أنشئ وأدر أنواع المستندات لطلبات وملفات عملائك.",
+    "Add a new document type for your requests and uploads.": "أضف نوع مستند جديداً لطلباتك ومرفوعات العملاء.",
+    "Existing uploaded files will remain accessible under All.": "ستظل الملفات المرفوعة مسبقاً متاحة ضمن الكل.",
+    "No document types yet. Click Add type to create one.": "لا توجد أنواع مستندات بعد. انقر على إضافة نوع لإنشاء واحد.",
+    "Monthly bank account statements and transaction summaries.": "كشوف الحسابات البنكية الشهرية وملخصات المعاملات.",
+    "Sales invoices, supplier bills, and credit notes.": "فواتير المبيعات وفواتير الموردين وإشعارات الدائن.",
+    "Tax declarations, filings, and official tax notices.": "الإقرارات الضريبية والتصريحات والإشعارات الرسمية.",
+    "Employee payslips, timesheets, and social contributions.": "كشوف رواتب الموظفين وسجلات الدوام والاشتراكات.",
+    "Expense receipts, proof of payment, and petty cash.": "إيصالات المصاريف وإثباتات الدفع والنثرية.",
+    "Additional supporting documents and miscellaneous files.": "مستندات داعمة إضافية وملفات متنوعة.",
     "Select a client": "اختر عميلاً", "No documents found": "لم يتم العثور على مستندات",
     "Could not load documents.": "تعذر تحميل المستندات.", "Document uploaded successfully.": "تم رفع المستند بنجاح.",
     "Share link copied. It expires in 1 hour.": "تم نسخ الرابط. تنتهي صلاحيته خلال ساعة.",
@@ -605,17 +714,16 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
     "New request": "طلب جديد", "Workspace overview": "نظرة عامة على مساحة العمل", "Active requests": "الطلبات النشطة",
     "from last month": "مقارنة بالشهر الماضي", "Pending uploads": "المستندات بانتظار الرفع", Across: "لدى",
     "4 clients": "4 عملاء", "Documents received": "المستندات المستلمة", "this month": "هذا الشهر",
-    "Waiting on clients": "بانتظار العملاء", "Needs your attention": "تتطلب اهتمامك", "Client document requests": "طلبات مستندات العملاء",
+    "Waiting on clients": "بانتظار العملاء", "Needs your attention": "تتطلب اهتمامك", "No uploads yet": "لا توجد ملفات مرفوعة بعد", "Awaiting first upload": "بانتظار أول ملف", "All clients up to date": "جميع العملاء محدّثون", From: "من", client: "عميل", "Client document requests": "طلبات مستندات العملاء",
     "Keep your client work moving forward.": "تابع إنجاز الأعمال الخاصة بعملائك.", "View all": "عرض الكل",
     "Document activity": "نشاط المستندات", "Reminder sent": "تم إرسال تذكير",
     "Awaiting client action": "بانتظار إجراء العميل", "complete": "مكتمل", "More options for": "خيارات إضافية لـ",
-    "Open": "فتح", "No requests match": "لا توجد طلبات تطابق", "Review file": "مراجعة الملف",
+    "Open": "فتح", "No requests match": "لا توجد طلبات تطابق", "No active client requests yet.": "لا توجد طلبات عملاء نشطة حالياً.", "Review file": "مراجعة الملف",
     "No uploads match": "لا توجد مستندات تطابق", "Showing": "عرض", "active requests": "طلبات نشطة",
     "recent uploads": "ملفات مرفوعة حديثاً", "See all activity": "عرض كل الأنشطة", "Recent activity": "النشاط الأخير",
     "The latest updates from your workspace.": "أحدث التحديثات في مساحة عملك.", "More activity options": "المزيد من خيارات النشاط",
     "uploaded": "رفع", "12 minutes ago": "قبل 12 دقيقة", "Reminder sent to": "تم إرسال تذكير إلى",
     "1 hour ago": "قبل ساعة", "completed": "أكمل", "Payroll documents": "مستندات الرواتب", Yesterday: "أمس",
-    "A LITTLE TIP": "نصيحة صغيرة", "Less chasing,": "ملاحقة أقل،", "more accounting.": "ومحاسبة أكثر.",
     "Set up a request template once and reuse it for every client.": "أنشئ قالب طلب مرة واحدة وأعد استخدامه مع كل عميل.",
     "Explore templates": "استكشف القوالب", "YOUR WORKSPACE": "مساحة عملك", "Manage your client relationships and their documents.": "أدر علاقات العملاء ومستنداتهم.",
     "Your clients": "عملاؤك", "client workspaces": "مساحات العملاء", request: "طلب", requests: "طلبات",
@@ -688,6 +796,28 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
     "Simple client document management": "إدارة بسيطة لمستندات العملاء",
     "Create your workspace": "أنشئ مساحة عملك",
     "Welcome back": "مرحباً بعودتك",
+    "Enter your email and we’ll send you a 6-digit verification code.": "أدخل بريدك الإلكتروني وسنرسل لك رمز تحقق مكوناً من 6 أرقام.",
+    "Enter the 6-digit code sent to your email.": "أدخل الرمز المكون من 6 أرقام المرسل إلى بريدك الإلكتروني.",
+    "A 6-digit verification code has been sent to your email.": "تم إرسال رمز تحقق مكون من 6 أرقام إلى بريدك الإلكتروني.",
+    "No account found with this email. Please sign up first.": "لا يوجد حساب مرتبط بهذا البريد الإلكتروني. يرجى إنشاء حساب أولاً.",
+    "Invalid or expired 6-digit code. Please check and try again.": "رمز التحقق المكون من 6 أرقام غير صحيح أو منتهي الصلاحية. حاول مرة أخرى.",
+    "6-digit verification code": "رمز التحقق (6 أرقام)",
+    "Change email": "تغيير البريد الإلكتروني",
+    "Check your inbox or spam folder.": "تحقق من صندوق الوارد أو الرسائل غير المرغوب فيها.",
+    "Resend code": "إعادة إرسال الرمز",
+    "Resend in": "إعادة الإرسال خلال",
+    "Send 6-digit code": "إرسال رمز من 6 أرقام",
+    "Verify & sign in": "تحقق وسجّل الدخول",
+    "Verify & create workspace": "تحقق وأنشئ مساحة العمل",
+    "Secured by email verification · Authentication powered by Supabase.": "محمي بالتحقق عبر البريد الإلكتروني · المصادقة عبر Supabase.",
+    "Client Access Password & QR Code": "كلمة مرور الوصول ورمز QR للعملاء",
+    "Permanent credentials for your clients to enter or scan in the CountaDocs app. They never expire.": "بيانات دخول دائمة لعملائك لإدخالها أو مسحها في تطبيق CountaDocs. لا تنتهي صلاحيتها أبداً.",
+    "Access Code / Password": "رمز الدخول / كلمة المرور",
+    "Permanent · Never expires": "دائم · لا ينتهي أبداً",
+    "Download QR": "تنزيل QR",
+    Regenerate: "إعادة إنشاء",
+    "Generating...": "جارٍ الإنشاء...",
+    "Previous codes remain active forever.": "تبقى الرموز السابقة نشطة للأبد.",
     "Sign in to your accounting workspace.": "سجّل الدخول إلى مساحة عملك المحاسبية.",
     "Enter your email and we’ll send a sign-up link to create your account.": "أدخل بريدك الإلكتروني وسنرسل لك رابطاً لإنشاء حسابك.",
     "A sign-up link is on its way. Check your email to finish creating your account.": "تم إرسال رابط التسجيل. تحقق من بريدك لإكمال إنشاء الحساب.",
@@ -848,19 +978,6 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
   },
 };
 
-const initialRequests: DocumentRequest[] = [
-  { id: 1, client: "ABC Corp", service: "Q3 Bookkeeping", progress: 75, status: "Reminder sent" },
-  { id: 2, client: "Beta Tech", service: "Year-End Tax", progress: 30, status: "Awaiting client action" },
-  { id: 3, client: "Gamma Inc", service: "Monthly Payroll", progress: 95, status: "Reminder sent" },
-  { id: 4, client: "Delta LLC", service: "New Client Onboarding", progress: 10, status: "Awaiting client action", detail: "Silvia Despiant" },
-];
-
-const pendingUploads = [
-  { client: "ABC Corp", file: "Bank statement — September.pdf", date: "Today, 10:42 AM", kind: "Bank statement" },
-  { client: "Beta Tech", file: "2025 expense receipts.zip", date: "Today, 09:18 AM", kind: "Expense receipts" },
-  { client: "Gamma Inc", file: "Payroll register — Week 40.xlsx", date: "Yesterday, 04:35 PM", kind: "Payroll" },
-];
-
 const templates = [
   { title: "Monthly bookkeeping", description: "Bank statements, receipts, invoices, and expense reports.", count: "8 documents", color: "teal" },
   { title: "Year-end tax preparation", description: "Financial statements, tax forms, and supporting records.", count: "12 documents", color: "blue" },
@@ -987,10 +1104,6 @@ function isValidAuthEmail(email: string) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email);
 }
 
-function isStrongPassword(password: string) {
-  return /^(?=.*[0-9])(?=.*[^A-Za-z0-9\s])\S{6,}$/.test(password);
-}
-
 function ProfileAvatar({ name, imageUrl, className }: { name: string; imageUrl: string; className: string }) {
   const [imageFailed, setImageFailed] = useState(false);
   return (
@@ -1008,16 +1121,16 @@ export default function Home() {
   const [billingCycle, setBillingCycle] = useState<BillingCycle>("monthly");
   const [selectedPlan, setSelectedPlan] = useState<PlanId>("starter");
   const [authIdentifier, setAuthIdentifier] = useState("");
-  const [authPassword, setAuthPassword] = useState("");
-  const [showAuthPassword, setShowAuthPassword] = useState(false);
+  const [otpCode, setOtpCode] = useState("");
+  const [otpSent, setOtpSent] = useState(false);
+  const [otpCooldown, setOtpCooldown] = useState(0);
   const [authNotice, setAuthNotice] = useState("");
   const [authBusy, setAuthBusy] = useState(false);
   const [authUser, setAuthUser] = useState<User | null>(null);
+  const authUserIdRef = useRef<string | null>(null);
   const [locale, setLocale] = useState<Locale>("en");
   const [greeting, setGreeting] = useState<Greeting>("Good morning");
   const [view, setView] = useState<View>("Dashboard");
-  const [tab, setTab] = useState<"requests" | "uploads">("requests");
-  const [requests, setRequests] = useState(initialRequests);
   const [clients, setClients] = useState<Client[]>([]);
   const [clientsLoading, setClientsLoading] = useState(true);
   const [clientsLoadFailed, setClientsLoadFailed] = useState(false);
@@ -1057,7 +1170,13 @@ export default function Home() {
   const [search, setSearch] = useState("");
   const [selectedClientId, setSelectedClientId] = useState<string | null>(null);
   const [documentSearch, setDocumentSearch] = useState("");
-  const [documentCategory, setDocumentCategory] = useState<DocumentCategory | "all">("all");
+  const [documentTypes, setDocumentTypes] = useState<DocumentTypeOption[]>(defaultDocumentTypes);
+  const [showAddTypeModal, setShowAddTypeModal] = useState(false);
+  const [newDocumentTypeName, setNewDocumentTypeName] = useState("");
+  const [newDocumentTypeDescription, setNewDocumentTypeDescription] = useState("");
+  const [documentTypeFormError, setDocumentTypeFormError] = useState("");
+  const [documentTypeToDelete, setDocumentTypeToDelete] = useState<DocumentTypeOption | null>(null);
+  const [documentCategory, setDocumentCategory] = useState<string>("all");
   const [documentClientId, setDocumentClientId] = useState<string | null>(null);
   const [selectedDocumentId, setSelectedDocumentId] = useState<string | null>(null);
   const [documentNotice, setDocumentNotice] = useState("");
@@ -1079,6 +1198,9 @@ export default function Home() {
   const [countrySearch, setCountrySearch] = useState("");
   const countryPickerRef = useRef<HTMLDivElement>(null);
   const [newService, setNewService] = useState("");
+  const [showCustomTypesPicker, setShowCustomTypesPicker] = useState(false);
+  const [documentSetPickerOpen, setDocumentSetPickerOpen] = useState(false);
+  const documentSetPickerRef = useRef<HTMLDivElement>(null);
   const [nudgedClients, setNudgedClients] = useState<Set<string>>(() => new Set());
   const [sendingNudgeTo, setSendingNudgeTo] = useState<string | null>(null);
   const [clientNotice, setClientNotice] = useState("");
@@ -1098,9 +1220,34 @@ export default function Home() {
   const [internationalCurrency, setInternationalCurrency] = useState<"USD" | "EUR">("USD");
   const [workspaceCode, setWorkspaceCode] = useState("");
   const [workspaceCodeLoading, setWorkspaceCodeLoading] = useState(false);
+  const [qrDataUrl, setQrDataUrl] = useState("");
   const [publicWorkspaceId, setPublicWorkspaceId] = useState("WS-00001");
   const [showConnectClientsModal, setShowConnectClientsModal] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
+
+  useEffect(() => {
+    if (!workspaceCode) {
+      setQrDataUrl("");
+      return;
+    }
+    let cancelled = false;
+    void QRCode.toDataURL(workspaceCode, {
+      width: 360,
+      margin: 2,
+      color: { dark: "#163826", light: "#FFFFFF" },
+    }).then((url) => {
+      if (!cancelled) setQrDataUrl(url);
+    }).catch(() => {
+      if (!cancelled) setQrDataUrl("");
+    });
+    return () => { cancelled = true; };
+  }, [workspaceCode]);
+
+  useEffect(() => {
+    if (otpCooldown <= 0) return;
+    const timer = window.setTimeout(() => setOtpCooldown((sec) => Math.max(0, sec - 1)), 1000);
+    return () => window.clearTimeout(timer);
+  }, [otpCooldown]);
 
   const copyWorkspaceCode = async () => {
     if (!workspaceCode) return;
@@ -1112,8 +1259,6 @@ export default function Home() {
       console.error("Failed to copy code", err);
     }
   };
-  // Tracks an in-progress password recovery so later auth events don't push the user to the dashboard.
-  const recoveryRef = useRef(false);
 
   useEffect(() => {
     if (!openMessageActionsId) return;
@@ -1225,15 +1370,10 @@ export default function Home() {
   const profileContactLabel = authUser?.email ? t("Email address") : t("Phone number");
   const profileContactType = authUser?.email ? "email" : "tel";
   const profileImage = profileText(authUser, ["avatar_url", "picture"], "");
-  const authProvider = authUser?.app_metadata.provider;
-  const profileAccountType = authProvider === "google" ? t("Google account") : t("Email account");
+  const profileAccountType = t("Email account");
   const authEmailValid = isValidAuthEmail(authIdentifier.trim());
-  const authPasswordValid = isStrongPassword(authPassword);
-  const authFormValid = authMode === "signup"
-    ? authEmailValid
-    : authMode === "reset"
-      ? authPasswordValid
-      : authEmailValid && authPasswordValid;
+  const otpCodeValid = /^\d{6,8}$/.test(otpCode.trim());
+  const authFormValid = otpSent ? (authEmailValid && otpCodeValid) : authEmailValid;
 
   useEffect(() => {
     if (!countryPickerOpen) return;
@@ -1256,15 +1396,45 @@ export default function Home() {
   }, [countryPickerOpen]);
 
   useEffect(() => {
+    if (!documentSetPickerOpen) return;
+
+    function handlePointerDown(event: MouseEvent) {
+      if (event.target instanceof Node && !documentSetPickerRef.current?.contains(event.target)) {
+        setDocumentSetPickerOpen(false);
+      }
+    }
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") setDocumentSetPickerOpen(false);
+    }
+
+    document.addEventListener("mousedown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [documentSetPickerOpen]);
+
+  useEffect(() => {
     const supabase = getSupabaseClient();
     if (!supabase) return;
 
     let disposed = false;
+    const syncAuthUser = (nextUser: User | null) => {
+      const nextUserId = nextUser?.id ?? null;
+      const userChanged = authUserIdRef.current !== nextUserId;
+      authUserIdRef.current = nextUserId;
+      // Only enter loading state when switching to a different authenticated user;
+      // otherwise authUser won't change and the workspace-fetch effect won't re-run.
+      if (nextUser && userChanged) {
+        setClientsLoading(true);
+        setClientsLoadFailed(false);
+      }
+      setAuthUser((current) => current?.id === nextUserId ? current : nextUser);
+    };
+
     const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
-      setAuthUser((current) => current?.id === session?.user.id
-        ? current
-        : session?.user ?? null);
-      if (session) setClientsLoading(true);
+      syncAuthUser(session?.user ?? null);
       if (!session) {
         setClients([]);
         setClientsLoadFailed(false);
@@ -1282,17 +1452,29 @@ export default function Home() {
         setMessageSchemaNotice("");
         setInteractiveMessageSchemaAvailable(false);
         setSelectedMessageClientId(null);
+        setDocumentTypes(defaultDocumentTypes);
+        setDocumentCategory("all");
+        setShowAddTypeModal(false);
+        setNewDocumentTypeName("");
+        setNewDocumentTypeDescription("");
+        setDocumentTypeFormError("");
+        setDocumentTypeToDelete(null);
         setClientNotice("");
+        setWorkspaceCode("");
+        setQrDataUrl("");
+        setPublicWorkspaceId("WS-00001");
+        setShowConnectClientsModal(false);
+        setOtpSent(false);
+        setOtpCode("");
+        setOtpCooldown(0);
         if (event === "SIGNED_OUT") setScreen("landing");
         return;
       }
       setAuthNotice("");
-      if (event === "PASSWORD_RECOVERY") {
-        recoveryRef.current = true;
-        setAuthMode("reset");
-        setAuthPassword("");
-        setScreen("auth");
-      } else if (!recoveryRef.current && (event === "SIGNED_IN" || event === "INITIAL_SESSION")) {
+      if (event === "SIGNED_IN" || event === "INITIAL_SESSION") {
+        setOtpSent(false);
+        setOtpCode("");
+        setOtpCooldown(0);
         setScreen("app");
       }
     });
@@ -1305,12 +1487,10 @@ export default function Home() {
         return;
       }
       if (data.session) {
-        setClientsLoading(true);
-        setClientsLoadFailed(false);
-        setAuthUser((current) => current?.id === data.session.user.id ? current : data.session.user);
-        if (!recoveryRef.current) setScreen("app");
+        syncAuthUser(data.session.user);
+        setScreen("app");
       } else {
-        setAuthUser(null);
+        syncAuthUser(null);
         setClientsLoading(false);
         setClientsLoadFailed(false);
       }
@@ -1338,6 +1518,7 @@ export default function Home() {
     let channel: ReturnType<typeof activeSupabase.channel> | null = null;
     requestedMessageClientIdRef.current = new URLSearchParams(window.location.search).get("clientId");
     async function loadWorkspaceRecords() {
+      setDocumentTypes(readDocumentTypes(activeUser.id));
       const { data: clientRows, error: clientsError } = await activeSupabase
         .from("clients")
         .select("id, name, company_name, email, phone, document_set, requests")
@@ -1648,15 +1829,11 @@ export default function Home() {
     ? formatPrice(activePrice)
     : `${intlSymbol}${intlAmount}`;
 
-  async function submitSupabaseAuth(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
+  async function sendEmailOtpCode() {
     setAuthNotice("");
-    if (authMode !== "reset" && !isValidAuthEmail(authIdentifier.trim())) {
+    const email = authIdentifier.trim();
+    if (!isValidAuthEmail(email)) {
       setAuthNotice(t("Please enter user@domain.com"));
-      return;
-    }
-    if ((authMode === "login" || authMode === "reset") && !isStrongPassword(authPassword)) {
-      setAuthNotice(t("At least 6 characters, 1 number, 1 symbol. Examples: .   ,   @   /"));
       return;
     }
     const supabase = getSupabaseClient();
@@ -1667,57 +1844,24 @@ export default function Home() {
 
     setAuthBusy(true);
     try {
-      if (authMode === "reset") {
-        const { error } = await supabase.auth.updateUser({ password: authPassword });
-        if (error) {
-          setAuthNotice(error.message);
-          return;
-        }
-        recoveryRef.current = false;
-        setAuthNotice(t("Password updated successfully."));
-        setAuthPassword("");
-        setAuthMode("login");
-        setView("Dashboard");
-        setScreen("app");
-        return;
-      }
-
-      if (authMode === "signup") {
-        const { data, error } = await supabase.auth.signInWithOtp({
-          email: authIdentifier.trim(),
-          options: {
-            emailRedirectTo: window.location.origin,
-            shouldCreateUser: true,
-          },
-        });
-        if (error) {
-          setAuthNotice(error.message);
-          return;
-        }
-        if (data.session) {
-          setView("Dashboard");
-          setScreen("app");
-          return;
-        }
-        setAuthNotice(t("A sign-up link is on its way. Check your email to finish creating your account."));
-        return;
-      }
-
-      const { error } = await supabase.auth.signInWithPassword({
-        email: authIdentifier.trim(),
-        password: authPassword,
+      const { error } = await supabase.auth.signInWithOtp({
+        email,
+        options: {
+          shouldCreateUser: authMode === "signup",
+        },
       });
       if (error) {
-        if (/invalid login credentials/i.test(error.message)) {
-          setAuthPassword("");
-          setAuthNotice(t("Wrong password"));
+        if (/signups not allowed/i.test(error.message)) {
+          setAuthNotice(t("No account found with this email. Please sign up first."));
         } else {
           setAuthNotice(error.message);
         }
         return;
       }
-      setView("Dashboard");
-      setScreen("app");
+      setOtpSent(true);
+      setOtpCode("");
+      setOtpCooldown(60);
+      setAuthNotice(t("A 6-digit verification code has been sent to your email."));
     } catch (error: unknown) {
       setAuthNotice(error instanceof Error ? error.message : t("Authentication request failed. Please try again."));
     } finally {
@@ -1725,34 +1869,22 @@ export default function Home() {
     }
   }
 
-  async function startGoogleSignIn() {
-    setAuthNotice("");
-    const supabase = getSupabaseClient();
-    if (!supabase) {
-      setAuthNotice(t("Supabase isn’t configured. Add the project URL and publishable key to .env.local, then restart the app."));
+  async function submitSupabaseAuth(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!otpSent) {
+      await sendEmailOtpCode();
       return;
     }
 
-    setAuthBusy(true);
-    try {
-      const { error } = await supabase.auth.signInWithOAuth({
-        provider: "google",
-        options: {
-          redirectTo: window.location.origin,
-        },
-      });
-      if (error) setAuthNotice(error.message);
-    } catch (error: unknown) {
-      setAuthNotice(error instanceof Error ? error.message : t("Google sign-in is configured in your Supabase project, but could not start."));
-    } finally {
-      setAuthBusy(false);
-    }
-  }
-
-  async function sendPasswordReset() {
     setAuthNotice("");
-    if (!isValidAuthEmail(authIdentifier.trim())) {
-      setAuthNotice(t("Enter your email address first."));
+    const email = authIdentifier.trim();
+    const token = otpCode.replace(/\D/g, "").slice(0, 8);
+    if (!isValidAuthEmail(email)) {
+      setAuthNotice(t("Please enter user@domain.com"));
+      return;
+    }
+    if (token.length < 6 || token.length > 8) {
+      setAuthNotice(t("Enter the 6-digit code sent to your email."));
       return;
     }
 
@@ -1764,19 +1896,38 @@ export default function Home() {
 
     setAuthBusy(true);
     try {
-      const { error } = await supabase.auth.resetPasswordForEmail(authIdentifier.trim(), {
-        redirectTo: window.location.origin,
+      const { data, error } = await supabase.auth.verifyOtp({
+        email,
+        token,
+        type: "email",
       });
       if (error) {
-        setAuthNotice(error.message);
+        setAuthNotice(
+          /expired|invalid|token/i.test(error.message)
+            ? t("Invalid or expired 6-digit code. Please check and try again.")
+            : error.message
+        );
         return;
       }
-      setAuthNotice(t("Password reset link sent. Check your email."));
+      if (data.session) {
+        setOtpSent(false);
+        setOtpCode("");
+        setOtpCooldown(0);
+        setView("Dashboard");
+        setScreen("app");
+      }
     } catch (error: unknown) {
       setAuthNotice(error instanceof Error ? error.message : t("Authentication request failed. Please try again."));
     } finally {
       setAuthBusy(false);
     }
+  }
+
+  function resetOtpStep() {
+    setOtpSent(false);
+    setOtpCode("");
+    setOtpCooldown(0);
+    setAuthNotice("");
   }
 
   async function signOut() {
@@ -1793,6 +1944,12 @@ export default function Home() {
         return;
       }
       setSettingsNotice("");
+      setWorkspaceCode("");
+      setQrDataUrl("");
+      setPublicWorkspaceId("WS-00001");
+      setOtpSent(false);
+      setOtpCode("");
+      setOtpCooldown(0);
       setView("Dashboard");
       setScreen("landing");
     } catch (error: unknown) {
@@ -1805,12 +1962,6 @@ export default function Home() {
     setSettingsNotice(t("Workspace name saved in this demo."));
   }
 
-  const filteredRequests = useMemo(() => requests.filter((request) =>
-    `${request.client} ${request.service}`.toLowerCase().includes(search.toLowerCase()),
-  ), [requests, search]);
-  const filteredUploads = useMemo(() => pendingUploads.filter((upload) =>
-    `${upload.client} ${upload.file} ${upload.kind}`.toLowerCase().includes(search.toLowerCase()),
-  ), [search]);
   const filteredClients = clients.filter((client) =>
     selectedClientId
       ? client.id === selectedClientId
@@ -1831,6 +1982,46 @@ export default function Home() {
   for (const document of documents) {
     documentCountsByClient.set(document.clientId, (documentCountsByClient.get(document.clientId) ?? 0) + 1);
   }
+  const realRequests: DocumentRequest[] = clients.map((client, index) => {
+    const clientId = client.id ?? String(index);
+    const uploadedCount = client.id ? (documentCountsByClient.get(client.id) ?? 0) : 0;
+    const isNudged = Boolean(client.id && nudgedClients.has(client.id));
+    return {
+      id: clientId,
+      clientId,
+      client: client.company,
+      detail: client.name,
+      service: client.documentSet,
+      progress: uploadedCount > 0 ? Math.min(100, uploadedCount * 25) : 0,
+      status: isNudged ? "Reminder sent" : "Awaiting client action",
+    };
+  });
+  const waitingClientsCount = clients.filter((client) => client.id && (documentCountsByClient.get(client.id) ?? 0) === 0).length;
+  const uploadedClientsCount = Math.max(0, clients.length - waitingClientsCount);
+  const filteredRequests = realRequests.filter((request) =>
+    `${request.client} ${request.detail ?? ""} ${request.service}`.toLowerCase().includes(search.toLowerCase()),
+  );
+  const customDocumentTypes = documentTypes.filter((type) => !type.isDefault);
+  const documentCategoryLabel = (category: string) => {
+    const match = documentTypes.find((item) => item.value === category || item.label.toLowerCase() === category.toLowerCase());
+    if (match) return match.isDefault ? t(match.label) : match.label;
+    if (defaultDocumentTypeLabels[category]) return t(defaultDocumentTypeLabels[category]);
+    return category.replace(/_/g, " ");
+  };
+  const realUploads = documents
+    .slice()
+    .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
+    .map((document) => {
+      const client = clients.find((item) => item.id === document.clientId);
+      return {
+        id: document.id,
+        clientId: document.clientId,
+        client: client?.company || client?.name || t("Client"),
+        file: document.fileName,
+        createdAt: document.createdAt,
+        kind: documentCategoryLabel(document.category),
+      };
+    });
   const selectedMessageClient = clients.find((client) => client.id === selectedMessageClientId);
   const messagesForSelectedClient = messages
     .filter((message) => message.clientId === selectedMessageClientId)
@@ -1855,6 +2046,56 @@ export default function Home() {
       .toLocaleLowerCase(locale)
       .includes(messageSearch.trim().toLocaleLowerCase(locale));
   });
+
+  function persistDocumentTypes(nextTypes: DocumentTypeOption[]) {
+    setDocumentTypes(nextTypes);
+    if (!authUser) return;
+    try {
+      window.localStorage.setItem(`autolyn-document-types-${authUser.id}`, JSON.stringify(nextTypes));
+    } catch {
+      // Ignore storage quota errors so in-session management still works.
+    }
+  }
+
+  function addDocumentType(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const label = newDocumentTypeName.trim();
+    if (!label) return;
+    const normalized = label.toLocaleLowerCase(locale);
+    const duplicate = normalized === "all"
+      || normalized === t("All").toLocaleLowerCase(locale)
+      || documentTypes.some((item) =>
+        item.label.toLocaleLowerCase(locale) === normalized
+        || (item.isDefault && t(item.label).toLocaleLowerCase(locale) === normalized));
+    if (duplicate) {
+      setDocumentTypeFormError(t("This document type already exists."));
+      return;
+    }
+    const description = newDocumentTypeDescription.trim();
+    const nextOption: DocumentTypeOption = {
+      value: createDocumentTypeValue(label, documentTypes),
+      label,
+      ...(description ? { description } : {}),
+      color: documentTypeColors[documentTypes.length % documentTypeColors.length],
+    };
+    persistDocumentTypes([...documentTypes, nextOption]);
+    setNewDocumentTypeName("");
+    setNewDocumentTypeDescription("");
+    setDocumentTypeFormError("");
+    setShowAddTypeModal(false);
+    setDocumentNotice("");
+  }
+
+  function removeDocumentType(value: string) {
+    const removedType = documentTypes.find((item) => item.value === value);
+    const nextTypes = documentTypes.filter((item) => item.value !== value);
+    persistDocumentTypes(nextTypes);
+    if (documentCategory === value) setDocumentCategory("all");
+    if (removedType && clientFilter === removedType.label) setClientFilter("all");
+    if (removedType && newService === removedType.label && !showRequestForm) setNewService("");
+    setDocumentTypeToDelete(null);
+    setDocumentNotice("");
+  }
 
   function markNotificationsAsRead(notificationId?: string) {
     const updatedNotifications = notifications.map((notification) => ({
@@ -2203,7 +2444,6 @@ export default function Home() {
 
       setClients((current) => current.filter((item) => item.id !== client.id));
       setDocuments((current) => current.filter((document) => document.clientId !== client.id));
-      setRequests((current) => current.filter((request) => request.client !== client.company));
       setNotifications((current) => current.filter((notification) => notification.clientId !== client.id));
       setMessages((current) => current.filter((message) => message.clientId !== client.id));
       setSelectedDocumentId(null);
@@ -2227,6 +2467,7 @@ export default function Home() {
     setPhoneCountry(recognizedPhone.country);
     setNewPhone(recognizedPhone.phone);
     setNewService(client.documentSet);
+    setShowCustomTypesPicker(client.documentSet === "Other" || customDocumentTypes.some((item) => item.label === client.documentSet));
     setFormError("");
     setClientNotice("");
     setShowRequestForm(true);
@@ -2235,6 +2476,8 @@ export default function Home() {
   function closeClientForm() {
     setShowRequestForm(false);
     setEditingClient(null);
+    setShowCustomTypesPicker(false);
+    setDocumentSetPickerOpen(false);
   }
 
   async function createRequest(event: FormEvent<HTMLFormElement>) {
@@ -2341,22 +2584,17 @@ export default function Home() {
     } finally {
       setSavingClient(false);
     }
-    if (!editingClient) {
-      setRequests((current) => [
-        { id: requestId, client: companyName, service: newService, progress: 0, status: "Awaiting client action" },
-        ...current,
-      ]);
-    }
     setNewClient("");
     setNewCompany("");
     setNewEmail("");
     setNewPhone("");
     setPhoneCountry("DZ");
     setNewService("");
+    setShowCustomTypesPicker(false);
+    setDocumentSetPickerOpen(false);
     setFormError("");
     setEditingClient(null);
     setShowRequestForm(false);
-    if (!editingClient) setTab("requests");
     setView("Clients");
   }
 
@@ -2396,8 +2634,8 @@ export default function Home() {
     }
   }
 
-  // Fetch or generate workspace code for the current manager
-  async function fetchWorkspaceCode() {
+  // Fetch or generate permanent workspace code for the current manager (never expires, stays identical across sessions)
+  async function fetchWorkspaceCode(regenerate = false) {
     const supabase = getSupabaseClient();
     if (!supabase || !authUser) return;
     setWorkspaceCodeLoading(true);
@@ -2410,9 +2648,11 @@ export default function Home() {
           "Content-Type": "application/json",
           Authorization: `Bearer ${session.access_token}`,
         },
+        body: JSON.stringify({ regenerate }),
       });
       const data = await res.json();
       if (data.code) setWorkspaceCode(data.code);
+      if (data.qrCode) setQrDataUrl(data.qrCode);
       if (data.workspaceId) setPublicWorkspaceId(data.workspaceId);
     } catch (err) {
       console.error("Failed to fetch workspace code:", err);
@@ -2423,21 +2663,166 @@ export default function Home() {
 
   useEffect(() => {
     if (authUser && !workspaceCode) {
-      void fetchWorkspaceCode();
+      void fetchWorkspaceCode(false);
     }
   }, [authUser]);
+
+  function renderWorkspaceAccessBody(qrSize: number) {
+    if (!workspaceCode) {
+      return (
+        <button
+          type="button"
+          className="primary-button"
+          disabled={workspaceCodeLoading}
+          onClick={() => void fetchWorkspaceCode(false)}
+          style={{ margin: "14px auto" }}
+        >
+          {workspaceCodeLoading ? t("Generating...") : t("Generate Access Code")}
+        </button>
+      );
+    }
+
+    return (
+      <>
+        <div style={{ marginBottom: "12px", display: "flex", justifyContent: "center" }}>
+          <div style={{ position: "relative", display: "inline-block" }}>
+            {qrDataUrl && (
+              <img
+                src={qrDataUrl}
+                alt={`QR code for ${workspaceCode}`}
+                width={qrSize}
+                height={qrSize}
+                style={{ borderRadius: "10px", border: "1.5px solid #E5E7EB", padding: "6px", background: "#fff", display: "block" }}
+              />
+            )}
+            <button
+              type="button"
+              disabled={workspaceCodeLoading}
+              onClick={() => {
+                setCopiedCode(false);
+                void fetchWorkspaceCode(true);
+              }}
+              title={t("Regenerate")}
+              style={{
+                position: "absolute",
+                top: "10px",
+                left: "calc(100% + 10px)",
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "5px",
+                fontSize: "11px",
+                fontWeight: 600,
+                color: "#FFFFFF",
+                background: "#1E6543",
+                border: "none",
+                borderRadius: "8px",
+                padding: "6px 11px",
+                cursor: workspaceCodeLoading ? "wait" : "pointer",
+                opacity: workspaceCodeLoading ? 0.7 : 1,
+                whiteSpace: "nowrap",
+              }}
+            >
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+                <path d="M3 3v5h5" />
+                <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" />
+                <path d="M16 16h5v5" />
+              </svg>
+              <span>{workspaceCodeLoading ? t("Generating...") : t("Regenerate")}</span>
+            </button>
+          </div>
+        </div>
+
+        <div style={{ fontSize: "11px", fontWeight: 700, color: "#475E51", textTransform: "uppercase", letterSpacing: "0.6px", marginBottom: "6px" }}>
+          {t("Access Code / Password")}
+        </div>
+
+        <div style={{
+          display: "inline-flex",
+          alignItems: "center",
+          gap: "12px",
+          background: "#F2F8F4",
+          border: "1.5px dashed #1E6543",
+          borderRadius: "8px",
+          padding: "8px 16px",
+        }}>
+          <span style={{ fontFamily: "monospace", fontSize: "19px", fontWeight: 700, color: "#163826", letterSpacing: "2px" }}>
+            {workspaceCode}
+          </span>
+          <button
+            type="button"
+            onClick={() => void copyWorkspaceCode()}
+            style={{
+              background: copiedCode ? "#15803D" : "#1E6543",
+              color: "#fff",
+              border: "none",
+              borderRadius: "5px",
+              padding: "5px 12px",
+              cursor: "pointer",
+              fontSize: "12px",
+              fontWeight: 600,
+              transition: "background 0.2s ease",
+            }}
+          >
+            {copiedCode ? `✓ ${t("Copied!")}` : t("Copy")}
+          </button>
+        </div>
+
+        <div style={{ minHeight: "22px", marginTop: "6px" }}>
+          {copiedCode && (
+            <span
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "4px",
+                fontSize: "11px",
+                fontWeight: 600,
+                color: "#15803D",
+              }}
+            >
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round">
+                <polyline points="20 6 9 17 4 12" />
+              </svg>
+              {t("Copied successfully!")}
+            </span>
+          )}
+        </div>
+
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: "8px", flexWrap: "wrap", marginTop: "4px" }}>
+          <span style={{ fontSize: "11px", fontWeight: 600, color: "#1E6543", background: "#EAF6F0", padding: "5px 10px", borderRadius: "9999px" }}>
+            {t("Permanent · Never expires")}
+          </span>
+          {qrDataUrl && (
+            <a
+              download={`CountaDocs-QR-${publicWorkspaceId}-${workspaceCode}.png`}
+              href={qrDataUrl}
+              style={{ fontSize: "11px", fontWeight: 600, color: "#1E6543", textDecoration: "none", border: "1px solid #C7E5D2", borderRadius: "6px", padding: "5px 10px", background: "#FFFFFF" }}
+            >
+              {t("Download QR")}
+            </a>
+          )}
+        </div>
+
+        <p style={{ fontSize: "11px", color: "#6B7280", margin: "8px 0 0", lineHeight: 1.4 }}>
+          {t("Previous codes remain active forever.")}
+        </p>
+      </>
+    );
+  }
 
   // Skip payment (temporary — for teacher demo)
   function handleSkipPayment() {
     if (!authUser) {
       setAuthMode("signup");
+      setOtpSent(false);
+      setOtpCode("");
       setAuthNotice("");
       setScreen("auth");
       return;
     }
     setScreen("app");
     // Auto-fetch workspace code when entering the app
-    void fetchWorkspaceCode();
+    void fetchWorkspaceCode(false);
   }
 
   async function handleCheckout() {
@@ -2488,6 +2873,7 @@ export default function Home() {
     { label: "Clients", icon: "clients" },
     { label: "Messages", icon: "message" },
     { label: "Documents", icon: "fileStack" },
+    { label: "Document Types", icon: "templates" },
     { label: "Settings", icon: "settings" },
   ];
 
@@ -2507,7 +2893,7 @@ export default function Home() {
             <option value="en">EN</option><option value="fr">FR</option><option value="ar">عربي</option>
           </select>
         </label>
-        <button className="public-signin" onClick={() => { setAuthMode("login"); setAuthNotice(""); setScreen("auth"); }} type="button">{t("Sign in")}</button>
+        <button className="public-signin" onClick={() => { setAuthMode("login"); setOtpSent(false); setOtpCode(""); setAuthNotice(""); setScreen("auth"); }} type="button">{t("Sign in")}</button>
         <button className="primary-button" onClick={() => setScreen("plans")} type="button">{t("Get started")} <Icon name="chevron" size={15} /></button>
       </div>
     </header>
@@ -3224,36 +3610,117 @@ export default function Home() {
           <section className="auth-card">
             <div className="auth-card-heading">
               <span className="auth-card-mark"><Icon name={authMode === "signup" ? "plus" : "clients"} size={19} /></span>
-              <h2>{t(authMode === "signup" ? "Create your workspace" : authMode === "reset" ? "Set a new password" : "Welcome back")}</h2>
-              <p>{t(authMode === "signup" ? "Enter your email and we’ll send a sign-up link to create your account." : authMode === "reset" ? "Choose a new password." : "Sign in to your accounting workspace.")}</p>
+              <h2>{t(authMode === "signup" ? "Create your workspace" : "Welcome back")}</h2>
+              <p>{t(otpSent ? "Enter the 6-digit code sent to your email." : "Enter your email and we’ll send you a 6-digit verification code.")}</p>
             </div>
-            {authMode !== "reset" && (
-              <>
-                <button className="google-button" disabled={authBusy} onClick={startGoogleSignIn} type="button"><svg aria-hidden="true" className="google-g" viewBox="0 0 24 24"><path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" /><path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84A11 11 0 0012 23z" /><path fill="#FBBC05" d="M5.84 14.1A6.6 6.6 0 015.5 12c0-.73.12-1.43.34-2.1V7.06H2.18A11 11 0 001 12c0 1.78.43 3.46 1.18 4.94l3.66-2.84z" /><path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.73 1 4.09 3.44 2.25 7.01l3.66 2.84C6.77 6.99 9.2 5.38 12 5.38z" /></svg>{t("Continue with Google")}</button>
-                <div className="auth-divider"><span>{t("Or continue with email")}</span></div>
-              </>
-            )}
             <form className="auth-form" onSubmit={submitSupabaseAuth}>
-              {authMode === "reset" ? (
-                <label>{t("Password")}<span className="password-field"><input aria-invalid={authPassword.length > 0 && !authPasswordValid} autoComplete="new-password" minLength={6} onChange={(event) => { setAuthPassword(event.target.value); setAuthNotice(""); }} pattern="(?=.*[0-9])(?=.*[^A-Za-z0-9\s])\S{6,}" placeholder={t("Choose a new password.")} required title={t("At least 6 characters, 1 number, 1 symbol. Examples: .   ,   @   /")} type={showAuthPassword ? "text" : "password"} value={authPassword} /><button aria-label={t(showAuthPassword ? "Hide password" : "Show password")} className="password-visibility" onClick={() => setShowAuthPassword(!showAuthPassword)} type="button"><Icon name={showAuthPassword ? "eyeOff" : "eye"} size={16} /></button></span><span aria-live="polite" className={`auth-help${authPassword.length > 0 && !authPasswordValid ? " invalid" : ""}`}>{t("At least 6 characters, 1 number, 1 symbol. Examples: .   ,   @   /")}</span></label>
-              ) : (
-                <>
-                  <label>{t("Email address")}<input aria-invalid={authIdentifier.length > 0 && !authEmailValid} autoComplete="email" onChange={(event) => { setAuthIdentifier(event.target.value); setAuthNotice(""); }} pattern={"[^@ ]+@[^@ ]+\\.[^@ ]{2,}"} placeholder="user@domain.com" required title={t("Enter a valid email address.")} type="email" value={authIdentifier} />{authMode === "signup" && <span aria-live="polite" className={`auth-help${authIdentifier.length > 0 && !authEmailValid ? " invalid" : ""}`}>{t("Enter a valid email address.")}</span>}</label>
-                  {authMode === "login" && (
-                    <label>{t("Password")}<span className="password-field"><input aria-invalid={authPassword.length > 0 && !authPasswordValid} autoComplete="current-password" minLength={6} onChange={(event) => { setAuthPassword(event.target.value); setAuthNotice(""); }} pattern="(?=.*[0-9])(?=.*[^A-Za-z0-9\s])\S{6,}" placeholder="••••••••" required title={t("At least 6 characters, 1 number, 1 symbol. Examples: .   ,   @   /")} type={showAuthPassword ? "text" : "password"} value={authPassword} /><button aria-label={t(showAuthPassword ? "Hide password" : "Show password")} className="password-visibility" onClick={() => setShowAuthPassword(!showAuthPassword)} type="button"><Icon name={showAuthPassword ? "eyeOff" : "eye"} size={16} /></button></span><span aria-live="polite" className={`auth-help${authPassword.length > 0 && !authPasswordValid ? " invalid" : ""}`}>{t("At least 6 characters, 1 number, 1 symbol. Examples: .   ,   @   /")}</span></label>
-                  )}
-                </>
+              <label>
+                {t("Email address")}
+                <input
+                  aria-invalid={authIdentifier.length > 0 && !authEmailValid}
+                  autoComplete="email"
+                  disabled={otpSent}
+                  onChange={(event) => { setAuthIdentifier(event.target.value); setAuthNotice(""); }}
+                  pattern={"[^@ ]+@[^@ ]+\\.[^@ ]{2,}"}
+                  placeholder="user@domain.com"
+                  required
+                  title={t("Enter a valid email address.")}
+                  type="email"
+                  value={authIdentifier}
+                />
+                {!otpSent && (
+                  <span aria-live="polite" className={`auth-help${authIdentifier.length > 0 && !authEmailValid ? " invalid" : ""}`}>
+                    {t("Enter a valid email address.")}
+                  </span>
+                )}
+              </label>
+
+              {otpSent && (
+                <label>
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px" }}>
+                    <span>{t("6-digit verification code")}</span>
+                    <button
+                      disabled={authBusy}
+                      onClick={resetOtpStep}
+                      style={{ padding: 0, border: 0, background: "transparent", color: "#2E8B57", cursor: "pointer", fontSize: "9px", fontWeight: 600 }}
+                      type="button"
+                    >
+                      {t("Change email")}
+                    </button>
+                  </div>
+                  <input
+                    aria-invalid={otpCode.length > 0 && !otpCodeValid}
+                    autoComplete="one-time-code"
+                    autoFocus
+                    inputMode="numeric"
+                    maxLength={8}
+                    onChange={(event) => {
+                      const digits = event.target.value.replace(/\D/g, "").slice(0, 8);
+                      setOtpCode(digits);
+                      setAuthNotice("");
+                    }}
+                    pattern="\d{6,8}"
+                    placeholder="000000"
+                    required
+                    style={{
+                      fontFamily: "monospace",
+                      fontSize: "18px",
+                      fontWeight: 700,
+                      letterSpacing: "6px",
+                      textAlign: "center",
+                    }}
+                    type="text"
+                    value={otpCode}
+                  />
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginTop: "2px" }}>
+                    <span className="auth-help">{t("Check your inbox or spam folder.")}</span>
+                    <button
+                      className="auth-forgot"
+                      disabled={authBusy || otpCooldown > 0}
+                      onClick={() => void sendEmailOtpCode()}
+                      style={{ marginTop: 0 }}
+                      type="button"
+                    >
+                      {otpCooldown > 0 ? `${t("Resend in")} ${otpCooldown}s` : t("Resend code")}
+                    </button>
+                  </div>
+                </label>
               )}
-              {authMode !== "reset" && <button className="auth-forgot" disabled={authBusy} onClick={() => void sendPasswordReset()} type="button">{t("Forgot your password?")}</button>}
-              {authNotice && <p className={`auth-notice${[t("A sign-up link is on its way. Check your email to finish creating your account."), t("Password reset link sent. Check your email.")].includes(authNotice) ? " success" : ""}`} role="status">{authNotice}</p>}
-              <button className="auth-submit" disabled={authBusy || !authFormValid} type="submit">{t(authBusy ? "Please wait…" : authMode === "reset" ? "Set a new password" : authMode === "signup" ? "Email me a sign-up link" : "Sign in")}</button>
+
+              {authNotice && (
+                <p
+                  className={`auth-notice${otpSent && authNotice === t("A 6-digit verification code has been sent to your email.") ? " success" : ""}`}
+                  role="status"
+                >
+                  {authNotice}
+                </p>
+              )}
+              <button className="auth-submit" disabled={authBusy || !authFormValid} type="submit">
+                {t(
+                  authBusy
+                    ? "Please wait…"
+                    : otpSent
+                      ? (authMode === "signup" ? "Verify & create workspace" : "Verify & sign in")
+                      : "Send 6-digit code"
+                )}
+              </button>
             </form>
-            {authMode === "reset" ? (
-              <p className="auth-switch"><button onClick={() => { recoveryRef.current = false; setAuthMode("login"); setAuthPassword(""); setAuthNotice(""); }} type="button">{t("Sign in")}</button></p>
-            ) : (
-              <p className="auth-switch">{t(authMode === "signup" ? "Already have an account?" : "Don't have an account?")} <button onClick={() => { setAuthMode(authMode === "signup" ? "login" : "signup"); setAuthPassword(""); setAuthNotice(""); }} type="button">{t(authMode === "signup" ? "Log in" : "Sign up")}</button></p>
-            )}
-            <p className="auth-disclaimer">{t("Authentication is powered by Supabase.")}</p>
+            <p className="auth-switch">
+              {t(authMode === "signup" ? "Already have an account?" : "Don't have an account?")}{" "}
+              <button
+                onClick={() => {
+                  setAuthMode(authMode === "signup" ? "login" : "signup");
+                  setOtpSent(false);
+                  setOtpCode("");
+                  setOtpCooldown(0);
+                  setAuthNotice("");
+                }}
+                type="button"
+              >
+                {t(authMode === "signup" ? "Log in" : "Sign up")}
+              </button>
+            </p>
+            <p className="auth-disclaimer">{t("Secured by email verification · Authentication powered by Supabase.")}</p>
           </section>
         </main>
       </div>
@@ -3326,8 +3793,11 @@ export default function Home() {
               </button>
               {showNotifications && (
                 <div className="notification-popover">
-                  <div className="notification-popover-header">
-                    <strong>{t("Notifications")}</strong>
+                  <div
+                    className="notification-popover-header"
+                    style={{ background: "#EAF6F0", borderBottom: "1px solid #D1E7DA" }}
+                  >
+                    <strong style={{ color: "#163826" }}>{t("Notifications")}</strong>
                     {notifications.length > 0 && (
                       <button
                         disabled={unreadCount === 0}
@@ -3397,6 +3867,8 @@ export default function Home() {
                 fontWeight: 700,
                 cursor: "pointer",
                 boxShadow: "0 1px 3px rgba(0,0,0,0.12)",
+                whiteSpace: "nowrap",
+                flexShrink: 0,
               }}
             >
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#166534" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -3426,57 +3898,43 @@ export default function Home() {
               </div>
 
               <section className="stats-grid" aria-label={t("Workspace overview")}>
-                <article className="stat-card"><div className="stat-top"><span>{t("Active requests")}</span><span className="stat-icon teal"><Icon name="file" size={17} /></span></div><strong>{String(requests.length).padStart(2, "0")}</strong><div className="stat-foot"><span className="stat-positive">+2</span> {t("from last month")}</div></article>
-                <article className="stat-card"><div className="stat-top"><span>{t("Pending uploads")}</span><span className="stat-icon amber"><Icon name="clock" size={17} /></span></div><strong>22</strong><div className="stat-foot"><span>{t("Across")} </span><b>{t("4 clients")}</b></div></article>
-                <article className="stat-card"><div className="stat-top"><span>{t("Documents received")}</span><span className="stat-icon blue"><Icon name="check" size={17} /></span></div><strong>{String(documents.length).padStart(2, "0")}</strong><div className="stat-foot">{t("Across")} <b>{clients.length} {t("clients")}</b></div></article>
-                <article className="stat-card"><div className="stat-top"><span>{t("Waiting on clients")}</span><span className="stat-icon violet"><Icon name="clients" size={17} /></span></div><strong>03</strong><div className="stat-foot"><span>{t("Needs your attention")}</span></div></article>
+                <article className="stat-card"><div className="stat-top"><span>{t("Active requests")}</span><span className="stat-icon teal"><Icon name="file" size={17} /></span></div><strong>{String(realRequests.length).padStart(2, "0")}</strong><div className="stat-foot">{t("Across")} <b>{clients.length} {t(clients.length === 1 ? "client" : "clients")}</b></div></article>
+                <article className="stat-card"><div className="stat-top"><span>{t("Documents received")}</span><span className="stat-icon blue"><Icon name="check" size={17} /></span></div><strong>{String(documents.length).padStart(2, "0")}</strong><div className="stat-foot">{documents.length > 0 ? <>{t("From")} <b>{uploadedClientsCount} {t(uploadedClientsCount === 1 ? "client" : "clients")}</b></> : <span>{t("No uploads yet")}</span>}</div></article>
               </section>
 
               <section className="content-card requests-card">
                 <div className="card-heading">
                   <div><h2>{t("Client document requests")}</h2><p>{t("Keep your client work moving forward.")}</p></div>
-                  <button className="text-button" onClick={() => { setSearch(""); setTab("requests"); }} type="button">{t("View all")} <Icon name="chevron" size={15} /></button>
+                  <button className="text-button" onClick={() => { setSearch(""); setView("Clients"); }} type="button">{t("View all")} <Icon name="chevron" size={15} /></button>
                 </div>
-                <div className="tabs" role="tablist" aria-label={t("Document activity")}>
-                  <button aria-selected={tab === "requests"} className={`tab${tab === "requests" ? " selected" : ""}`} onClick={() => setTab("requests")} role="tab" type="button">{t("Active requests")} <span className="tab-count">{String(requests.length).padStart(2, "0")}</span></button>
-                  <button aria-selected={tab === "uploads"} className={`tab${tab === "uploads" ? " selected" : ""}`} onClick={() => setTab("uploads")} role="tab" type="button">{t("Pending uploads")} <span className="tab-count">22</span></button>
+                <div className="request-list">
+                  {filteredRequests.length ? filteredRequests.map((request, index) => (
+                    <article className="request-row" key={request.id}>
+                      <div className="request-main"><div className={`client-avatar ${index % 4 === 3 ? "avatar-amber" : index % 3 === 2 ? "avatar-violet" : index % 2 === 1 ? "avatar-blue" : "avatar-teal"}`}>{profileInitials(request.client || request.detail || "C")}</div>
+                        <div className="request-copy"><h3>{request.client} <span className="request-divider">·</span> <span style={{ color: "#1E6543" }}>{t(request.service)}</span></h3>{request.detail && <span className="request-detail">{request.detail}</span>}<div className="request-status"><span className={`status-dot ${request.status === "Reminder sent" ? "reminder" : ""}`} />{t(request.status)}</div></div>
+                      </div>
+                      <div className="request-progress"><div className="progress-label"><span>{request.progress}% {t("complete")}</span><button aria-label={`${t("More options for")} ${request.client}`} className="row-more" onClick={() => { setView("Clients"); setSelectedClientId(request.clientId); }} type="button"><Icon name="more" size={17} /></button></div><ProgressBar label={`${request.progress}% ${t("complete")}`} value={request.progress} /></div>
+                      <button aria-label={`${t("Open")} ${request.client} ${t("request")}`} className="row-chevron" onClick={() => { setView("Clients"); setSearch(request.client); }} type="button"><Icon name="chevron" size={19} /></button>
+                    </article>
+                  )) : <div className="empty-state">{search.trim() ? `${t("No requests match")} “${search}”.` : t("No active client requests yet.")}</div>}
                 </div>
-                {tab === "requests" ? (
-                  <div className="request-list">
-                    {filteredRequests.length ? filteredRequests.map((request) => (
-                      <article className="request-row" key={request.id}>
-                        <div className="request-main"><div className={`client-avatar ${request.id % 4 === 0 ? "avatar-amber" : request.id % 3 === 0 ? "avatar-violet" : request.id % 2 === 0 ? "avatar-blue" : "avatar-teal"}`}>{request.client.split(/\s+/).map((word) => word[0]).slice(0, 2).join("")}</div>
-                          <div className="request-copy"><h3>{request.client} <span className="request-divider">·</span> {t(request.service)}</h3>{request.detail && <span className="request-detail">{request.detail}</span>}<div className="request-status"><span className={`status-dot ${request.status === "Reminder sent" ? "reminder" : ""}`} />{t(request.status)}</div></div>
-                        </div>
-                        <div className="request-progress"><div className="progress-label"><span>{request.progress}% {t("complete")}</span><button aria-label={`${t("More options for")} ${request.client}`} className="row-more" type="button"><Icon name="more" size={17} /></button></div><ProgressBar label={`${request.progress}% ${t("complete")}`} value={request.progress} /></div>
-                        <button aria-label={`${t("Open")} ${request.client} ${t("request")}`} className="row-chevron" onClick={() => { setView("Clients"); setSearch(request.client); }} type="button"><Icon name="chevron" size={19} /></button>
-                      </article>
-                    )) : <div className="empty-state">{t("No requests match")} “{search}”.</div>}
-                  </div>
-                ) : (
-                  <div className="uploads-list">
-                    {filteredUploads.length ? filteredUploads.map((upload) => (
-                      <article className="upload-row" key={upload.file}>
-                        <span className="upload-icon"><Icon name="file" size={19} /></span>
-                        <div className="upload-copy"><strong>{upload.file}</strong><span>{upload.client} <span className="request-divider">·</span> {t(upload.date)}</span></div>
-                        <span className="upload-kind">{t(upload.kind)}</span>
-                        <button className="review-button" onClick={() => setView("Clients")} type="button">{t("Review file")} <Icon name="chevron" size={14} /></button>
-                      </article>
-                    )) : <div className="empty-state">{t("No uploads match")} “{search}”.</div>}
-                  </div>
-                )}
-                <div className="card-footer"><span>{t("Showing")} {tab === "requests" ? filteredRequests.length : filteredUploads.length} {t(tab === "requests" ? "active requests" : "recent uploads")}</span><button onClick={() => { setTab(tab === "requests" ? "uploads" : "requests"); setSearch(""); }} type="button">{t(tab === "requests" ? "See all activity" : "Active requests")} <Icon name="chevron" size={14} /></button></div>
               </section>
 
               <div className="bottom-grid">
-                <section className="content-card activity-card"><div className="card-heading"><div><h2>{t("Recent activity")}</h2><p>{t("The latest updates from your workspace.")}</p></div><button className="icon-button subtle-icon" aria-label={t("More activity options")} type="button"><Icon name="more" /></button></div>
+                <section className="content-card activity-card"><div className="card-heading"><div><h2>{t("Recent activity")}</h2><p>{t("The latest updates from your workspace.")}</p></div><button className="icon-button subtle-icon" aria-label={t("More activity options")} onClick={() => setView("Documents")} type="button"><Icon name="more" /></button></div>
                   <div className="activity-list">
-                    <div className="activity-item"><span className="activity-symbol activity-upload"><Icon name="upload" size={15} /></span><div><p><strong>ABC Corp</strong> {t("uploaded")} {t("Bank statement")} — September</p><span>{t("12 minutes ago")}</span></div></div>
-                    <div className="activity-item"><span className="activity-symbol activity-reminder"><Icon name="clock" size={15} /></span><div><p>{t("Reminder sent to")} <strong>Beta Tech</strong></p><span>{t("1 hour ago")}</span></div></div>
-                    <div className="activity-item"><span className="activity-symbol activity-complete"><Icon name="check" size={15} /></span><div><p><strong>Gamma Inc</strong> {t("completed")} {t("Payroll documents")}</p><span>{t("Yesterday")}</span></div></div>
+                    {realUploads.length > 0 ? realUploads.slice(0, 4).map((upload) => (
+                      <div className="activity-item" key={upload.id}>
+                        <span className="activity-symbol activity-upload"><Icon name="upload" size={15} /></span>
+                        <div><p><strong>{upload.client}</strong> {t("uploaded")} {upload.file}</p><span>{formatRelativeTime(upload.createdAt, locale)}</span></div>
+                      </div>
+                    )) : (
+                      <div className="empty-state" style={{ padding: "18px 8px" }}>
+                        {t("Clients documents will show here.")}
+                      </div>
+                    )}
                   </div>
                 </section>
-                <section className="tip-card"><span className="tip-decoration">✳</span><div className="tip-label">{t("A LITTLE TIP")}</div><h2>{t("Less chasing,")}<br />{t("more accounting.")}</h2><p>{t("Set up a request template once and reuse it for every client.")}</p><button onClick={() => setView("Templates")} type="button">{t("Explore templates")} <Icon name="chevron" size={15} /></button><div className="tip-lines" /></section>
               </div>
             </>
           )}
@@ -3527,7 +3985,7 @@ export default function Home() {
                     />
                   </label>
                   <div className="messages-conversation-list">
-                    {clientsLoading && !clientsLoadFailed ? (
+                    {clientsLoading && !clientsLoadFailed && clients.length === 0 ? (
                       <div aria-label={t("Loading conversations…")} className="messages-list-skeleton" role="status">
                         {Array.from({ length: 4 }, (_, index) => (
                           <div className="messages-skeleton-row" key={`conversation-skeleton-${index}`}>
@@ -3807,6 +4265,9 @@ export default function Home() {
                   <h1>{t("Documents")}</h1>
                   <p className="page-subtitle">{t("Browse and manage files shared by your clients.")}</p>
                 </div>
+                <button className="primary-button" onClick={() => setView("Document Types")} type="button">
+                  <Icon name="templates" size={16} /> {t("Document Types")} <Icon name="chevron" size={15} />
+                </button>
               </div>
               {(documentsError || documentNotice) && (
                 <p className={`document-notice${documentsError ? " error" : ""}`} role={documentsError ? "alert" : "status"}>
@@ -3850,7 +4311,15 @@ export default function Home() {
                     ))}
                   </div>
                   <div aria-label={t("Filter documents by category")} className="document-category-filters">
-                    {documentCategoryOptions.map((option) => (
+                    <button
+                      aria-pressed={documentCategory === "all"}
+                      className={`document-category-filter${documentCategory === "all" ? " selected" : ""}`}
+                      onClick={() => setDocumentCategory("all")}
+                      type="button"
+                    >
+                      {t("All")}
+                    </button>
+                    {documentTypes.map((option) => (
                       <button
                         aria-pressed={documentCategory === option.value}
                         className={`document-category-filter${documentCategory === option.value ? " selected" : ""}`}
@@ -3858,7 +4327,7 @@ export default function Home() {
                         onClick={() => setDocumentCategory(option.value)}
                         type="button"
                       >
-                        {t(option.label)}
+                        {option.isDefault ? t(option.label) : option.label}
                       </button>
                     ))}
                   </div>
@@ -3878,7 +4347,7 @@ export default function Home() {
                           <span className="document-type-badge">{fileType}</span>
                         </div>
                         <div className="document-card-copy">
-                          <span className="document-category-label">{t(documentCategoryLabels[document.category])}</span>
+                          <span className="document-category-label">{documentCategoryLabel(document.category)}</span>
                           <h2 title={document.fileName}>{document.fileName}</h2>
                           <span className="document-client-name">{client.name} · {client.company}</span>
                           <div className="document-card-meta">
@@ -4006,7 +4475,12 @@ export default function Home() {
                         role="menu"
                         style={{ position: "absolute", left: 0, top: "calc(100% + 6px)", zIndex: 20, minWidth: 240, background: "#fff", border: "1px solid rgba(0,0,0,0.1)", borderRadius: 12, boxShadow: "0 10px 30px rgba(0,0,0,0.12)", padding: 6 }}
                       >
-                        {["all", ...templates.map((template) => template.title), "Custom document request"].map((option) => (
+                        {Array.from(new Set([
+                          "all",
+                          ...templates.map((template) => template.title),
+                          ...documentTypes.map((type) => type.label),
+                          ...clients.map((client) => client.documentSet).filter(Boolean),
+                        ])).map((option) => (
                           <button
                             aria-checked={clientFilter === option}
                             key={option}
@@ -4058,7 +4532,7 @@ export default function Home() {
                         <span className="directory-company">{client.company}</span>
                         <span>{client.email}</span>
                         <span>{client.phone}</span>
-                        <span className="directory-document-set">{t(client.documentSet)}</span>
+                        <span className="directory-document-set" style={{ color: "#1E6543", fontWeight: 600 }}>{t(client.documentSet)}</span>
                       </div>
 
                       <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
@@ -4135,10 +4609,80 @@ export default function Home() {
             </>
           )}
 
-          {view === "Templates" && (
+          {view === "Document Types" && (
             <>
-              <div className="page-title-row"><div><div className="date-eyebrow">{t("SAVE TIME ON REPEAT WORK")}</div><h1>{t("Request templates")}</h1><p className="page-subtitle">{t("Start with a template and tailor document requests to each client.")}</p></div><button className="primary-button" onClick={() => { setEditingClient(null); setNewService(""); setFormError(""); setShowRequestForm(true); }} type="button"><Icon name="plus" size={17} /> {t("New request")}</button></div>
-              <div className="template-grid">{templates.map((template) => <article className="content-card template-card" key={template.title}><span className={`stat-icon ${template.color}`}><Icon name="templates" /></span><h2>{t(template.title)}</h2><p>{t(template.description)}</p><div className="template-footer"><span>{template.count.split(" ")[0]} {t("documents")}</span><button className="text-button" onClick={() => { setEditingClient(null); setNewService(template.title); setFormError(""); setShowRequestForm(true); }} type="button">{t("Use template")} <Icon name="chevron" size={14} /></button></div></article>)}</div>
+              <div className="page-title-row">
+                <div>
+                  <div className="date-eyebrow">{t("SAVE TIME ON REPEAT WORK")}</div>
+                  <h1>{t("Document Types")}</h1>
+                  <p className="page-subtitle">{t("Create and manage document types for your client requests and uploads.")}</p>
+                </div>
+                <button
+                  className="primary-button"
+                  onClick={() => {
+                    setNewDocumentTypeName("");
+                    setNewDocumentTypeDescription("");
+                    setDocumentTypeFormError("");
+                    setShowAddTypeModal(true);
+                  }}
+                  type="button"
+                >
+                  <Icon name="plus" size={17} /> {t("Add type")}
+                </button>
+              </div>
+              {documentTypes.length > 0 ? (
+                <div className="template-grid">
+                  {documentTypes.map((option, index) => {
+                    const label = option.isDefault ? t(option.label) : option.label;
+                    const description = option.isDefault && option.description
+                      ? t(option.description)
+                      : (option.description || t("Custom document type."));
+                    const color = option.color ?? documentTypeColors[index % documentTypeColors.length];
+                    const matchingCount = documents.filter((document) => document.category === option.value).length;
+                    return (
+                      <article
+                        className={`content-card template-card${option.value === "other" || option.label.trim().toLowerCase() === "other" ? " document-type-other" : ""}`}
+                        key={option.value}
+                      >
+                        <button
+                          aria-label={`${t("Delete")} ${label}`}
+                          className="delete-type-button"
+                          onClick={() => setDocumentTypeToDelete(option)}
+                          title={`${t("Delete")} ${label}`}
+                          type="button"
+                        >
+                          <Icon name="close" size={15} />
+                        </button>
+                        <span className={`stat-icon ${color}`}><Icon name="templates" /></span>
+                        <h2>{label}</h2>
+                        <p>{description}</p>
+                        <div className="template-footer">
+                          <span>{matchingCount} {t(matchingCount === 1 ? "document" : "documents")}</span>
+                          <button
+                            className="text-button"
+                            onClick={() => {
+                              setEditingClient(null);
+                              setNewService(option.label);
+                              setShowCustomTypesPicker(
+                                option.label === "Other" || customDocumentTypes.some((item) => item.label === option.label),
+                              );
+                              setFormError("");
+                              setShowRequestForm(true);
+                            }}
+                            type="button"
+                          >
+                            {t("Use type")} <Icon name="chevron" size={14} />
+                          </button>
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="content-card empty-state">
+                  {t("No document types yet. Click Add type to create one.")}
+                </div>
+              )}
             </>
           )}
 
@@ -4148,78 +4692,16 @@ export default function Home() {
               <section className="content-card settings-card"><div className="card-heading"><div><h2>{t("Workspace profile")}</h2><p>{t("Your accounting practice details.")}</p></div></div><div className="settings-fields"><label>{t("Public Workspace ID")}<input readOnly value={publicWorkspaceId} style={{ fontFamily: "monospace", fontWeight: 700, color: "#163826", background: "#F9FAFB" }} /></label>
                 <label>{t("Workspace name")}<input onChange={(event) => { setWorkspaceName(event.target.value); setSettingsNotice(""); }} placeholder={t("Enter your workspace name")} value={workspaceName} /></label><label>{t("Owner name")}<input readOnly value={profileName} /></label><label>{profileContactLabel}<input readOnly type={profileContactType} value={profileContact} /></label><label>{t("Recovery phone number")}<input autoComplete="tel" onChange={(event) => { setRecoveryPhone(event.target.value); setSettingsNotice(""); }} placeholder={t("e.g. +213 555 01 23 45")} type="tel" value={recoveryPhone} /><span className="settings-help">{t("Recovery information is demo-only and isn’t connected to account recovery yet.")}</span></label>{settingsNotice && <p className="settings-notice" role="status">{settingsNotice}</p>}<div className="settings-actions"><button className="primary-button" onClick={saveWorkspaceName} type="button">{t("Save changes")}</button><button className="cancel-button" disabled={authBusy} onClick={signOut} type="button">{t("Sign out")}</button></div></div></section>
 
-              {/* Workspace Invite Code + QR */}
+              {/* Workspace Permanent Access Password + QR */}
               <section className="content-card settings-card" style={{ marginTop: "20px" }}>
                 <div className="card-heading">
                   <div>
-                    <h2>{t("Client Access Code")}</h2>
-                    <p>{t("Share this code with your clients so they can connect via the CountaDocs app.")}</p>
+                    <h2>{t("Client Access Password & QR Code")}</h2>
+                    <p>{t("Permanent credentials for your clients to enter or scan in the CountaDocs app. They never expire.")}</p>
                   </div>
                 </div>
                 <div style={{ padding: "20px", textAlign: "center" }}>
-                  {workspaceCode ? (
-                    <>
-                      {/* QR Code via Google Charts API */}
-                      <div style={{ marginBottom: "16px" }}>
-                        <img
-                          src={`https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=${encodeURIComponent(workspaceCode)}&bgcolor=ffffff&color=163826`}
-                          alt={`QR code for ${workspaceCode}`}
-                          width={200}
-                          height={200}
-                          style={{ borderRadius: "12px", border: "2px solid #E5E7EB" }}
-                        />
-                      </div>
-                      {/* Text code */}
-                      <div style={{
-                        display: "inline-flex",
-                        alignItems: "center",
-                        gap: "12px",
-                        background: "#F2F8F4",
-                        border: "2px dashed #1E6543",
-                        borderRadius: "10px",
-                        padding: "10px 20px",
-                      }}>
-                        <span style={{ fontFamily: "monospace", fontSize: "20px", fontWeight: 700, color: "#163826", letterSpacing: "2px" }}>
-                          {workspaceCode}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => void copyWorkspaceCode()}
-                          style={{
-                            background: copiedCode ? "#15803D" : "#1E6543",
-                            color: "#fff",
-                            border: "none",
-                            borderRadius: "6px",
-                            padding: "6px 14px",
-                            cursor: "pointer",
-                            fontSize: "13px",
-                            fontWeight: 600,
-                            transition: "background 0.2s ease",
-                          }}
-                        >
-                          {copiedCode ? `✓ ${t("Copied!")}` : t("Copy")}
-                        </button>
-                      </div>
-                      <div style={{ minHeight: "20px", marginTop: "6px" }}>
-                        {copiedCode && (
-                          <span style={{ fontSize: "11px", fontWeight: 600, color: "#15803D" }}>
-                            ✓ {t("Copied successfully!")}
-                          </span>
-                        )}
-                      </div>
-
-                    </>
-                  ) : (
-                    <button
-                      type="button"
-                      className="primary-button"
-                      disabled={workspaceCodeLoading}
-                      onClick={() => void fetchWorkspaceCode()}
-                      style={{ margin: "20px auto" }}
-                    >
-                      {workspaceCodeLoading ? t("Generating...") : t("Generate Access Code")}
-                    </button>
-                  )}
+                  {renderWorkspaceAccessBody(185)}
                 </div>
               </section>
             </>
@@ -4273,84 +4755,7 @@ export default function Home() {
             </div>
 
             <div style={{ padding: "4px 0" }}>
-              {workspaceCode ? (
-                <>
-                  <div style={{ marginBottom: "14px", display: "flex", justifyContent: "center" }}>
-                    <img
-                      src={`https://api.qrserver.com/v1/create-qr-code/?size=170x170&data=${encodeURIComponent(workspaceCode)}&bgcolor=ffffff&color=163826`}
-                      alt={`QR code for ${workspaceCode}`}
-                      width={170}
-                      height={170}
-                      style={{ borderRadius: "10px", border: "1.5px solid #E5E7EB", padding: "6px", background: "#fff" }}
-                    />
-                  </div>
-
-                  {/* Code box */}
-                  <div style={{
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: "12px",
-                    background: "#F2F8F4",
-                    border: "1.5px dashed #1E6543",
-                    borderRadius: "8px",
-                    padding: "8px 16px",
-                  }}>
-                    <span style={{ fontFamily: "monospace", fontSize: "19px", fontWeight: 700, color: "#163826", letterSpacing: "2px" }}>
-                      {workspaceCode}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => void copyWorkspaceCode()}
-                      style={{
-                        background: copiedCode ? "#15803D" : "#1E6543",
-                        color: "#fff",
-                        border: "none",
-                        borderRadius: "5px",
-                        padding: "5px 12px",
-                        cursor: "pointer",
-                        fontSize: "12px",
-                        fontWeight: 600,
-                        transition: "background 0.2s ease",
-                      }}
-                    >
-                      {copiedCode ? `✓ ${t("Copied!")}` : t("Copy")}
-                    </button>
-                  </div>
-
-                  {/* Small "Copied successfully!" text UNDER the code box */}
-                  <div style={{ minHeight: "22px", marginTop: "6px" }}>
-                    {copiedCode && (
-                      <span
-                        style={{
-                          display: "inline-flex",
-                          alignItems: "center",
-                          gap: "4px",
-                          fontSize: "11px",
-                          fontWeight: 600,
-                          color: "#15803D",
-                        }}
-                      >
-                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round">
-                          <polyline points="20 6 9 17 4 12" />
-                        </svg>
-                        {t("Copied successfully!")}
-                      </span>
-                    )}
-                  </div>
-
-
-                </>
-              ) : (
-                <button
-                  type="button"
-                  className="primary-button"
-                  disabled={workspaceCodeLoading}
-                  onClick={() => void fetchWorkspaceCode()}
-                  style={{ margin: "14px auto" }}
-                >
-                  {workspaceCodeLoading ? t("Generating...") : t("Generate Access Code")}
-                </button>
-              )}
+              {renderWorkspaceAccessBody(170)}
             </div>
           </section>
         </div>
@@ -4435,11 +4840,233 @@ export default function Home() {
                 </span>
                 <span className="phone-help">{t("Choose a country code, or paste an international number to detect it automatically.")}</span>
               </div>
-              <label className="form-label">{t("Document set")}<select onChange={(event) => setNewService(event.target.value)} required value={newService}><option disabled hidden value="">{t("Choose a document set...")}</option>{templates.map((template) => <option key={template.title} value={template.title}>{t(template.title)}</option>)}<option value="Custom document request">{t("Custom document request")}</option></select></label>
+              <div className="form-label">
+                <label htmlFor="client-document-set">{t("Document set")}</label>
+                <div className="document-set-picker" ref={documentSetPickerRef}>
+                  <button
+                    aria-expanded={documentSetPickerOpen}
+                    aria-haspopup="listbox"
+                    aria-controls="client-document-set-options"
+                    className="document-set-picker-button"
+                    id="client-document-set"
+                    onClick={() => setDocumentSetPickerOpen((open) => !open)}
+                    type="button"
+                  >
+                    <span>
+                      {newService
+                        ? (templates.some((template) => template.title === newService)
+                          || documentTypes.some((type) => type.label === newService && type.isDefault)
+                          ? t(newService)
+                          : newService)
+                        : t("Choose a document set...")}
+                    </span>
+                    <span aria-hidden="true" className="document-set-picker-chevron">⌄</span>
+                  </button>
+                  {documentSetPickerOpen && (
+                    <div className="document-set-picker-menu" id="client-document-set-options" role="listbox">
+                      <div aria-label={t("Request templates")} className="document-set-picker-group" role="group">
+                        <span className="document-set-picker-heading">{t("Request templates")}</span>
+                        {templates.map((template) => (
+                          <button
+                            aria-selected={newService === template.title}
+                            className="document-set-picker-option"
+                            key={template.title}
+                            onClick={() => {
+                              setNewService(template.title);
+                              setShowCustomTypesPicker(false);
+                              setDocumentSetPickerOpen(false);
+                            }}
+                            role="option"
+                            type="button"
+                          >
+                            {t(template.title)}
+                          </button>
+                        ))}
+                      </div>
+                      {documentTypes.length > 0 && (
+                        <div aria-label={t("Document types")} className="document-set-picker-group" role="group">
+                          <span className="document-set-picker-heading">{t("Document types")}</span>
+                          {documentTypes.map((type) => (
+                            <button
+                              aria-selected={newService === type.label}
+                              className={`document-set-picker-option${type.value === "other" ? " document-set-picker-other" : ""}`}
+                              key={type.value}
+                              onClick={() => {
+                                setNewService(type.label);
+                                setShowCustomTypesPicker(
+                                  type.label === "Other" || customDocumentTypes.some((item) => item.label === type.label),
+                                );
+                                setDocumentSetPickerOpen(false);
+                              }}
+                              role="option"
+                              type="button"
+                            >
+                              {type.isDefault ? t(type.label) : type.label}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                      {editingClient
+                        && !templates.some((template) => template.title === editingClient.documentSet)
+                        && !documentTypes.some((type) => type.label === editingClient.documentSet)
+                        && (
+                          <div className="document-set-picker-group" role="group">
+                            <button
+                              aria-selected={newService === editingClient.documentSet}
+                              className="document-set-picker-option"
+                              onClick={() => {
+                                setNewService(editingClient.documentSet);
+                                setDocumentSetPickerOpen(false);
+                              }}
+                              role="option"
+                              type="button"
+                            >
+                              {t(editingClient.documentSet)}
+                            </button>
+                          </div>
+                        )}
+                    </div>
+                  )}
+                </div>
+                {showCustomTypesPicker && customDocumentTypes.length > 0 && (
+                  <div className="custom-document-types-picker">
+                    <span className="custom-document-types-heading">{t("Added document types")}</span>
+                    <div className="custom-document-types-list">
+                      {documentTypes.some((type) => type.value === "other" || type.label === "Other") && (
+                        <button
+                          aria-pressed={newService === "Other"}
+                          className={`custom-document-type-option${newService === "Other" ? " selected" : ""}`}
+                          onClick={() => setNewService("Other")}
+                          type="button"
+                        >
+                          {t("Other")}
+                        </button>
+                      )}
+                      {customDocumentTypes.map((type) => (
+                        <button
+                          aria-pressed={newService === type.label}
+                          className={`custom-document-type-option${newService === type.label ? " selected" : ""}`}
+                          key={type.value}
+                          onClick={() => setNewService(type.label)}
+                          type="button"
+                        >
+                          {type.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
               {formError && <p className="form-error" role="alert">{formError}</p>}
               <div className="modal-actions"><button className="cancel-button" onClick={closeClientForm} type="button">{t("Cancel")}</button><button className="primary-button" disabled={savingClient} type="submit"><Icon name={editingClient ? "check" : "plus"} size={16} /> {savingClient ? t("Please wait…") : t(editingClient ? "Save client details" : "Register client & create request")}</button></div>
               <p className="demo-disclaimer">{t("Demo workspace · client records and requests stay in this page only.")}</p>
             </form>
+          </section>
+        </div>
+      )}
+
+      {showAddTypeModal && (
+        <div
+          className="modal-backdrop"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) setShowAddTypeModal(false);
+          }}
+        >
+          <section aria-labelledby="add-type-modal-title" aria-modal="true" className="request-modal" role="dialog">
+            <div className="modal-heading">
+              <div>
+                <span className="modal-icon"><Icon name="templates" size={19} /></span>
+                <h2 id="add-type-modal-title">{t("Add document type")}</h2>
+                <p>{t("Add a new document type for your requests and uploads.")}</p>
+              </div>
+              <button
+                aria-label={t("Close dialog")}
+                className="icon-button"
+                onClick={() => setShowAddTypeModal(false)}
+                type="button"
+              >
+                <Icon name="close" />
+              </button>
+            </div>
+            <form onSubmit={addDocumentType}>
+              <label className="form-label">
+                {t("Type name")}
+                <input
+                  autoFocus
+                  maxLength={40}
+                  onChange={(event) => {
+                    setNewDocumentTypeName(event.target.value);
+                    if (documentTypeFormError) setDocumentTypeFormError("");
+                  }}
+                  placeholder={t("e.g. Balance sheet")}
+                  required
+                  type="text"
+                  value={newDocumentTypeName}
+                />
+              </label>
+              <label className="form-label">
+                <span>{t("Description")} ({t("Optional")})</span>
+                <input
+                  maxLength={120}
+                  onChange={(event) => setNewDocumentTypeDescription(event.target.value)}
+                  placeholder={t("e.g. Annual balance sheet and notes.")}
+                  type="text"
+                  value={newDocumentTypeDescription}
+                />
+              </label>
+              {documentTypeFormError && <p className="form-error" role="alert">{documentTypeFormError}</p>}
+              <div className="modal-actions">
+                <button className="cancel-button" onClick={() => setShowAddTypeModal(false)} type="button">
+                  {t("Cancel")}
+                </button>
+                <button className="primary-button" disabled={!newDocumentTypeName.trim()} type="submit">
+                  <Icon name="plus" size={16} /> {t("Add type")}
+                </button>
+              </div>
+            </form>
+          </section>
+        </div>
+      )}
+
+      {documentTypeToDelete && (
+        <div
+          className="modal-backdrop"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) setDocumentTypeToDelete(null);
+          }}
+        >
+          <section aria-labelledby="delete-type-title" aria-modal="true" className="request-modal delete-client-modal" role="alertdialog">
+            <div className="modal-heading">
+              <div>
+                <span className="modal-icon delete-modal-icon"><Icon name="close" size={19} /></span>
+                <h2 id="delete-type-title">{t("Delete document type")}</h2>
+                <p>
+                  {t("Are you sure you want to delete")}{" "}
+                  <strong>{documentTypeToDelete.isDefault ? t(documentTypeToDelete.label) : documentTypeToDelete.label}</strong>?{" "}
+                  {t("Existing uploaded files will remain accessible under All.")}
+                </p>
+              </div>
+              <button
+                aria-label={t("Close dialog")}
+                className="icon-button"
+                onClick={() => setDocumentTypeToDelete(null)}
+                type="button"
+              >
+                <Icon name="close" />
+              </button>
+            </div>
+            <div className="modal-actions">
+              <button className="cancel-button" onClick={() => setDocumentTypeToDelete(null)} type="button">
+                {t("Cancel")}
+              </button>
+              <button
+                className="delete-confirm-button"
+                onClick={() => removeDocumentType(documentTypeToDelete.value)}
+                type="button"
+              >
+                {t("Delete type")}
+              </button>
+            </div>
           </section>
         </div>
       )}

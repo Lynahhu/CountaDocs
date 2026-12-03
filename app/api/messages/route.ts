@@ -1,4 +1,5 @@
 import { createClient } from "@supabase/supabase-js";
+import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 
 type MessageError = {
   message: string;
@@ -15,6 +16,12 @@ function errorResponse(message: string, status: number, error?: MessageError) {
 }
 
 export async function POST(request: Request) {
+  const ip = getClientIp(request);
+  const rate = checkRateLimit("messages-post", ip, 60, 60 * 1000);
+  if (!rate.allowed) {
+    return errorResponse("Too many messages sent. Please slow down.", 429);
+  }
+
   const authorization = request.headers.get("authorization");
   const accessToken = authorization?.match(/^Bearer\s+(.+)$/i)?.[1];
   if (!accessToken) return errorResponse("Authentication is required.", 401);
