@@ -1,6 +1,12 @@
 import { NextResponse } from "next/server";
+import { randomBytes } from "node:crypto";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 import { resolveTrustedOrigin } from "@/lib/security";
+import {
+  CHECKOUT_CLAIM_COOKIE_MAX_AGE,
+  CHECKOUT_CLAIM_COOKIE_NAME,
+  CHECKOUT_CLAIM_COOKIE_PATH,
+} from "@/lib/checkout-claim";
 
 const priceCache: Record<string, string> = {};
 
@@ -120,6 +126,7 @@ export async function POST(request: Request) {
 
     // Get or create price in Chargily
     const priceId = await getOrCreatePrice(apiUrl, secretKey, planLabel, amount);
+    const claimToken = randomBytes(32).toString("hex");
 
     // Create checkout in Chargily with chosen payment method (edahabia or cib)
     const checkoutRes = await fetch(`${apiUrl}/checkouts`, {
@@ -143,6 +150,7 @@ export async function POST(request: Request) {
           plan,
           billingCycle,
           paymentMethod,
+          claimToken,
         },
       }),
     });
@@ -161,11 +169,19 @@ export async function POST(request: Request) {
       .replace(/^http:\/\//i, "https://")
       .replace(/pay\.chargily\.dz/i, "pay.chargily.net");
 
-    return NextResponse.json({
+    const response = NextResponse.json({
       checkoutUrl,
       checkout_url: checkoutUrl,
       url: checkoutUrl,
     });
+    response.cookies.set(CHECKOUT_CLAIM_COOKIE_NAME, claimToken, {
+      httpOnly: true,
+      secure: process.env.NODE_ENV === "production",
+      sameSite: "lax",
+      path: CHECKOUT_CLAIM_COOKIE_PATH,
+      maxAge: CHECKOUT_CLAIM_COOKIE_MAX_AGE,
+    });
+    return response;
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : "Internal Server Error";
     console.error("Chargily checkout error:", error);

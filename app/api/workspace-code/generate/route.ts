@@ -3,6 +3,7 @@ import { createClient } from "@supabase/supabase-js";
 import { randomInt } from "crypto";
 import QRCode from "qrcode";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
+import { getManagerAccountRole, getManagerSessionState, getRequestAuthContext } from "@/lib/manager-auth-server";
 
 /**
  * POST /api/workspace-code/generate
@@ -57,15 +58,39 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Not authenticated" }, { status: 401 });
     }
 
+    const authResult = await getRequestAuthContext(request);
+    if ("response" in authResult) return authResult.response;
+    const user = authResult.context.user;
+    if (!user.email) {
+      return NextResponse.json({ error: "A verified manager email is required" }, { status: 401 });
+    }
+
+    const { role, error: roleError } = await getManagerAccountRole(authResult.context.adminClient, user.email);
+    if (roleError) {
+      console.error("Could not verify manager access before generating a workspace code:", roleError);
+      return NextResponse.json({ error: "Could not verify manager access" }, { status: 500 });
+    }
+    if (role !== "manager") {
+      return NextResponse.json({ error: "Manager access is required" }, { status: 403 });
+    }
+
+    const managerSession = await getManagerSessionState(
+      authResult.context.adminClient,
+      user.id,
+      authResult.context.sessionId,
+    );
+    if (managerSession.error) {
+      console.error("Could not verify the manager session before generating a workspace code:", managerSession.error);
+      return NextResponse.json({ error: "Could not verify the manager session" }, { status: 500 });
+    }
+    if (!managerSession.active) {
+      return NextResponse.json({ error: "This manager session expired or was revoked. Verify your email again." }, { status: 401 });
+    }
+
     const supabase = createClient(supabaseUrl, supabaseAnonKey, {
       auth: { autoRefreshToken: false, detectSessionInUrl: false, persistSession: false },
       global: { headers: { Authorization: `Bearer ${token}` } },
     });
-
-    const { data: { user }, error: authError } = await supabase.auth.getUser(token);
-    if (authError || !user) {
-      return NextResponse.json({ error: "Invalid session" }, { status: 401 });
-    }
 
     const body = await request.json().catch(() => ({}));
     const shouldRegenerate = Boolean(

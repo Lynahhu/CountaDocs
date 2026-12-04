@@ -1,10 +1,10 @@
 "use client";
 
 import Image from "next/image";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { getCountries, getCountryCallingCode, parsePhoneNumberFromString, type CountryCode } from "libphonenumber-js";
-import type { User } from "@supabase/supabase-js";
+import type { Session, User } from "@supabase/supabase-js";
 import QRCode from "qrcode";
 import { getSupabaseClient } from "@/lib/supabase";
 
@@ -112,6 +112,10 @@ type StoredClientMessage = {
   pinned_at: string | null;
 };
 type View = "Dashboard" | "Clients" | "Messages" | "Documents" | "Document Types" | "Settings";
+
+function managerSessionExpiryStorageKey(userId: string) {
+  return `countadocs-manager-session-expiry-${userId}`;
+}
 
 const phoneCountries = getCountries()
   .map((country) => ({ country, callingCode: getCountryCallingCode(country) }))
@@ -339,7 +343,8 @@ function recognizePhoneCountry(value: string, selectedCountry: CountryCode) {
 const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
   fr: {
     "Main navigation": "Navigation principale", WORKSPACE: "ESPACE DE TRAVAIL", Dashboard: "Tableau de bord", Clients: "Clients", Messages: "Messages",
-    Templates: "Modèles", Settings: "Paramètres", "Free workspace": "Espace gratuit", "4 of 10 client spaces used": "4 espaces clients sur 10 utilisés",
+    Home: "Accueil", Support: "Assistance", Contact: "Contact", "Secondary navigation": "Navigation secondaire",
+    Templates: "Modèles", Settings: "Paramètres", "Free plan": "Forfait gratuit", "Free Plan": "Forfait gratuit", "Starter Plan": "Forfait Starter", "Pro Plan": "Forfait Pro", "4 of 10 client spaces used": "4 espaces clients sur 10 utilisés",
     "Manage plan": "Gérer l’offre", "Workspace owner": "Responsable de l’espace", Workspace: "Espace de travail", "client spaces used": "espaces clients utilisés",
     "Search clients...": "Rechercher des clients...", Search: "Rechercher", Notifications: "Notifications", "Mark all as read": "Tout marquer comme lu",
     Filters: "Filtres",
@@ -416,7 +421,7 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
     "Enter your workspace name": "Saisissez le nom de votre espace",
     "Workspace name saved in this demo.": "Nom de l’espace enregistré dans cette démo.",
     "Owner name": "Nom du responsable", "Email address": "Adresse e-mail", "Save changes": "Enregistrer",
-    "Changes saved": "Modifications enregistrées", "Help & support": "Aide et assistance", "Simple, secure client document collection.": "La collecte de documents clients, simple et sécurisée.",
+    "Changes saved": "Modifications enregistrées", "Simple, secure client document collection.": "La collecte de documents clients, simple et sécurisée.",
     "Create a document request": "Créer une demande de documents", "Choose a client and the documents you need from them.": "Choisissez un client et les documents à demander.",
     "Client name": "Nom du client", "e.g. Acme Accounting": "Ex. Cabinet ABC", "Request template": "Modèle de demande",
     "Choose a template...": "Choisir un modèle...", "Custom document request": "Demande de documents personnalisée",
@@ -476,6 +481,14 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
     "Simple client document management": "Gestion simple des documents clients",
     "Access your workspace": "Accédez à votre espace",
     "Enter your email and we’ll send you a 6-digit verification code.": "Saisissez votre e-mail et nous vous enverrons un code de vérification à 6 chiffres.",
+    "Stay signed in for 30 days on this device.": "Rester connecté pendant 30 jours sur cet appareil.",
+    "If this email is authorized, a six-digit code will be sent.": "Si cette adresse e-mail est autorisée, un code à six chiffres sera envoyé.",
+    "This email is not authorized for manager access. Contact your administrator.": "Cette adresse e-mail n’est pas autorisée à accéder à l’espace manager. Contactez votre administrateur.",
+    "Your manager session expired or access was revoked. Verify your email again or contact your administrator.": "Votre session manager a expiré ou votre accès a été révoqué. Vérifiez à nouveau votre e-mail ou contactez votre administrateur.",
+    "Could not verify manager access. Please try again.": "Impossible de vérifier l’accès manager. Réessayez.",
+    "Could not send the verification code. Please try again later.": "Impossible d’envoyer le code de vérification. Réessayez plus tard.",
+    "This trusted device expired. Verify your email again.": "La période de confiance de cet appareil a expiré. Vérifiez à nouveau votre adresse e-mail.",
+    "Manage authorized manager emails": "Gérer les e-mails des managers autorisés",
     "Enter the 6-digit code sent to your email.": "Saisissez le code à 6 chiffres envoyé à votre e-mail.",
     "A 6-digit verification code has been sent to your email.": "Un code de vérification à 6 chiffres a été envoyé à votre e-mail.",
     "Account creation is disabled. Please contact support.": "La création de compte est désactivée. Veuillez contacter l’assistance.",
@@ -604,7 +617,7 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
     "You won’t be charged until you confirm on the payment page.": "Vous ne serez débité qu’après confirmation sur la page de paiement.",
     "Could not start the payment. Please try again.": "Impossible de démarrer le paiement. Réessayez.",
     "Network error. Please check your connection and try again.": "Erreur réseau. Vérifiez votre connexion et réessayez.",
-    "Payment received. Create your account to get started.": "Paiement reçu. Créez votre compte pour commencer.",
+    "After payment, create an account or sign in with the email you want to use. Your plan links automatically once Chargily verifies payment.": "Après le paiement, créez un compte ou connectez-vous avec l’adresse e-mail de votre choix. Votre offre sera automatiquement associée après vérification du paiement par Chargily.",
     "Payment failed or was cancelled. Please try again.": "Le paiement a échoué ou a été annulé. Réessayez.",
     "Back to workspace": "Retour à l’espace de travail",
     "Confirm & Pay": "Confirmer et payer",
@@ -629,10 +642,9 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
     "Apple Pay": "Apple Pay",
     "Express Checkout": "Paiement express",
     "You will be securely redirected to Chargily Pay to pay with your selected card.": "Vous serez redirigé en toute sécurité vers Chargily Pay pour payer avec la carte sélectionnée.",
-    "Payments processed securely via International Gateway (Gammal Tech).": "Paiements traités en toute sécurité via la passerelle internationale (Gammal Tech).",
+    "Payments processed securely via International Gateway (Gammal Tech).": "Le paiement via Gammal Tech est désactivé jusqu’à la mise en place d’une vérification côté serveur.",
     "Works with any Edahabia or CIB card": "Compatible avec toutes les cartes Edahabia ou CIB",
     "Protected by Algerian bank SMS OTP verification": "Protégé par le code de vérification SMS OTP de votre banque",
-    "Instant workspace activation upon successful payment": "Activation immédiate de l’espace de travail dès validation",
     "One-time payment for 1 month (no automatic recurring charges)": "Paiement unique pour 1 mois (aucun prélèvement automatique)",
     "One-time payment for 1 year (no automatic recurring charges)": "Paiement unique pour 1 an (aucun prélèvement automatique)",
     "Accepts Visa, Mastercard, and Apple Pay": "Accepte Visa, Mastercard et Apple Pay",
@@ -640,7 +652,13 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
     "Proceed to payment": "Continuer vers le paiement",
     "You will review and authorize the payment on Chargily's secure checkout page.": "Vous vérifierez et validerez le paiement sur la page sécurisée de Chargily.",
     "You will review and authorize the payment on the secure gateway.": "Vous vérifierez et validerez le paiement sur la passerelle sécurisée.",
-    "International payments via Gammal Tech (Visa, Mastercard, Apple Pay) will be active as soon as merchant approval completes. Please select National (Edahabia / CIB) for instant checkout.": "Les paiements internationaux via Gammal Tech (Visa, Mastercard, Apple Pay) seront activés dès la finalisation de l'approbation du compte marchand. Veuillez sélectionner National (Edahabia / CIB) pour un paiement immédiat.",
+    "After payment, a sign-in code sent to this email confirms it belongs to you and links your plan.": "Après le paiement, un code envoyé à cette adresse confirme qu’elle vous appartient et relie votre offre à votre compte.",
+    "Verified plan activation is currently available only through Chargily. Select Chargily to continue.": "L’activation vérifiée d’une offre est actuellement disponible uniquement via Chargily. Sélectionnez Chargily pour continuer.",
+    "Your plan activates after Chargily verifies payment.": "Votre offre sera activée après vérification du paiement par Chargily.",
+    "Loading plan…": "Chargement de l’offre…",
+    "Verifying payment…": "Vérification du paiement…",
+    "Plan unavailable": "Offre indisponible",
+    "Could not load your plan. Please refresh or contact support.": "Impossible de charger votre offre. Actualisez la page ou contactez l’assistance.",
     "Chargily Pay": "Chargily Pay",
     "Secure payment gateway in Algeria": "Passerelle de paiement sécurisée en Algérie",
     "Supports Carte EDAHABIA (Algérie Poste) and CIB bank cards": "Cartes EDAHABIA (Algérie Poste) et CIB acceptées",
@@ -651,7 +669,8 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
   },
   ar: {
     "Main navigation": "التنقل الرئيسي", WORKSPACE: "مساحة العمل", Dashboard: "لوحة التحكم", Clients: "العملاء", Messages: "الرسائل",
-    Templates: "القوالب", Settings: "الإعدادات", "Free workspace": "مساحة عمل مجانية", "4 of 10 client spaces used": "تم استخدام 4 من أصل 10 مساحات للعملاء",
+    Home: "الرئيسية", Support: "الدعم", Contact: "اتصل بنا", "Secondary navigation": "التنقل الثانوي",
+    Templates: "القوالب", Settings: "الإعدادات", "Free plan": "الخطة المجانية", "Free Plan": "الخطة المجانية", "Starter Plan": "الخطة الأساسية", "Pro Plan": "الخطة الاحترافية", "4 of 10 client spaces used": "تم استخدام 4 من أصل 10 مساحات للعملاء",
     "Manage plan": "إدارة الخطة", "Workspace owner": "مدير مساحة العمل", Workspace: "مساحة العمل", "client spaces used": "مساحات عمل العملاء المستخدمة",
     "Search clients...": "ابحث عن العملاء...", Search: "بحث", Notifications: "الإشعارات", "Mark all as read": "تحديد الكل كمقروء",
     Filters: "تصفية",
@@ -728,7 +747,7 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
     "Enter your workspace name": "أدخل اسم مساحة العمل",
     "Workspace name saved in this demo.": "تم حفظ اسم مساحة العمل في هذه النسخة التجريبية.",
     "Owner name": "اسم المدير", "Email address": "البريد الإلكتروني", "Save changes": "حفظ التغييرات",
-    "Changes saved": "تم حفظ التغييرات", "Help & support": "المساعدة والدعم", "Simple, secure client document collection.": "جمع مستندات العملاء بسهولة وأمان.",
+    "Changes saved": "تم حفظ التغييرات", "Simple, secure client document collection.": "جمع مستندات العملاء بسهولة وأمان.",
     "Create a document request": "إنشاء طلب مستندات", "Choose a client and the documents you need from them.": "اختر عميلاً والمستندات التي تحتاجها منه.",
     "Client name": "اسم العميل", "e.g. Acme Accounting": "مثال: شركة المحاسبة", "Request template": "قالب الطلب",
     "Choose a template...": "اختر قالباً...", "Custom document request": "طلب مستندات مخصص",
@@ -788,6 +807,14 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
     "Simple client document management": "إدارة بسيطة لمستندات العملاء",
     "Access your workspace": "الدخول إلى مساحة عملك",
     "Enter your email and we’ll send you a 6-digit verification code.": "أدخل بريدك الإلكتروني وسنرسل لك رمز تحقق مكوناً من 6 أرقام.",
+    "Stay signed in for 30 days on this device.": "ابقَ مسجلاً للدخول لمدة 30 يوماً على هذا الجهاز.",
+    "If this email is authorized, a six-digit code will be sent.": "إذا كان هذا البريد الإلكتروني مصرحاً به، فسيتم إرسال رمز من ستة أرقام.",
+    "This email is not authorized for manager access. Contact your administrator.": "هذا البريد الإلكتروني غير مصرح له بالوصول كمدير. تواصل مع المسؤول.",
+    "Your manager session expired or access was revoked. Verify your email again or contact your administrator.": "انتهت صلاحية جلسة المدير أو تم إلغاء الوصول. تحقق من بريدك الإلكتروني مرة أخرى أو تواصل مع المسؤول.",
+    "Could not verify manager access. Please try again.": "تعذر التحقق من صلاحية وصول المدير. حاول مرة أخرى.",
+    "Could not send the verification code. Please try again later.": "تعذر إرسال رمز التحقق. حاول مرة أخرى لاحقاً.",
+    "This trusted device expired. Verify your email again.": "انتهت صلاحية الثقة بهذا الجهاز. تحقق من بريدك الإلكتروني مرة أخرى.",
+    "Manage authorized manager emails": "إدارة عناوين البريد الإلكتروني للمديرين المصرح لهم",
     "Enter the 6-digit code sent to your email.": "أدخل الرمز المكون من 6 أرقام المرسل إلى بريدك الإلكتروني.",
     "A 6-digit verification code has been sent to your email.": "تم إرسال رمز تحقق مكون من 6 أرقام إلى بريدك الإلكتروني.",
     "Account creation is disabled. Please contact support.": "إنشاء الحسابات معطّل حالياً. يرجى التواصل مع الدعم.",
@@ -916,7 +943,7 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
     "You won’t be charged until you confirm on the payment page.": "لن يتم خصم أي مبلغ حتى تؤكد الدفع في صفحة الدفع.",
     "Could not start the payment. Please try again.": "تعذر بدء الدفع. حاول مرة أخرى.",
     "Network error. Please check your connection and try again.": "خطأ في الشبكة. تحقق من اتصالك وحاول مرة أخرى.",
-    "Payment received. Create your account to get started.": "تم استلام الدفع. أنشئ حسابك للبدء.",
+    "After payment, create an account or sign in with the email you want to use. Your plan links automatically once Chargily verifies payment.": "بعد الدفع، أنشئ حساباً أو سجّل الدخول باستخدام البريد الإلكتروني الذي تريده. سيتم ربط خطتك تلقائياً بعد أن تتحقق Chargily من الدفع.",
     "Payment failed or was cancelled. Please try again.": "فشل الدفع أو تم إلغاؤه. حاول مرة أخرى.",
     "Back to workspace": "العودة إلى مساحة العمل",
     "Confirm & Pay": "تأكيد واشتراك",
@@ -941,10 +968,9 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
     "Apple Pay": "آبل باي (Apple Pay)",
     "Express Checkout": "دفع سريع",
     "You will be securely redirected to Chargily Pay to pay with your selected card.": "ستتم إعادة توجيهك بأمان إلى Chargily Pay للدفع بالبطاقة المحددة.",
-    "Payments processed securely via International Gateway (Gammal Tech).": "تتم معالجة المدفوعات بأمان عبر البوابة الدولية (Gammal Tech).",
+    "Payments processed securely via International Gateway (Gammal Tech).": "الدفع عبر Gammal Tech معطّل حتى إعداد التحقق من الدفع على الخادم.",
     "Works with any Edahabia or CIB card": "يعمل مع أي بطاقة ذهبية أو بطاقة بنكية CIB",
     "Protected by Algerian bank SMS OTP verification": "محمي برمز التحقق SMS OTP من البنك",
-    "Instant workspace activation upon successful payment": "تفعيل فوري لمساحة العمل بمجرد نجاح عملية الدفع",
     "One-time payment for 1 month (no automatic recurring charges)": "دفع لمرة واحدة لمدة شهر (بدون تجديد أو خصم تلقائي)",
     "One-time payment for 1 year (no automatic recurring charges)": "دفع لمرة واحدة لمدة سنة (بدون تجديد أو خصم تلقائي)",
     "Accepts Visa, Mastercard, and Apple Pay": "يقبل بطاقات فيزا، ماستركارد و Apple Pay",
@@ -952,7 +978,13 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
     "Proceed to payment": "المتابعة إلى الدفع",
     "You will review and authorize the payment on Chargily's secure checkout page.": "ستراجع وتؤكد عملية الدفع في صفحة شارجيلي الآمنة.",
     "You will review and authorize the payment on the secure gateway.": "ستراجع وتؤكد عملية الدفع في بوابة الدفع الآمنة.",
-    "International payments via Gammal Tech (Visa, Mastercard, Apple Pay) will be active as soon as merchant approval completes. Please select National (Edahabia / CIB) for instant checkout.": "سيتم تفعيل الدفع الدولي عبر Gammal Tech (Visa و Mastercard و Apple Pay) فور اكتمال الموافقة. يرجى اختيار الدفع المحلي (الذهبية / CIB) للدفع الفوري.",
+    "After payment, a sign-in code sent to this email confirms it belongs to you and links your plan.": "بعد الدفع، يؤكد رمز تسجيل الدخول المرسل إلى هذا البريد أنه يخصك ويربط خطتك بحسابك.",
+    "Verified plan activation is currently available only through Chargily. Select Chargily to continue.": "تفعيل الخطة بعد التحقق متاح حالياً عبر Chargily فقط. اختر Chargily للمتابعة.",
+    "Your plan activates after Chargily verifies payment.": "سيتم تفعيل خطتك بعد أن تتحقق Chargily من الدفع.",
+    "Loading plan…": "جارٍ تحميل الخطة…",
+    "Verifying payment…": "جارٍ التحقق من الدفع…",
+    "Plan unavailable": "الخطة غير متاحة",
+    "Could not load your plan. Please refresh or contact support.": "تعذر تحميل خطتك. حدّث الصفحة أو تواصل مع الدعم.",
     "Chargily Pay": "شارجيلي باي (Chargily Pay)",
     "Secure payment gateway in Algeria": "بوابة دفع إلكتروني آمنة في الجزائر",
     "Supports Carte EDAHABIA (Algérie Poste) and CIB bank cards": "دعم بطاقة الذهبية (بريد الجزائر) والبطاقات البنكية CIB",
@@ -1111,6 +1143,10 @@ export default function Home() {
   const [authNotice, setAuthNotice] = useState("");
   const [authBusy, setAuthBusy] = useState(false);
   const [authUser, setAuthUser] = useState<User | null>(null);
+  const [workspacePlan, setWorkspacePlan] = useState<PlanId | "free">("free");
+  const [workspacePlanLoading, setWorkspacePlanLoading] = useState(false);
+  const [workspacePlanUnavailable, setWorkspacePlanUnavailable] = useState(false);
+  const [awaitingPlanVerification, setAwaitingPlanVerification] = useState(false);
   const authUserIdRef = useRef<string | null>(null);
   const [locale, setLocale] = useState<Locale>("en");
   const [greeting, setGreeting] = useState<Greeting>("Good morning");
@@ -1310,7 +1346,7 @@ export default function Home() {
     };
   }, [showNotifications]);
 
-  const t = (text: string) => locale === "en" ? text : translations[locale][text] ?? text;
+  const t = useCallback((text: string) => locale === "en" ? text : translations[locale][text] ?? text, [locale]);
 
   // Handles redirect back from Chargily (success_url / failure_url = /?payment=success|failed).
   useEffect(() => {
@@ -1319,13 +1355,19 @@ export default function Home() {
     if (!status) return;
     window.history.replaceState({}, "", window.location.pathname);
     if (status === "success" || status === "paid") {
-      setAuthNotice(t("Payment received. Create your account to get started."));
-      setScreen("auth");
+      setAwaitingPlanVerification(true);
+      if (authUser) {
+        setScreen("app");
+      } else {
+        setAuthNotice(t("After payment, create an account or sign in with the email you want to use. Your plan links automatically once Chargily verifies payment."));
+        setScreen("auth");
+      }
     } else if (status === "failed" || status === "canceled" || status === "cancelled") {
+      setAwaitingPlanVerification(false);
       setCheckoutError(t("Payment failed or was cancelled. Please try again."));
       setScreen("checkout");
     }
-  }, [locale]);
+  }, [authUser, t]);
   const localizedPhoneCountries = useMemo(() => {
     const countryNames = new Intl.DisplayNames([locale], { type: "region" });
     return phoneCountries
@@ -1348,6 +1390,7 @@ export default function Home() {
   const selectedPhoneCountry = localizedPhoneCountries.find(({ country }) => country === phoneCountry)
     ?? localizedPhoneCountries.find(({ country }) => country === "DZ")!;
   const localizedView = (item: View) => t(item);
+  const localizedNavItem = (item: View) => item === "Dashboard" ? t("Home") : localizedView(item);
   const profileName = profileText(authUser, ["full_name", "name", "display_name"], authUser?.email?.split("@")[0] || authUser?.phone || t("Account owner"));
   const profileContact = authUser?.email ?? authUser?.phone ?? "";
   const profileContactLabel = authUser?.email ? t("Email address") : t("Phone number");
@@ -1355,7 +1398,7 @@ export default function Home() {
   const profileImage = profileText(authUser, ["avatar_url", "picture"], "");
   const profileAccountType = t("Email account");
   const authEmailValid = isValidAuthEmail(authIdentifier.trim());
-  const otpCodeValid = /^\d{6,8}$/.test(otpCode.trim());
+  const otpCodeValid = /^\d{6}$/.test(otpCode.trim());
   const authFormValid = otpSent ? (authEmailValid && otpCodeValid) : authEmailValid;
 
   useEffect(() => {
@@ -1407,6 +1450,11 @@ export default function Home() {
       const nextUserId = nextUser?.id ?? null;
       const userChanged = authUserIdRef.current !== nextUserId;
       authUserIdRef.current = nextUserId;
+      if (userChanged) {
+        setWorkspacePlan("free");
+        setWorkspacePlanLoading(Boolean(nextUser));
+        setWorkspacePlanUnavailable(false);
+      }
       // Only enter loading state when switching to a different authenticated user;
       // otherwise authUser won't change and the workspace-fetch effect won't re-run.
       if (nextUser && userChanged) {
@@ -1416,9 +1464,89 @@ export default function Home() {
       setAuthUser((current) => current?.id === nextUserId ? current : nextUser);
     };
 
+    let validationSequence = 0;
+    const acceptSession = async (session: Session, event: string) => {
+      const currentValidation = ++validationSequence;
+      try {
+        const accessResponse = await fetch("/api/auth/manager-access", {
+          cache: "no-store",
+          headers: { Authorization: `Bearer ${session.access_token}` },
+        });
+        if (disposed || currentValidation !== validationSequence) return;
+        if (accessResponse.status === 401 || accessResponse.status === 403) {
+          await supabase.auth.signOut({ scope: "local" });
+          syncAuthUser(null);
+          setOtpSent(false);
+          setOtpCode("");
+          setOtpCooldown(0);
+          setAuthNotice(t("Your manager session expired or access was revoked. Verify your email again or contact your administrator."));
+          setScreen("auth");
+          setClientsLoading(false);
+          return;
+        }
+        if (!accessResponse.ok) {
+          setAuthNotice(t("Could not verify manager access. Please try again."));
+          setScreen("auth");
+          setClientsLoading(false);
+          return;
+        }
+
+        const accessResult = await accessResponse.json() as { role?: unknown; sessionExpiresAt?: unknown };
+        if (accessResult.role === "platform_admin") {
+          window.location.replace("/admin");
+          return;
+        }
+        if (accessResult.role !== "manager") {
+          await supabase.auth.signOut({ scope: "local" });
+          syncAuthUser(null);
+          setAuthNotice(t("Your manager session expired or access was revoked. Verify your email again or contact your administrator."));
+          setScreen("auth");
+          setClientsLoading(false);
+          return;
+        }
+
+        const sessionExpiresAt = typeof accessResult.sessionExpiresAt === "string"
+          ? Date.parse(accessResult.sessionExpiresAt)
+          : Number.NaN;
+        if (!Number.isFinite(sessionExpiresAt) || sessionExpiresAt <= Date.now()) {
+          await supabase.auth.signOut({ scope: "local" });
+          syncAuthUser(null);
+          setAuthNotice(t("Your manager session expired or access was revoked. Verify your email again or contact your administrator."));
+          setScreen("auth");
+          setClientsLoading(false);
+          return;
+        }
+        window.localStorage.setItem(managerSessionExpiryStorageKey(session.user.id), String(sessionExpiresAt));
+
+        syncAuthUser(session.user);
+        if (event === "SIGNED_IN" || event === "INITIAL_SESSION") {
+          setOtpSent(false);
+          setOtpCode("");
+          setOtpCooldown(0);
+          setScreen("app");
+        }
+      } catch (error: unknown) {
+        if (!disposed && currentValidation === validationSequence) {
+          setAuthNotice(error instanceof Error ? error.message : t("Could not verify manager access. Please try again."));
+          setScreen("auth");
+          setClientsLoading(false);
+        }
+      }
+    };
+
     const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
+      if (session && event === "SIGNED_IN") {
+        void acceptSession(session, event);
+        return;
+      }
+      if (session && event !== "SIGNED_OUT") {
+        if (event !== "TOKEN_REFRESHED" && event !== "USER_UPDATED" && event !== "PASSWORD_RECOVERY" && event !== "MFA_CHALLENGE_VERIFIED") {
+          return;
+        }
+      }
       syncAuthUser(session?.user ?? null);
       if (!session) {
+        validationSequence += 1;
         setClients([]);
         setClientsLoadFailed(false);
         if (event !== "INITIAL_SESSION") setClientsLoading(false);
@@ -1454,15 +1582,9 @@ export default function Home() {
         return;
       }
       setAuthNotice("");
-      if (event === "SIGNED_IN" || event === "INITIAL_SESSION") {
-        setOtpSent(false);
-        setOtpCode("");
-        setOtpCooldown(0);
-        setScreen("app");
-      }
     });
 
-    void supabase.auth.getSession().then(({ data, error }) => {
+    void supabase.auth.getSession().then(async ({ data, error }) => {
       if (disposed) return;
       if (error) {
         setAuthNotice(error.message);
@@ -1470,8 +1592,7 @@ export default function Home() {
         return;
       }
       if (data.session) {
-        syncAuthUser(data.session.user);
-        setScreen("app");
+        await acceptSession(data.session, "INITIAL_SESSION");
       } else {
         syncAuthUser(null);
         setClientsLoading(false);
@@ -1488,7 +1609,237 @@ export default function Home() {
       disposed = true;
       subscription.unsubscribe();
     };
-  }, []);
+  }, [t]);
+
+  useEffect(() => {
+    const userId = authUser?.id;
+    if (!userId) return;
+
+    const supabase = getSupabaseClient();
+    if (!supabase) return;
+
+    const key = managerSessionExpiryStorageKey(userId);
+    const storedExpiry = window.localStorage.getItem(key);
+    const expiresAt = storedExpiry ? Number(storedExpiry) : Number.NaN;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let active = true;
+
+    const expireTrustedDevice = () => {
+      const remaining = expiresAt - Date.now();
+      if (remaining > 0) {
+        timer = setTimeout(expireTrustedDevice, Math.min(remaining, 2_147_000_000));
+        return;
+      }
+      window.localStorage.removeItem(key);
+      void supabase.auth.signOut({ scope: "local" }).then(({ error }) => {
+        if (!active) return;
+        setAuthNotice(error?.message ?? t("This trusted device expired. Verify your email again."));
+        setScreen("auth");
+      });
+    };
+
+    expireTrustedDevice();
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [authUser?.id, t]);
+
+  useEffect(() => {
+    const userId = authUser?.id;
+    if (!userId) return;
+
+    const supabase = getSupabaseClient();
+    if (!supabase) return;
+
+    let active = true;
+    let checking = false;
+    const verifyManagerAccess = async () => {
+      if (checking) return;
+      checking = true;
+      try {
+        const { data, error } = await supabase.auth.getSession();
+        if (error) {
+          if (active) setAuthNotice(error.message);
+          return;
+        }
+        if (!data.session) return;
+
+        const response = await fetch("/api/auth/manager-access", {
+          cache: "no-store",
+          headers: { Authorization: `Bearer ${data.session.access_token}` },
+        });
+        if (!active) return;
+        if (response.status === 401 || response.status === 403) {
+          await supabase.auth.signOut({ scope: "local" });
+          if (!active) return;
+          setAuthNotice(t("Your manager session expired or access was revoked. Verify your email again or contact your administrator."));
+          setScreen("auth");
+          return;
+        }
+
+        if (!response.ok) {
+          setAuthNotice(t("Could not verify manager access. Please try again."));
+          return;
+        }
+
+        const accessResult = await response.json() as { role?: unknown };
+        if (accessResult.role === "platform_admin") {
+          window.location.replace("/admin");
+          return;
+        }
+        if (accessResult.role !== "manager") {
+          await supabase.auth.signOut({ scope: "local" });
+          if (!active) return;
+          setAuthNotice(t("Your manager session expired or access was revoked. Verify your email again or contact your administrator."));
+          setScreen("auth");
+        }
+      } catch (error: unknown) {
+        if (active) setAuthNotice(error instanceof Error ? error.message : t("Could not verify manager access. Please try again."));
+      } finally {
+        checking = false;
+      }
+    };
+
+    const timer = window.setInterval(() => void verifyManagerAccess(), 60_000);
+    window.addEventListener("focus", verifyManagerAccess);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+      window.removeEventListener("focus", verifyManagerAccess);
+    };
+  }, [authUser?.id, t]);
+
+  useEffect(() => {
+    let disposed = false;
+    let attempts = 0;
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+
+    function retryPlanVerification() {
+      if (attempts < 12) {
+        attempts += 1;
+        retryTimer = setTimeout(() => void loadPlan(), 5000);
+        return true;
+      }
+
+      setWorkspacePlanUnavailable(true);
+      setWorkspacePlanLoading(false);
+      return false;
+    }
+
+    async function loadPlan() {
+      if (!authUser) return;
+
+      const email = authUser.email?.trim().toLowerCase();
+      const supabase = getSupabaseClient();
+      if (!email || !supabase) {
+        setWorkspacePlanUnavailable(true);
+        setWorkspacePlanLoading(false);
+        return;
+      }
+
+      const activeSupabase = supabase;
+      setWorkspacePlanLoading(true);
+      setWorkspacePlanUnavailable(false);
+
+      if (awaitingPlanVerification) {
+        const { data: { session }, error: sessionError } = await activeSupabase.auth.getSession();
+        if (disposed) return;
+        if (sessionError) {
+          console.warn("Could not retrieve the session for the paid-plan claim:", sessionError);
+          setWorkspacePlanUnavailable(true);
+          setWorkspacePlanLoading(false);
+          return;
+        }
+
+        if (session?.access_token) {
+          let claimResponse: Response;
+          try {
+            claimResponse = await fetch("/api/subscription/claim", {
+              method: "POST",
+              headers: { Authorization: `Bearer ${session.access_token}` },
+            });
+          } catch (error: unknown) {
+            console.warn("Could not reach the paid-plan claim endpoint:", error);
+            retryPlanVerification();
+            return;
+          }
+          const claimData: { plan?: unknown; error?: unknown } | null = await claimResponse.json().catch(() => null);
+          if (disposed) return;
+
+          if (claimResponse.status === 202) {
+            retryPlanVerification();
+            return;
+          }
+
+          if (claimResponse.ok && (claimData?.plan === "starter" || claimData?.plan === "pro")) {
+            setWorkspacePlan(claimData.plan);
+            setWorkspacePlanUnavailable(false);
+            setWorkspacePlanLoading(false);
+            setAwaitingPlanVerification(false);
+            return;
+          }
+
+          if (claimResponse.status !== 404) {
+            console.warn("Could not link the paid checkout to this account:", claimData?.error ?? claimResponse.status);
+            setWorkspacePlanUnavailable(true);
+            setWorkspacePlanLoading(false);
+            return;
+          }
+        }
+      }
+
+      const { data, error } = await activeSupabase
+        .from("workspace_subscriptions")
+        .select("plan")
+        .eq("email", email)
+        .eq("is_active", true)
+        .gt("expires_at", new Date().toISOString())
+        .order("created_at", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      if (disposed) return;
+
+      if (error) {
+        const subscriptionTableMissing = error.code === "42P01"
+          || error.code === "PGRST205"
+          || /workspace_subscriptions.*(not found|does not exist)/i.test(error.message);
+        if (subscriptionTableMissing && !awaitingPlanVerification) {
+          setWorkspacePlan("free");
+          setWorkspacePlanUnavailable(false);
+          setWorkspacePlanLoading(false);
+          return;
+        }
+
+        console.warn("Could not load the verified workspace plan:", error);
+        setWorkspacePlanUnavailable(true);
+        setWorkspacePlanLoading(false);
+        return;
+      }
+
+      if (data?.plan === "starter" || data?.plan === "pro") {
+        setWorkspacePlan(data.plan);
+        setWorkspacePlanLoading(false);
+        setAwaitingPlanVerification(false);
+        return;
+      }
+
+      if (awaitingPlanVerification) {
+        retryPlanVerification();
+        return;
+      }
+
+      setWorkspacePlan("free");
+      setWorkspacePlanLoading(false);
+      setAwaitingPlanVerification(false);
+    }
+
+    void loadPlan();
+    return () => {
+      disposed = true;
+      if (retryTimer) clearTimeout(retryTimer);
+    };
+  }, [authUser, awaitingPlanVerification]);
 
   useEffect(() => {
     if (!authUser) return;
@@ -1819,32 +2170,22 @@ export default function Home() {
       setAuthNotice(t("Please enter user@domain.com"));
       return;
     }
-    const supabase = getSupabaseClient();
-    if (!supabase) {
-      setAuthNotice(t("Supabase isn’t configured. Add the project URL and publishable key to .env.local, then restart the app."));
-      return;
-    }
-
     setAuthBusy(true);
     try {
-      const { error } = await supabase.auth.signInWithOtp({
-        email,
-        options: {
-          shouldCreateUser: true,
-        },
+      const response = await fetch("/api/auth/request-code", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email }),
       });
-      if (error) {
-        if (/signups not allowed/i.test(error.message)) {
-          setAuthNotice(t("Account creation is disabled. Please contact support."));
-        } else {
-          setAuthNotice(error.message);
-        }
+      const result = await response.json() as { message?: unknown; error?: unknown };
+      if (!response.ok) {
+        setAuthNotice(typeof result.error === "string" ? result.error : t("Could not send the verification code. Please try again later."));
         return;
       }
       setOtpSent(true);
       setOtpCode("");
       setOtpCooldown(60);
-      setAuthNotice(t("A 6-digit verification code has been sent to your email."));
+      setAuthNotice(t("If this email is authorized, a six-digit code will be sent."));
     } catch (error: unknown) {
       setAuthNotice(error instanceof Error ? error.message : t("Authentication request failed. Please try again."));
     } finally {
@@ -1861,12 +2202,12 @@ export default function Home() {
 
     setAuthNotice("");
     const email = authIdentifier.trim();
-    const token = otpCode.replace(/\D/g, "").slice(0, 8);
+    const token = otpCode.trim();
     if (!isValidAuthEmail(email)) {
       setAuthNotice(t("Please enter user@domain.com"));
       return;
     }
-    if (token.length < 6 || token.length > 8) {
+    if (!/^\d{6}$/.test(token)) {
       setAuthNotice(t("Enter the 6-digit code sent to your email."));
       return;
     }
@@ -1879,26 +2220,30 @@ export default function Home() {
 
     setAuthBusy(true);
     try {
-      const { data, error } = await supabase.auth.verifyOtp({
-        email,
-        token,
-        type: "email",
+      const response = await fetch("/api/auth/verify-code", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email, token }),
       });
-      if (error) {
-        setAuthNotice(
-          /expired|invalid|token/i.test(error.message)
-            ? t("Invalid or expired 6-digit code. Please check and try again.")
-            : error.message
-        );
+      const result = await response.json() as {
+        error?: unknown;
+        session?: { access_token?: unknown; refresh_token?: unknown };
+      };
+      if (!response.ok || typeof result.session?.access_token !== "string" || typeof result.session.refresh_token !== "string") {
+        setAuthNotice(typeof result.error === "string" ? result.error : t("Invalid or expired 6-digit code. Please check and try again."));
         return;
       }
-      if (data.session) {
-        setOtpSent(false);
-        setOtpCode("");
-        setOtpCooldown(0);
-        setView("Dashboard");
-        setScreen("app");
+      const { error } = await supabase.auth.setSession({
+        access_token: result.session.access_token,
+        refresh_token: result.session.refresh_token,
+      });
+      if (error) {
+        setAuthNotice(error.message);
+        return;
       }
+      setOtpSent(false);
+      setOtpCode("");
+      setOtpCooldown(0);
     } catch (error: unknown) {
       setAuthNotice(error instanceof Error ? error.message : t("Authentication request failed. Please try again."));
     } finally {
@@ -1921,7 +2266,8 @@ export default function Home() {
     }
 
     try {
-      const { error } = await supabase.auth.signOut();
+      if (authUser) window.localStorage.removeItem(managerSessionExpiryStorageKey(authUser.id));
+      const { error } = await supabase.auth.signOut({ scope: "local" });
       if (error) {
         setSettingsNotice(error.message);
         return;
@@ -2810,30 +3156,23 @@ export default function Home() {
   async function handleCheckout() {
     if (checkoutBusy) return;
 
+    if (paymentCategory !== "national") {
+      setCheckoutError(t("Verified plan activation is currently available only through Chargily. Select Chargily to continue."));
+      return;
+    }
+
     setCheckoutBusy(true);
     setCheckoutError("");
     try {
-      // Choose API endpoint based on payment category
-      const isInternational = paymentCategory === "international";
-      const endpoint = isInternational ? "/api/checkout/gammaltech" : "/api/checkout";
-      const payload = isInternational
-        ? {
-            plan: selectedPlan,
-            billingCycle,
-            currency: internationalCurrency,
-            card: internationalCard,
-          }
-        : {
-            plan: selectedPlan,
-            billingCycle,
-            locale,
-            paymentMethod: nationalCard,
-          };
-
-      const response = await fetch(endpoint, {
+      const response = await fetch("/api/checkout", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
+        body: JSON.stringify({
+          plan: selectedPlan,
+          billingCycle,
+          locale,
+          paymentMethod: nationalCard,
+        }),
       });
       const data: { checkoutUrl?: string; checkout_url?: string; url?: string; error?: string; message?: string } =
         await response.json().catch(() => ({}));
@@ -2850,13 +3189,12 @@ export default function Home() {
     }
   }
 
-  const navItems: { label: View; icon: string }[] = [
+  const primaryNavItems: { label: View; icon: string }[] = [
     { label: "Dashboard", icon: "dashboard" },
     { label: "Clients", icon: "clients" },
     { label: "Messages", icon: "message" },
     { label: "Documents", icon: "fileStack" },
     { label: "Document Types", icon: "templates" },
-    { label: "Settings", icon: "settings" },
   ];
 
   const publicHeader = (
@@ -2985,8 +3323,11 @@ export default function Home() {
                     <button
                       type="button"
                       role="tab"
+                      aria-disabled="true"
                       aria-selected={paymentCategory === "international"}
                       className={`payment-tab-btn ${paymentCategory === "international" ? "active" : ""}`}
+                      disabled
+                      title={t("Verified plan activation is currently available only through Chargily. Select Chargily to continue.")}
                       style={{
                         flex: 1,
                         display: "flex",
@@ -3000,13 +3341,10 @@ export default function Home() {
                         background: paymentCategory === "international" ? "#1E6543" : "transparent",
                         border: "none",
                         borderRadius: "6px",
-                        cursor: "pointer",
+                        cursor: "not-allowed",
+                        opacity: 0.55,
                         boxShadow: paymentCategory === "international" ? "0 1px 3px rgba(0,0,0,0.12)" : "none",
                         transition: "all 0.15s ease",
-                      }}
-                      onClick={() => {
-                        setPaymentCategory("international");
-                        setCheckoutError("");
                       }}
                     >
                       <span style={{ display: "inline-flex", alignItems: "center" }}><Icon name="globe" size={16} /></span>
@@ -3189,7 +3527,7 @@ export default function Home() {
                           <span style={{ color: "#1E6543", display: "inline-flex", flexShrink: 0 }}>
                             <Icon name="check" size={16} />
                           </span>
-                          <span>{t("Instant workspace activation upon successful payment")}</span>
+                          <span>{t("Your plan activates after Chargily verifies payment.")}</span>
                         </li>
                         <li style={{ display: "flex", alignItems: "center", gap: "10px", fontSize: "13px", color: "#2E4639" }}>
                           <span style={{ color: "#1E6543", display: "inline-flex", flexShrink: 0 }}>
@@ -3446,7 +3784,7 @@ export default function Home() {
                           <span style={{ color: "#1E6543", display: "inline-flex", flexShrink: 0 }}>
                             <Icon name="check" size={16} />
                           </span>
-                          <span>{t("Instant workspace activation upon successful payment")}</span>
+                          <span>{t("Verified plan activation is currently available only through Chargily. Select Chargily to continue.")}</span>
                         </li>
                         <li style={{ display: "flex", alignItems: "center", gap: "10px", fontSize: "13px", color: "#2E4639" }}>
                           <span style={{ color: "#1E6543", display: "inline-flex", flexShrink: 0 }}>
@@ -3478,9 +3816,14 @@ export default function Home() {
                     {t("Change plan")}
                   </button>
                   {checkoutError && <p className="form-error" role="alert">{checkoutError}</p>}
+                  {paymentCategory === "international" && (
+                    <p className="form-error" role="status">
+                      {t("Verified plan activation is currently available only through Chargily. Select Chargily to continue.")}
+                    </p>
+                  )}
                   <button
                     className="plan-primary-cta checkout-continue"
-                    disabled={checkoutBusy}
+                    disabled={checkoutBusy || paymentCategory !== "national"}
                     onClick={() => void handleCheckout()}
                     type="button"
                   >
@@ -3591,9 +3934,20 @@ export default function Home() {
           </aside>
           <section className="auth-card">
             <div className="auth-card-heading">
-              <span className="auth-card-mark"><Icon name="check" size={19} /></span>
               <h2>{t("Access your workspace")}</h2>
               <p>{t(otpSent ? "Enter the 6-digit code sent to your email." : "Enter your email and we’ll send you a 6-digit verification code.")}</p>
+              <p
+                className="auth-session-note"
+                style={{ display: "flex", alignItems: "center", gap: 7, margin: "0 0 20px", color: "#247b53", fontWeight: 650 }}
+              >
+                <span
+                  className="auth-session-note-icon"
+                  style={{ display: "grid", width: 19, height: 19, flex: "0 0 auto", placeItems: "center", borderRadius: "50%", color: "#247b53", background: "#edf5e9" }}
+                >
+                  <Icon name="check" size={14} />
+                </span>
+                {t("Stay signed in for 30 days on this device.")}
+              </p>
             </div>
             <form className="auth-form" onSubmit={submitSupabaseAuth}>
               <label>
@@ -3635,13 +3989,13 @@ export default function Home() {
                     autoComplete="one-time-code"
                     autoFocus
                     inputMode="numeric"
-                    maxLength={8}
+                    maxLength={6}
                     onChange={(event) => {
-                      const digits = event.target.value.replace(/\D/g, "").slice(0, 8);
+                      const digits = event.target.value.replace(/\D/g, "").slice(0, 6);
                       setOtpCode(digits);
                       setAuthNotice("");
                     }}
-                    pattern="\d{6,8}"
+                    pattern="\d{6}"
                     placeholder="000000"
                     required
                     style={{
@@ -3671,7 +4025,7 @@ export default function Home() {
 
               {authNotice && (
                 <p
-                  className={`auth-notice${otpSent && authNotice === t("A 6-digit verification code has been sent to your email.") ? " success" : ""}`}
+                  className={`auth-notice${otpSent && authNotice === t("If this email is authorized, a six-digit code will be sent.") ? " success" : ""}`}
                   role="status"
                 >
                   {authNotice}
@@ -3702,16 +4056,46 @@ export default function Home() {
         </a>
         <div className="workspace-label">{t("WORKSPACE")}</div>
         <nav className="side-nav" aria-label={t("Main navigation")}>
-          {navItems.map((item) => (
-            <button aria-label={localizedView(item.label)} className={`nav-item${view === item.label ? " active" : ""}`} key={item.label} onClick={() => { setView(item.label); setSearch(""); setSelectedClientId(null); setDocumentClientId(null); setSelectedDocumentId(null); if (item.label === "Messages" && !selectedMessageClientId && clients[0]?.id) openConversation(clients[0].id); }} type="button">
-              <Icon name={item.icon} /><span>{localizedView(item.label)}</span>
+          {primaryNavItems.map((item) => (
+            <button aria-label={localizedNavItem(item.label)} className={`nav-item${view === item.label ? " active" : ""}`} key={item.label} onClick={() => { setView(item.label); setSearch(""); setSelectedClientId(null); setDocumentClientId(null); setSelectedDocumentId(null); if (item.label === "Messages" && !selectedMessageClientId && clients[0]?.id) openConversation(clients[0].id); }} type="button">
+              <Icon name={item.icon} /><span>{localizedNavItem(item.label)}</span>
             </button>
           ))}
         </nav>
         <div className="sidebar-bottom">
-          <div className="plan-card">
-            <div className="plan-icon"><Icon name="file" size={16} /></div>
-            <strong>{t("Free workspace")}</strong>
+          <nav className="side-nav sidebar-utility" aria-label={t("Secondary navigation")}>
+            <button
+              aria-label={t("Settings")}
+              className={`nav-item${view === "Settings" ? " active" : ""}`}
+              onClick={() => setView("Settings")}
+              type="button"
+            >
+              <Icon name="settings" /><span>{t("Settings")}</span>
+            </button>
+            <a
+              aria-label={t("Contact")}
+              className="nav-item"
+              href="https://www.instagram.com/countadocs.official?bqrl=MWxlMWZmdzhvZWMxaw=="
+              rel="noopener noreferrer"
+              target="_blank"
+            >
+              <Icon name="globe" /><span>{t("Contact")}</span>
+            </a>
+          </nav>
+          <div className="plan-card sidebar-plan-card">
+            <div className="sidebar-plan-heading">
+              <div className="plan-icon"><Icon name="file" size={16} /></div>
+              <strong>
+                {workspacePlanLoading
+                  ? t(awaitingPlanVerification ? "Verifying payment…" : "Loading plan…")
+                  : workspacePlanUnavailable
+                    ? t("Plan unavailable")
+                    : t(workspacePlan === "pro" ? "Pro Plan" : workspacePlan === "starter" ? "Starter Plan" : "Free Plan")}
+              </strong>
+            </div>
+            {workspacePlanUnavailable && (
+              <span role="status">{t("Could not load your plan. Please refresh or contact support.")}</span>
+            )}
             <span>{clients.length} / 10 {t("client spaces used")}</span>
             <div className="plan-track"><span style={{ width: `${Math.min(clients.length / 10 * 100, 100)}%` }} /></div>
             <button type="button" onClick={() => setScreen("plans")}>{t("Manage plan")} <Icon name="chevron" size={14} /></button>
@@ -4672,7 +5056,7 @@ export default function Home() {
               </section>
             </>
           )}
-          <footer className="page-footer"><span>© 2026 CountaDocs</span><span>{t("Simple, secure client document collection.")}</span><a href="https://www.instagram.com/countadocs.official?bqrl=MWxlMWZmdzhvZWMxaw==" rel="noopener noreferrer" target="_blank">{t("Help & support")}</a></footer>
+          <footer className="page-footer"><span>© 2026 CountaDocs</span><span>{t("Simple, secure client document collection.")}</span></footer>
         </div>
       </main>
 

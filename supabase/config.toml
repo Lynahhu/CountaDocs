@@ -1,2 +1,6 @@
 [functions.send-client-nudge]
 verify_jwt = true
+
+[auth.email]
+otp_length = 6
+otp_expiry = 600

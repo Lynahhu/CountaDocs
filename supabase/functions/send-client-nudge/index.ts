@@ -66,6 +66,14 @@ type Database = {
         { user_id: string; sound_key: string; updated_at: string },
         { user_id: string; sound_key?: string; updated_at?: string }
       >;
+      manager_email_allowlist: Table<
+        { email: string; created_at: string; added_by: string | null },
+        { email: string; added_by?: string | null }
+      >;
+      platform_admin_emails: Table<
+        { email: string; created_at: string },
+        { email: string }
+      >;
       client_push_tokens: Table<
         {
           id: string;
@@ -308,6 +316,24 @@ Deno.serve(async (request) => {
   const admin = createClient<Database>(supabaseUrl, serviceRoleKey, {
     auth: { persistSession: false, autoRefreshToken: false },
   });
+  if (!user.email) {
+    return jsonResponse(403, { success: false, message: "An authorized manager email is required." });
+  }
+  const normalizedEmail = user.email.trim().toLowerCase();
+  const [
+    { data: authorizedManager, error: allowlistError },
+    { data: platformAdmin, error: adminError },
+  ] = await Promise.all([
+    admin.from("manager_email_allowlist").select("email").eq("email", normalizedEmail).maybeSingle(),
+    admin.from("platform_admin_emails").select("email").eq("email", normalizedEmail).maybeSingle(),
+  ]);
+  if (allowlistError || adminError) {
+    return jsonResponse(500, { success: false, message: "Could not verify manager access." });
+  }
+  if (!authorizedManager || platformAdmin) {
+    return jsonResponse(403, { success: false, message: "This email is not authorized for manager access." });
+  }
+
   const { data: client, error: clientError } = await admin
     .from("clients")
     .select("id, name, company_name, email, phone, document_set, whatsapp_opt_in")
