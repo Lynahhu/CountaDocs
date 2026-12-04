@@ -11,7 +11,6 @@ import { getSupabaseClient } from "@/lib/supabase";
 type RequestStatus = "Awaiting client action" | "Reminder sent";
 type Locale = "en" | "fr" | "ar";
 type Screen = "landing" | "plans" | "checkout" | "auth" | "app";
-type AuthMode = "signup" | "login";
 type BillingCycle = "monthly" | "yearly";
 type Greeting = "Good morning" | "Good afternoon" | "Good evening";
 type PlanId = "starter" | "pro";
@@ -475,12 +474,11 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
     "A clear picture of every task": "Une vue claire de chaque tâche",
     "Track tax prep, bookkeeping, and payroll requests at a glance.": "Suivez en un coup d’œil la fiscalité, la comptabilité et la paie.",
     "Simple client document management": "Gestion simple des documents clients",
-    "Create your workspace": "Créer votre espace",
-    "Welcome back": "Ravi de vous revoir",
+    "Access your workspace": "Accédez à votre espace",
     "Enter your email and we’ll send you a 6-digit verification code.": "Saisissez votre e-mail et nous vous enverrons un code de vérification à 6 chiffres.",
     "Enter the 6-digit code sent to your email.": "Saisissez le code à 6 chiffres envoyé à votre e-mail.",
     "A 6-digit verification code has been sent to your email.": "Un code de vérification à 6 chiffres a été envoyé à votre e-mail.",
-    "No account found with this email. Please sign up first.": "Aucun compte trouvé avec cet e-mail. Veuillez d’abord vous inscrire.",
+    "Account creation is disabled. Please contact support.": "La création de compte est désactivée. Veuillez contacter l’assistance.",
     "Invalid or expired 6-digit code. Please check and try again.": "Code à 6 chiffres invalide ou expiré. Vérifiez et réessayez.",
     "6-digit verification code": "Code de vérification à 6 chiffres",
     "Change email": "Changer d’e-mail",
@@ -488,9 +486,7 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
     "Resend code": "Renvoyer le code",
     "Resend in": "Renvoyer dans",
     "Send 6-digit code": "Envoyer le code à 6 chiffres",
-    "Verify & sign in": "Vérifier et se connecter",
-    "Verify & create workspace": "Vérifier et créer l’espace",
-    "Secured by email verification · Authentication powered by Supabase.": "Sécurisé par vérification e-mail · Authentification par Supabase.",
+    "Verify and continue": "Vérifier et continuer",
     "Client Access Password & QR Code": "Mot de passe d’accès client et code QR",
     "Permanent credentials for your clients to enter or scan in the CountaDocs app. They never expire.": "Identifiants permanents à saisir ou scanner par vos clients dans l’application CountaDocs. Ils n’expirent jamais.",
     "Access Code / Password": "Code d’accès / Mot de passe",
@@ -514,10 +510,6 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
     "Please enter user@domain.com": "Saisissez user@domain.com",
     "Enter a valid email address.": "Saisissez une adresse e-mail valide.",
     "At least 6 characters, 1 number, 1 symbol. Examples: .   ,   @   /": "Au moins 6 caractères, 1 chiffre et 1 symbole. Exemples : .   ,   @   /",
-    "Already have an account?": "Vous avez déjà un compte ?",
-    "Don't have an account?": "Vous n’avez pas de compte ?",
-    "Sign up": "S’inscrire",
-    "Log in": "Se connecter",
     "Create account": "Créer un compte", "Back to home": "Retour à l’accueil",
     "Google sign-in is not connected yet.": "La connexion Google n’est pas encore configurée.",
     "Authentication is powered by Supabase.": "L’authentification est assurée par Supabase.",
@@ -794,12 +786,11 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
     "A clear picture of every task": "رؤية واضحة لكل مهمة",
     "Track tax prep, bookkeeping, and payroll requests at a glance.": "تابع الضرائب والمحاسبة والرواتب بنظرة واحدة.",
     "Simple client document management": "إدارة بسيطة لمستندات العملاء",
-    "Create your workspace": "أنشئ مساحة عملك",
-    "Welcome back": "مرحباً بعودتك",
+    "Access your workspace": "الدخول إلى مساحة عملك",
     "Enter your email and we’ll send you a 6-digit verification code.": "أدخل بريدك الإلكتروني وسنرسل لك رمز تحقق مكوناً من 6 أرقام.",
     "Enter the 6-digit code sent to your email.": "أدخل الرمز المكون من 6 أرقام المرسل إلى بريدك الإلكتروني.",
     "A 6-digit verification code has been sent to your email.": "تم إرسال رمز تحقق مكون من 6 أرقام إلى بريدك الإلكتروني.",
-    "No account found with this email. Please sign up first.": "لا يوجد حساب مرتبط بهذا البريد الإلكتروني. يرجى إنشاء حساب أولاً.",
+    "Account creation is disabled. Please contact support.": "إنشاء الحسابات معطّل حالياً. يرجى التواصل مع الدعم.",
     "Invalid or expired 6-digit code. Please check and try again.": "رمز التحقق المكون من 6 أرقام غير صحيح أو منتهي الصلاحية. حاول مرة أخرى.",
     "6-digit verification code": "رمز التحقق (6 أرقام)",
     "Change email": "تغيير البريد الإلكتروني",
@@ -807,9 +798,7 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
     "Resend code": "إعادة إرسال الرمز",
     "Resend in": "إعادة الإرسال خلال",
     "Send 6-digit code": "إرسال رمز من 6 أرقام",
-    "Verify & sign in": "تحقق وسجّل الدخول",
-    "Verify & create workspace": "تحقق وأنشئ مساحة العمل",
-    "Secured by email verification · Authentication powered by Supabase.": "محمي بالتحقق عبر البريد الإلكتروني · المصادقة عبر Supabase.",
+    "Verify and continue": "تحقق وتابع",
     "Client Access Password & QR Code": "كلمة مرور الوصول ورمز QR للعملاء",
     "Permanent credentials for your clients to enter or scan in the CountaDocs app. They never expire.": "بيانات دخول دائمة لعملائك لإدخالها أو مسحها في تطبيق CountaDocs. لا تنتهي صلاحيتها أبداً.",
     "Access Code / Password": "رمز الدخول / كلمة المرور",
@@ -833,10 +822,6 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
     "Please enter user@domain.com": "أدخل user@domain.com",
     "Enter a valid email address.": "أدخل عنوان بريد إلكتروني صالحاً.",
     "At least 6 characters, 1 number, 1 symbol. Examples: .   ,   @   /": "6 أحرف على الأقل، رقم واحد، ورمز واحد. أمثلة: .   ,   @   /",
-    "Already have an account?": "لديك حساب بالفعل؟",
-    "Don't have an account?": "ليس لديك حساب؟",
-    "Sign up": "إنشاء حساب",
-    "Log in": "تسجيل الدخول",
     "Create account": "إنشاء حساب", "Back to home": "العودة للرئيسية",
     "Google sign-in is not connected yet.": "تسجيل الدخول عبر Google غير متاح حالياً.",
     "Authentication is powered by Supabase.": "تتم المصادقة عبر Supabase.",
@@ -1117,7 +1102,6 @@ function ProfileAvatar({ name, imageUrl, className }: { name: string; imageUrl: 
 
 export default function Home() {
   const [screen, setScreen] = useState<Screen>("landing");
-  const [authMode, setAuthMode] = useState<AuthMode>("signup");
   const [billingCycle, setBillingCycle] = useState<BillingCycle>("monthly");
   const [selectedPlan, setSelectedPlan] = useState<PlanId>("starter");
   const [authIdentifier, setAuthIdentifier] = useState("");
@@ -1335,7 +1319,6 @@ export default function Home() {
     if (!status) return;
     window.history.replaceState({}, "", window.location.pathname);
     if (status === "success" || status === "paid") {
-      setAuthMode("signup");
       setAuthNotice(t("Payment received. Create your account to get started."));
       setScreen("auth");
     } else if (status === "failed" || status === "canceled" || status === "cancelled") {
@@ -1847,12 +1830,12 @@ export default function Home() {
       const { error } = await supabase.auth.signInWithOtp({
         email,
         options: {
-          shouldCreateUser: authMode === "signup",
+          shouldCreateUser: true,
         },
       });
       if (error) {
         if (/signups not allowed/i.test(error.message)) {
-          setAuthNotice(t("No account found with this email. Please sign up first."));
+          setAuthNotice(t("Account creation is disabled. Please contact support."));
         } else {
           setAuthNotice(error.message);
         }
@@ -2813,7 +2796,6 @@ export default function Home() {
   // Skip payment (temporary — for teacher demo)
   function handleSkipPayment() {
     if (!authUser) {
-      setAuthMode("signup");
       setOtpSent(false);
       setOtpCode("");
       setAuthNotice("");
@@ -2893,7 +2875,7 @@ export default function Home() {
             <option value="en">EN</option><option value="fr">FR</option><option value="ar">عربي</option>
           </select>
         </label>
-        <button className="public-signin" onClick={() => { setAuthMode("login"); setOtpSent(false); setOtpCode(""); setAuthNotice(""); setScreen("auth"); }} type="button">{t("Sign in")}</button>
+        <button className="public-signin" onClick={() => { setOtpSent(false); setOtpCode(""); setAuthNotice(""); setScreen("auth"); }} type="button">{t("Sign in")}</button>
         <button className="primary-button" onClick={() => setScreen("plans")} type="button">{t("Get started")} <Icon name="chevron" size={15} /></button>
       </div>
     </header>
@@ -3609,8 +3591,8 @@ export default function Home() {
           </aside>
           <section className="auth-card">
             <div className="auth-card-heading">
-              <span className="auth-card-mark"><Icon name={authMode === "signup" ? "plus" : "clients"} size={19} /></span>
-              <h2>{t(authMode === "signup" ? "Create your workspace" : "Welcome back")}</h2>
+              <span className="auth-card-mark"><Icon name="check" size={19} /></span>
+              <h2>{t("Access your workspace")}</h2>
               <p>{t(otpSent ? "Enter the 6-digit code sent to your email." : "Enter your email and we’ll send you a 6-digit verification code.")}</p>
             </div>
             <form className="auth-form" onSubmit={submitSupabaseAuth}>
@@ -3700,27 +3682,11 @@ export default function Home() {
                   authBusy
                     ? "Please wait…"
                     : otpSent
-                      ? (authMode === "signup" ? "Verify & create workspace" : "Verify & sign in")
+                      ? "Verify and continue"
                       : "Send 6-digit code"
                 )}
               </button>
             </form>
-            <p className="auth-switch">
-              {t(authMode === "signup" ? "Already have an account?" : "Don't have an account?")}{" "}
-              <button
-                onClick={() => {
-                  setAuthMode(authMode === "signup" ? "login" : "signup");
-                  setOtpSent(false);
-                  setOtpCode("");
-                  setOtpCooldown(0);
-                  setAuthNotice("");
-                }}
-                type="button"
-              >
-                {t(authMode === "signup" ? "Log in" : "Sign up")}
-              </button>
-            </p>
-            <p className="auth-disclaimer">{t("Secured by email verification · Authentication powered by Supabase.")}</p>
           </section>
         </main>
       </div>
@@ -4706,7 +4672,7 @@ export default function Home() {
               </section>
             </>
           )}
-          <footer className="page-footer"><span>© 2026 CountaDocs</span><span>{t("Simple, secure client document collection.")}</span><button onClick={() => setView("Settings")} type="button">{t("Help & support")}</button></footer>
+          <footer className="page-footer"><span>© 2026 CountaDocs</span><span>{t("Simple, secure client document collection.")}</span><a href="https://www.instagram.com/countadocs.official?bqrl=MWxlMWZmdzhvZWMxaw==" rel="noopener noreferrer" target="_blank">{t("Help & support")}</a></footer>
         </div>
       </main>
 
