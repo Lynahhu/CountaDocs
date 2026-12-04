@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { createClient } from "@supabase/supabase-js";
 import { NextResponse } from "next/server";
 import { hashCheckoutClaimToken } from "@/lib/checkout-claim";
 import { createGammalTechDescription, getGammalTechProjectId } from "@/lib/gammaltech";
@@ -52,9 +53,10 @@ export async function POST(request: Request) {
   const plan: SubscriptionPlanId = planValue;
   const billingCycle: SubscriptionBillingCycle = billingCycleValue;
   const amount = getSubscriptionAmountUsd(plan, billingCycle);
+  const reference = randomBytes(8).toString("hex");
   const claimToken = randomBytes(32).toString("hex");
   const claimTokenHash = hashCheckoutClaimToken(claimToken);
-  const description = createGammalTechDescription(plan, billingCycle, claimTokenHash);
+  const description = createGammalTechDescription(plan, billingCycle, reference);
   const callbackUrl = `${resolveTrustedOrigin(request)}/payment-success`;
   const checkoutUrl = new URL("https://api.gammal.tech/sdk/pay/link/");
   checkoutUrl.search = new URLSearchParams({
@@ -64,6 +66,34 @@ export async function POST(request: Request) {
     desc: description,
     callback: callbackUrl,
   }).toString();
+
+  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  if (!supabaseUrl || !serviceRoleKey) {
+    return NextResponse.json({ error: "Subscription storage is not configured." }, { status: 500 });
+  }
+
+  const supabase = createClient(supabaseUrl, serviceRoleKey, {
+    auth: { autoRefreshToken: false, detectSessionInUrl: false, persistSession: false },
+  });
+  const createdAt = new Date().toISOString();
+  const { error: checkoutError } = await supabase
+    .from("workspace_subscriptions")
+    .insert({
+      checkout_id: `gammaltech-pending:${reference}`,
+      email: null,
+      claim_token_hash: claimTokenHash,
+      plan,
+      billing_cycle: billingCycle,
+      is_active: false,
+      created_at: createdAt,
+      expires_at: createdAt,
+    });
+
+  if (checkoutError) {
+    console.error("Could not save the pending Gammal Tech checkout:", checkoutError);
+    return NextResponse.json({ error: "Could not prepare the checkout. Please try again." }, { status: 500 });
+  }
 
   const response = NextResponse.json(
     { checkoutUrl: checkoutUrl.toString() },

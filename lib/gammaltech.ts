@@ -14,20 +14,22 @@ export function getGammalTechProjectId() {
 export function createGammalTechDescription(
   plan: SubscriptionPlanId,
   billingCycle: SubscriptionBillingCycle,
-  claimTokenHash: string,
+  reference: string,
 ) {
-  return `CountaDocs|v1|${plan}|${billingCycle}|${claimTokenHash}`;
+  const planLabel = plan === "pro" ? "Pro" : "Starter";
+  const cycleLabel = billingCycle === "yearly" ? "Yearly" : "Monthly";
+  return `CountaDocs ${planLabel} Plan - ${cycleLabel} (Ref ${reference})`;
 }
 
 export function parseGammalTechDescription(description: unknown) {
   if (typeof description !== "string") return null;
 
-  const match = /^CountaDocs\|v1\|(starter|pro)\|(monthly|yearly)\|([a-f0-9]{64})$/i.exec(description.trim());
+  const match = /^CountaDocs (Starter|Pro) Plan - (Monthly|Yearly) \(Ref ([a-f0-9]{16})\)$/i.exec(description.trim());
   if (!match) return null;
 
   return {
     plan: match[1].toLowerCase() as SubscriptionPlanId,
     billingCycle: match[2].toLowerCase() as SubscriptionBillingCycle,
-    claimTokenHash: match[3].toLowerCase(),
+    reference: match[3].toLowerCase(),
   };
 }

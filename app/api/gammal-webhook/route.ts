@@ -14,7 +14,6 @@ type GammalPaymentVerification = {
   description?: unknown;
   txn?: unknown;
   transaction_id?: unknown;
-  id?: unknown;
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -53,7 +52,7 @@ async function getPaymentToken(request: Request) {
 }
 
 function getTransactionId(verification: GammalPaymentVerification) {
-  const value = verification.txn ?? verification.transaction_id ?? verification.id;
+  const value = verification.txn ?? verification.transaction_id;
   const transactionId = typeof value === "string"
     ? value.trim()
     : typeof value === "number" && Number.isSafeInteger(value)
@@ -159,27 +158,86 @@ export async function POST(request: Request) {
     auth: { autoRefreshToken: false, detectSessionInUrl: false, persistSession: false },
   });
   const transactionId = getTransactionId(verification);
-  const checkoutId = `gammaltech:${transactionId ?? createHash("sha256").update(paymentToken).digest("hex")}`;
-  const paidAt = new Date();
-  const { error: subscriptionError } = await supabase
+  const transactionKey = createHash("sha256").update(transactionId ?? paymentToken).digest("hex");
+  const checkoutId = `gammaltech:${transactionKey}`;
+  const { data: pendingCheckout, error: lookupError } = await supabase
     .from("workspace_subscriptions")
-    .upsert(
+    .select("checkout_id, claim_token_hash, plan, billing_cycle, is_active")
+    .eq("checkout_id", `gammaltech-pending:${metadata.reference}`)
+    .maybeSingle();
+
+  if (lookupError) {
+    console.error("Could not look up the verified Gammal Tech checkout:", lookupError);
+    return NextResponse.json({ error: "Could not look up the verified checkout." }, { status: 500 });
+  }
+  if (!pendingCheckout) {
+    const { data: existingPayment, error: existingPaymentError } = await supabase
+      .from("workspace_subscriptions")
+      .select("plan, billing_cycle, is_active")
+      .eq("checkout_id", checkoutId)
+      .maybeSingle();
+    if (existingPaymentError) {
+      console.error("Could not check for a duplicate Gammal Tech payment:", existingPaymentError);
+      return NextResponse.json({ error: "Could not confirm the verified checkout." }, { status: 500 });
+    }
+    if (
+      existingPayment?.is_active
+      && existingPayment.plan === metadata.plan
+      && existingPayment.billing_cycle === metadata.billingCycle
+    ) {
+      return NextResponse.json(
+        {
+          verified: true,
+          plan: metadata.plan,
+          billingCycle: metadata.billingCycle,
+          transactionId,
+        },
+        { headers: { "Cache-Control": "no-store" } },
+      );
+    }
+    return NextResponse.json({ error: "This payment does not match a pending CountaDocs checkout." }, { status: 404 });
+  }
+  if (
+    pendingCheckout.plan !== metadata.plan
+    || pendingCheckout.billing_cycle !== metadata.billingCycle
+    || typeof pendingCheckout.claim_token_hash !== "string"
+    || !/^[a-f0-9]{64}$/.test(pendingCheckout.claim_token_hash)
+  ) {
+    return NextResponse.json({ error: "The payment metadata does not match the pending checkout." }, { status: 400 });
+  }
+
+  const paidAt = new Date();
+  const { data: activatedCheckout, error: subscriptionError } = await supabase
+    .from("workspace_subscriptions")
+    .update(
       {
         checkout_id: checkoutId,
-        email: null,
-        claim_token_hash: metadata.claimTokenHash,
-        plan: metadata.plan,
-        billing_cycle: metadata.billingCycle,
         is_active: true,
         created_at: paidAt.toISOString(),
         expires_at: getSubscriptionExpiryDate(paidAt, metadata.billingCycle).toISOString(),
-      },
-      { onConflict: "checkout_id", ignoreDuplicates: true },
-    );
+      })
+    .eq("checkout_id", pendingCheckout.checkout_id)
+    .eq("is_active", false)
+    .select("checkout_id")
+    .maybeSingle();
 
   if (subscriptionError) {
     console.error("Could not save verified Gammal Tech payment:", subscriptionError);
     return NextResponse.json({ error: "Could not save the verified subscription." }, { status: 500 });
+  }
+  if (!activatedCheckout) {
+    const { data: currentCheckout, error: currentCheckoutError } = await supabase
+      .from("workspace_subscriptions")
+      .select("checkout_id, is_active")
+      .eq("checkout_id", checkoutId)
+      .maybeSingle();
+    if (currentCheckoutError) {
+      console.error("Could not confirm the Gammal Tech payment activation:", currentCheckoutError);
+      return NextResponse.json({ error: "Could not confirm the verified subscription." }, { status: 500 });
+    }
+    if (!currentCheckout?.is_active || currentCheckout.checkout_id !== checkoutId) {
+      return NextResponse.json({ error: "This checkout has already been paid with a different transaction." }, { status: 409 });
+    }
   }
 
   return NextResponse.json(
