@@ -14,13 +14,15 @@ function PaymentSuccessContent() {
   const paymentToken = searchParams.get("payment_token");
   const paymentStatus = searchParams.get("status");
   const transactionHint = searchParams.get("txn");
+  const checkoutReference = searchParams.get("checkout_ref");
+  const checkoutSignature = searchParams.get("checkout_sig");
   const [verificationResult, setVerificationResult] = useState<{
     paymentToken: string | null;
     state: VerificationState;
   }>({ paymentToken: null, state: { status: "loading" } });
 
   useEffect(() => {
-    if (!paymentToken) return;
+    if (!paymentToken || !checkoutReference || !checkoutSignature) return;
 
     const controller = new AbortController();
 
@@ -31,6 +33,8 @@ function PaymentSuccessContent() {
         payment_token: paymentToken,
         status: paymentStatus,
         txn: transactionHint,
+        reference: checkoutReference,
+        signature: checkoutSignature,
       }),
       cache: "no-store",
       signal: controller.signal,
@@ -67,9 +71,9 @@ function PaymentSuccessContent() {
     });
 
     return () => controller.abort();
-  }, [paymentToken, paymentStatus, transactionHint]);
+  }, [paymentToken, paymentStatus, transactionHint, checkoutReference, checkoutSignature]);
 
-  const verification = paymentToken
+  const verification = paymentToken && checkoutReference && checkoutSignature
     ? verificationResult.paymentToken === paymentToken
       ? verificationResult.state
       : { status: "loading" as const }
@@ -77,7 +81,9 @@ function PaymentSuccessContent() {
         status: "error" as const,
         message: paymentStatus === "failed" || paymentStatus === "cancelled"
           ? "The payment was cancelled or failed. No plan was activated."
-          : "The payment could not be verified because its payment token is missing.",
+          : !paymentToken
+            ? "The payment could not be verified because its payment token is missing."
+            : "The payment could not be verified because its checkout reference is missing.",
       };
   const isSuccess = verification.status === "success";
   const isError = verification.status === "error";

@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { createClient } from "@supabase/supabase-js";
 import { NextResponse } from "next/server";
 import { hashCheckoutClaimToken } from "@/lib/checkout-claim";
-import { createGammalTechDescription, getGammalTechProjectId } from "@/lib/gammaltech";
+import { createGammalTechDescription, getGammalTechProjectId, signGammalTechReference } from "@/lib/gammaltech";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 import { resolveTrustedOrigin } from "@/lib/security";
 import {
@@ -53,25 +53,27 @@ export async function POST(request: Request) {
   const plan: SubscriptionPlanId = planValue;
   const billingCycle: SubscriptionBillingCycle = billingCycleValue;
   const amount = getSubscriptionAmountUsd(plan, billingCycle);
+  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  if (!supabaseUrl || !serviceRoleKey) {
+    return NextResponse.json({ error: "Subscription storage is not configured." }, { status: 500 });
+  }
+
   const reference = randomBytes(8).toString("hex");
   const claimToken = randomBytes(32).toString("hex");
   const claimTokenHash = hashCheckoutClaimToken(claimToken);
-  const description = createGammalTechDescription(plan, billingCycle, reference);
-  const callbackUrl = `${resolveTrustedOrigin(request)}/payment-success`;
+  const description = createGammalTechDescription(plan, billingCycle);
+  const callbackUrl = new URL(`${resolveTrustedOrigin(request)}/payment-success`);
+  callbackUrl.searchParams.set("checkout_ref", reference);
+  callbackUrl.searchParams.set("checkout_sig", signGammalTechReference(reference, serviceRoleKey));
   const checkoutUrl = new URL("https://api.gammal.tech/sdk/pay/link/");
   checkoutUrl.search = new URLSearchParams({
     pid: String(projectId),
     amount: amount.toFixed(2),
     currency: "USD",
     desc: description,
-    callback: callbackUrl,
+    callback: callbackUrl.toString(),
   }).toString();
-
-  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-  if (!supabaseUrl || !serviceRoleKey) {
-    return NextResponse.json({ error: "Subscription storage is not configured." }, { status: 500 });
-  }
 
   const supabase = createClient(supabaseUrl, serviceRoleKey, {
     auth: { autoRefreshToken: false, detectSessionInUrl: false, persistSession: false },

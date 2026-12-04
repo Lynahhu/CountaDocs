@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { createClient } from "@supabase/supabase-js";
 import { NextResponse } from "next/server";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
-import { getGammalTechProjectId, parseGammalTechDescription } from "@/lib/gammaltech";
+import { getGammalTechProjectId, parseGammalTechDescription, verifyGammalTechReference } from "@/lib/gammaltech";
 import { getSubscriptionAmountUsd, getSubscriptionExpiryDate } from "@/lib/subscription-plans";
 
 type GammalPaymentVerification = {
@@ -20,35 +20,83 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-async function getPaymentToken(request: Request) {
-  const queryToken = new URL(request.url).searchParams.get("payment_token")?.trim();
-  if (queryToken) return queryToken;
+type PaymentRequestFields = {
+  paymentToken: string | null;
+  reference: string | null;
+  signature: string | null;
+};
 
+function getRecordFields(value: Record<string, unknown>): PaymentRequestFields {
+  const paymentToken = value.payment_token;
+  const reference = value.checkout_ref ?? value.reference;
+  const signature = value.checkout_sig ?? value.signature;
+
+  return {
+    paymentToken: typeof paymentToken === "string" ? paymentToken.trim() : null,
+    reference: typeof reference === "string" ? reference.trim() : null,
+    signature: typeof signature === "string" ? signature.trim() : null,
+  };
+}
+
+function getFormField(formData: FormData, key: string) {
+  const value = formData.get(key);
+  return typeof value === "string" ? value.trim() : null;
+}
+
+async function getPaymentRequestFields(request: Request): Promise<PaymentRequestFields> {
+  const searchParams = new URL(request.url).searchParams;
+  const queryFields: PaymentRequestFields = {
+    paymentToken: searchParams.get("payment_token")?.trim() ?? null,
+    reference: searchParams.get("checkout_ref")?.trim() ?? searchParams.get("reference")?.trim() ?? null,
+    signature: searchParams.get("checkout_sig")?.trim() ?? searchParams.get("signature")?.trim() ?? null,
+  };
   const contentType = request.headers.get("content-type")?.toLowerCase() ?? "";
+
   if (contentType.includes("application/json")) {
     let payload: unknown;
     try {
       payload = await request.json();
     } catch {
-      return null;
+      return queryFields;
     }
-    return isRecord(payload) && typeof payload.payment_token === "string"
-      ? payload.payment_token.trim()
-      : null;
+    if (!isRecord(payload)) return queryFields;
+    const bodyFields = getRecordFields(payload);
+    return {
+      paymentToken: queryFields.paymentToken ?? bodyFields.paymentToken,
+      reference: queryFields.reference ?? bodyFields.reference,
+      signature: queryFields.signature ?? bodyFields.signature,
+    };
   }
 
   if (contentType.includes("application/x-www-form-urlencoded") || contentType.includes("text/plain")) {
     const body = new URLSearchParams(await request.text());
-    return body.get("payment_token")?.trim() ?? null;
+    const bodyFields: PaymentRequestFields = {
+      paymentToken: body.get("payment_token")?.trim() ?? null,
+      reference: body.get("checkout_ref")?.trim() ?? body.get("reference")?.trim() ?? null,
+      signature: body.get("checkout_sig")?.trim() ?? body.get("signature")?.trim() ?? null,
+    };
+    return {
+      paymentToken: queryFields.paymentToken ?? bodyFields.paymentToken,
+      reference: queryFields.reference ?? bodyFields.reference,
+      signature: queryFields.signature ?? bodyFields.signature,
+    };
   }
 
   if (contentType.includes("multipart/form-data")) {
     const formData = await request.formData();
-    const token = formData.get("payment_token");
-    return typeof token === "string" ? token.trim() : null;
+    const bodyFields: PaymentRequestFields = {
+      paymentToken: getFormField(formData, "payment_token"),
+      reference: getFormField(formData, "checkout_ref") ?? getFormField(formData, "reference"),
+      signature: getFormField(formData, "checkout_sig") ?? getFormField(formData, "signature"),
+    };
+    return {
+      paymentToken: queryFields.paymentToken ?? bodyFields.paymentToken,
+      reference: queryFields.reference ?? bodyFields.reference,
+      signature: queryFields.signature ?? bodyFields.signature,
+    };
   }
 
-  return null;
+  return queryFields;
 }
 
 function getTransactionId(verification: GammalPaymentVerification) {
@@ -73,15 +121,27 @@ export async function POST(request: Request) {
     );
   }
 
-  let paymentToken: string | null;
+  let requestFields: PaymentRequestFields;
   try {
-    paymentToken = await getPaymentToken(request);
+    requestFields = await getPaymentRequestFields(request);
   } catch {
     return NextResponse.json({ error: "Could not read the payment verification request." }, { status: 400 });
   }
+  const paymentToken = requestFields.paymentToken;
   if (!paymentToken || paymentToken.length > 4096) {
     return NextResponse.json({ error: "A valid payment_token is required." }, { status: 400 });
   }
+
+  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  if (!serviceRoleKey) {
+    console.error("Cannot verify Gammal Tech checkout references: Supabase service role is not configured.");
+    return NextResponse.json({ error: "Subscription storage is not configured." }, { status: 500 });
+  }
+  const signedReference = requestFields.reference
+    && requestFields.signature
+    && verifyGammalTechReference(requestFields.reference, requestFields.signature, serviceRoleKey)
+    ? requestFields.reference
+    : null;
 
   const projectId = getGammalTechProjectId();
   if (projectId === null) {
@@ -136,7 +196,12 @@ export async function POST(request: Request) {
 
   const metadata = parseGammalTechDescription(verification.desc ?? verification.description);
   if (!metadata) {
-    return NextResponse.json({ error: "The verified payment is missing valid CountaDocs checkout metadata." }, { status: 400 });
+    return NextResponse.json({ error: "The verified payment does not contain a valid plan description." }, { status: 400 });
+  }
+
+  const reference = metadata.reference ?? signedReference;
+  if (!reference || (metadata.reference && signedReference && metadata.reference !== signedReference)) {
+    return NextResponse.json({ error: "The checkout reference could not be verified." }, { status: 400 });
   }
 
   const verifiedAmount = typeof verification.amount === "number" || typeof verification.amount === "string"
@@ -148,9 +213,8 @@ export async function POST(request: Request) {
   }
 
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-  if (!supabaseUrl || !serviceRoleKey) {
-    console.error("Cannot persist verified Gammal Tech payment: Supabase service role is not configured.");
+  if (!supabaseUrl) {
+    console.error("Cannot persist verified Gammal Tech payment: Supabase URL is not configured.");
     return NextResponse.json({ error: "Subscription storage is not configured." }, { status: 500 });
   }
 
@@ -163,7 +227,7 @@ export async function POST(request: Request) {
   const { data: pendingCheckout, error: lookupError } = await supabase
     .from("workspace_subscriptions")
     .select("checkout_id, claim_token_hash, plan, billing_cycle, is_active")
-    .eq("checkout_id", `gammaltech-pending:${metadata.reference}`)
+    .eq("checkout_id", `gammaltech-pending:${reference}`)
     .maybeSingle();
 
   if (lookupError) {
