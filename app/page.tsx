@@ -1479,7 +1479,7 @@ export default function Home() {
           setOtpSent(false);
           setOtpCode("");
           setOtpCooldown(0);
-          setAuthNotice(t("Your manager session expired or access was revoked. Verify your email again or contact your administrator."));
+          setAuthNotice("");
           setScreen("auth");
           setClientsLoading(false);
           return;
@@ -1492,31 +1492,31 @@ export default function Home() {
         }
 
         const accessResult = await accessResponse.json() as { role?: unknown; sessionExpiresAt?: unknown };
-        if (accessResult.role === "platform_admin") {
-          window.location.replace("/admin");
-          return;
-        }
-        if (accessResult.role !== "manager") {
+        if (accessResult.role !== "manager" && accessResult.role !== "platform_admin") {
           await supabase.auth.signOut({ scope: "local" });
           syncAuthUser(null);
-          setAuthNotice(t("Your manager session expired or access was revoked. Verify your email again or contact your administrator."));
+          setAuthNotice("");
           setScreen("auth");
           setClientsLoading(false);
           return;
         }
 
-        const sessionExpiresAt = typeof accessResult.sessionExpiresAt === "string"
-          ? Date.parse(accessResult.sessionExpiresAt)
-          : Number.NaN;
-        if (!Number.isFinite(sessionExpiresAt) || sessionExpiresAt <= Date.now()) {
-          await supabase.auth.signOut({ scope: "local" });
-          syncAuthUser(null);
-          setAuthNotice(t("Your manager session expired or access was revoked. Verify your email again or contact your administrator."));
-          setScreen("auth");
-          setClientsLoading(false);
-          return;
+        if (accessResult.role === "manager") {
+          const sessionExpiresAt = typeof accessResult.sessionExpiresAt === "string"
+            ? Date.parse(accessResult.sessionExpiresAt)
+            : Number.NaN;
+          if (!Number.isFinite(sessionExpiresAt) || sessionExpiresAt <= Date.now()) {
+            await supabase.auth.signOut({ scope: "local" });
+            syncAuthUser(null);
+            setAuthNotice("");
+            setScreen("auth");
+            setClientsLoading(false);
+            return;
+          }
+          window.localStorage.setItem(managerSessionExpiryStorageKey(session.user.id), String(sessionExpiresAt));
+        } else {
+          window.localStorage.removeItem(managerSessionExpiryStorageKey(session.user.id));
         }
-        window.localStorage.setItem(managerSessionExpiryStorageKey(session.user.id), String(sessionExpiresAt));
 
         syncAuthUser(session.user);
         if (event === "SIGNED_IN" || event === "INITIAL_SESSION") {
@@ -1621,6 +1621,7 @@ export default function Home() {
     const key = managerSessionExpiryStorageKey(userId);
     const storedExpiry = window.localStorage.getItem(key);
     const expiresAt = storedExpiry ? Number(storedExpiry) : Number.NaN;
+    if (!Number.isFinite(expiresAt)) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let active = true;
 
@@ -1673,7 +1674,7 @@ export default function Home() {
         if (response.status === 401 || response.status === 403) {
           await supabase.auth.signOut({ scope: "local" });
           if (!active) return;
-          setAuthNotice(t("Your manager session expired or access was revoked. Verify your email again or contact your administrator."));
+          setAuthNotice("");
           setScreen("auth");
           return;
         }
@@ -1684,14 +1685,10 @@ export default function Home() {
         }
 
         const accessResult = await response.json() as { role?: unknown };
-        if (accessResult.role === "platform_admin") {
-          window.location.replace("/admin");
-          return;
-        }
-        if (accessResult.role !== "manager") {
+        if (accessResult.role !== "manager" && accessResult.role !== "platform_admin") {
           await supabase.auth.signOut({ scope: "local" });
           if (!active) return;
-          setAuthNotice(t("Your manager session expired or access was revoked. Verify your email again or contact your administrator."));
+          setAuthNotice("");
           setScreen("auth");
         }
       } catch (error: unknown) {
@@ -2179,7 +2176,11 @@ export default function Home() {
       });
       const result = await response.json() as { message?: unknown; error?: unknown };
       if (!response.ok) {
-        setAuthNotice(typeof result.error === "string" ? result.error : t("Could not send the verification code. Please try again later."));
+        setAuthNotice(response.status === 429
+          ? t("Please wait a moment before requesting another code.")
+          : typeof result.error === "string"
+            ? result.error
+            : t("Could not send the verification code. Please try again later."));
         return;
       }
       setOtpSent(true);
