@@ -1,7 +1,13 @@
 import { createAuthClient, createAdminClient, getServerConfig, getManagerAccountRole, isValidEmail, normalizeEmail, registerManagerSession } from "@/lib/manager-auth-server";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
+import { NextResponse } from "next/server";
+import { isSameOriginRequest, setAuthCookies } from "@/lib/auth-cookies";
 
 export async function POST(request: Request) {
+  if (!isSameOriginRequest(request)) {
+    return Response.json({ error: "Cross-origin verification requests are not allowed." }, { status: 403 });
+  }
+
   const ipLimit = checkRateLimit("manager-otp-verify-ip", getClientIp(request), 20, 15 * 60 * 1000);
   if (!ipLimit.allowed) {
     return Response.json(
@@ -76,11 +82,16 @@ export async function POST(request: Request) {
 
   if (currentRole === "manager") {
     const managerSession = await registerManagerSession(adminClient, data.user.id, data.session.access_token);
-    if (managerSession.error || !managerSession.expiresAt) {
+    if (managerSession.error) {
       console.error("Could not register the verified manager session:", managerSession.error);
       return Response.json({ error: "Could not create a secure manager session. Request a new code and try again." }, { status: 500 });
     }
   }
 
-  return Response.json({ session: data.session });
+  const response = NextResponse.json(
+    { accessToken: data.session.access_token },
+    { headers: { "Cache-Control": "no-store" } },
+  );
+  setAuthCookies(response, data.session);
+  return response;
 }

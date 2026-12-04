@@ -35,6 +35,20 @@ export function getSessionIdFromAccessToken(accessToken: string) {
   }
 }
 
+export function getAccessTokenExpiresAt(accessToken: string) {
+  const encodedPayload = accessToken.split(".")[1];
+  if (!encodedPayload) return null;
+
+  try {
+    const payload: unknown = JSON.parse(Buffer.from(encodedPayload, "base64url").toString("utf8"));
+    if (!payload || typeof payload !== "object") return null;
+    const expiresAt = (payload as Record<string, unknown>).exp;
+    return typeof expiresAt === "number" && Number.isFinite(expiresAt) ? expiresAt : null;
+  } catch {
+    return null;
+  }
+}
+
 export function isValidEmail(email: string) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email);
 }
@@ -76,9 +90,33 @@ export async function getRequestAuthContext(request: Request) {
     return { response: Response.json({ error: "The session is invalid." }, { status: 401 }) };
   }
 
+  const adminClient = createAdminClient(config);
+  if (user.email) {
+    const { role, error: roleError } = await getManagerAccountRole(adminClient, user.email);
+    if (roleError) {
+      console.error("Could not check the authenticated account role:", roleError);
+      return { response: Response.json({ error: "Could not verify access." }, { status: 500 }) };
+    }
+
+    if (role === "manager") {
+      const sessionState = await getManagerSessionState(
+        adminClient,
+        user.id,
+        getSessionIdFromAccessToken(accessToken),
+      );
+      if (sessionState.error) {
+        console.error("Could not check the authenticated manager session:", sessionState.error);
+        return { response: Response.json({ error: "Could not verify the manager session." }, { status: 500 }) };
+      }
+      if (!sessionState.active) {
+        return { response: Response.json({ error: "The manager session was revoked." }, { status: 401 }) };
+      }
+    }
+  }
+
   return {
     context: {
-      adminClient: createAdminClient(config),
+      adminClient,
       accessToken,
       sessionId: getSessionIdFromAccessToken(accessToken),
       user,
@@ -90,45 +128,37 @@ export async function registerManagerSession(
   adminClient: SupabaseClient,
   userId: string,
   accessToken: string,
-): Promise<{ expiresAt: string | null; error: unknown | null }> {
+): Promise<{ error: unknown | null }> {
   const sessionId = getSessionIdFromAccessToken(accessToken);
   if (!sessionId) {
-    return { expiresAt: null, error: new Error("The access token did not contain a valid session ID.") };
+    return { error: new Error("The access token did not contain a valid session ID.") };
   }
 
-  const { data, error } = await adminClient
+  const { error } = await adminClient
     .from("manager_auth_sessions")
-    .insert({ session_id: sessionId, user_id: userId })
-    .select("expires_at")
-    .single();
+    .insert({ session_id: sessionId, user_id: userId });
 
-  return { expiresAt: data?.expires_at ?? null, error };
+  return { error };
 }
 
 export async function getManagerSessionState(
   adminClient: SupabaseClient,
   userId: string,
   sessionId: string | null,
-): Promise<{ active: boolean; expiresAt: string | null; error: unknown | null }> {
-  if (!sessionId) return { active: false, expiresAt: null, error: null };
+): Promise<{ active: boolean; error: unknown | null }> {
+  if (!sessionId) return { active: false, error: null };
 
   const { data, error } = await adminClient
     .from("manager_auth_sessions")
-    .select("expires_at, revoked_at")
+    .select("revoked_at")
     .eq("session_id", sessionId)
     .eq("user_id", userId)
     .maybeSingle();
-  if (error) return { active: false, expiresAt: null, error };
-  if (!data) return { active: false, expiresAt: null, error: null };
-
-  const expiresAt = Date.parse(data.expires_at);
-  if (!Number.isFinite(expiresAt)) {
-    return { active: false, expiresAt: null, error: new Error("The manager session has an invalid expiry.") };
-  }
+  if (error) return { active: false, error };
+  if (!data) return { active: false, error: null };
 
   return {
-    active: !data.revoked_at && expiresAt > Date.now(),
-    expiresAt: data.expires_at,
+    active: !data.revoked_at,
     error: null,
   };
 }
@@ -166,7 +196,6 @@ export async function revokeActiveManagerSessions(
     .update({ revoked_at: revokedAt, revoked_by: revokedBy })
     .eq("user_id", userId)
     .is("revoked_at", null)
-    .gt("expires_at", revokedAt)
     .select("session_id");
 
   return { count: data?.length ?? 0, error };

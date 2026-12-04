@@ -84,7 +84,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Could not verify the manager session" }, { status: 500 });
     }
     if (!managerSession.active) {
-      return NextResponse.json({ error: "This manager session expired or was revoked. Verify your email again." }, { status: 401 });
+      return NextResponse.json({ error: "This manager session was revoked. Verify your email again." }, { status: 401 });
     }
 
     const supabase = createClient(supabaseUrl, supabaseAnonKey, {

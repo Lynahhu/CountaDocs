@@ -6,7 +6,7 @@ import type { FormEvent, ReactNode } from "react";
 import { getCountries, getCountryCallingCode, parsePhoneNumberFromString, type CountryCode } from "libphonenumber-js";
 import type { Session, User } from "@supabase/supabase-js";
 import QRCode from "qrcode";
-import { getSupabaseClient } from "@/lib/supabase";
+import { getSupabaseClient, restoreServerManagedSession, setServerManagedSession } from "@/lib/supabase";
 
 type RequestStatus = "Awaiting client action" | "Reminder sent";
 type Locale = "en" | "fr" | "ar";
@@ -112,10 +112,6 @@ type StoredClientMessage = {
   pinned_at: string | null;
 };
 type View = "Dashboard" | "Clients" | "Messages" | "Documents" | "Document Types" | "Settings";
-
-function managerSessionExpiryStorageKey(userId: string) {
-  return `countadocs-manager-session-expiry-${userId}`;
-}
 
 const phoneCountries = getCountries()
   .map((country) => ({ country, callingCode: getCountryCallingCode(country) }))
@@ -481,13 +477,10 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
     "Simple client document management": "Gestion simple des documents clients",
     "Access your workspace": "Accédez à votre espace",
     "Enter your email and we’ll send you a 6-digit verification code.": "Saisissez votre e-mail et nous vous enverrons un code de vérification à 6 chiffres.",
-    "Stay signed in for 30 days on this device.": "Rester connecté pendant 30 jours sur cet appareil.",
     "If this email is authorized, a six-digit code will be sent.": "Si cette adresse e-mail est autorisée, un code à six chiffres sera envoyé.",
     "This email is not authorized for manager access. Contact your administrator.": "Cette adresse e-mail n’est pas autorisée à accéder à l’espace manager. Contactez votre administrateur.",
-    "Your manager session expired or access was revoked. Verify your email again or contact your administrator.": "Votre session manager a expiré ou votre accès a été révoqué. Vérifiez à nouveau votre e-mail ou contactez votre administrateur.",
     "Could not verify manager access. Please try again.": "Impossible de vérifier l’accès manager. Réessayez.",
     "Could not send the verification code. Please try again later.": "Impossible d’envoyer le code de vérification. Réessayez plus tard.",
-    "This trusted device expired. Verify your email again.": "La période de confiance de cet appareil a expiré. Vérifiez à nouveau votre adresse e-mail.",
     "Manage authorized manager emails": "Gérer les e-mails des managers autorisés",
     "Enter the 6-digit code sent to your email.": "Saisissez le code à 6 chiffres envoyé à votre e-mail.",
     "A 6-digit verification code has been sent to your email.": "Un code de vérification à 6 chiffres a été envoyé à votre e-mail.",
@@ -807,13 +800,10 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
     "Simple client document management": "إدارة بسيطة لمستندات العملاء",
     "Access your workspace": "الدخول إلى مساحة عملك",
     "Enter your email and we’ll send you a 6-digit verification code.": "أدخل بريدك الإلكتروني وسنرسل لك رمز تحقق مكوناً من 6 أرقام.",
-    "Stay signed in for 30 days on this device.": "ابقَ مسجلاً للدخول لمدة 30 يوماً على هذا الجهاز.",
     "If this email is authorized, a six-digit code will be sent.": "إذا كان هذا البريد الإلكتروني مصرحاً به، فسيتم إرسال رمز من ستة أرقام.",
     "This email is not authorized for manager access. Contact your administrator.": "هذا البريد الإلكتروني غير مصرح له بالوصول كمدير. تواصل مع المسؤول.",
-    "Your manager session expired or access was revoked. Verify your email again or contact your administrator.": "انتهت صلاحية جلسة المدير أو تم إلغاء الوصول. تحقق من بريدك الإلكتروني مرة أخرى أو تواصل مع المسؤول.",
     "Could not verify manager access. Please try again.": "تعذر التحقق من صلاحية وصول المدير. حاول مرة أخرى.",
     "Could not send the verification code. Please try again later.": "تعذر إرسال رمز التحقق. حاول مرة أخرى لاحقاً.",
-    "This trusted device expired. Verify your email again.": "انتهت صلاحية الثقة بهذا الجهاز. تحقق من بريدك الإلكتروني مرة أخرى.",
     "Manage authorized manager emails": "إدارة عناوين البريد الإلكتروني للمديرين المصرح لهم",
     "Enter the 6-digit code sent to your email.": "أدخل الرمز المكون من 6 أرقام المرسل إلى بريدك الإلكتروني.",
     "A 6-digit verification code has been sent to your email.": "تم إرسال رمز تحقق مكون من 6 أرقام إلى بريدك الإلكتروني.",
@@ -1491,7 +1481,7 @@ export default function Home() {
           return;
         }
 
-        const accessResult = await accessResponse.json() as { role?: unknown; sessionExpiresAt?: unknown };
+        const accessResult = await accessResponse.json() as { role?: unknown };
         if (accessResult.role !== "manager" && accessResult.role !== "platform_admin") {
           await supabase.auth.signOut({ scope: "local" });
           syncAuthUser(null);
@@ -1499,23 +1489,6 @@ export default function Home() {
           setScreen("auth");
           setClientsLoading(false);
           return;
-        }
-
-        if (accessResult.role === "manager") {
-          const sessionExpiresAt = typeof accessResult.sessionExpiresAt === "string"
-            ? Date.parse(accessResult.sessionExpiresAt)
-            : Number.NaN;
-          if (!Number.isFinite(sessionExpiresAt) || sessionExpiresAt <= Date.now()) {
-            await supabase.auth.signOut({ scope: "local" });
-            syncAuthUser(null);
-            setAuthNotice("");
-            setScreen("auth");
-            setClientsLoading(false);
-            return;
-          }
-          window.localStorage.setItem(managerSessionExpiryStorageKey(session.user.id), String(sessionExpiresAt));
-        } else {
-          window.localStorage.removeItem(managerSessionExpiryStorageKey(session.user.id));
         }
 
         syncAuthUser(session.user);
@@ -1584,8 +1557,16 @@ export default function Home() {
       setAuthNotice("");
     });
 
-    void supabase.auth.getSession().then(async ({ data, error }) => {
+    void restoreServerManagedSession(supabase).then(async ({ authenticated }) => {
       if (disposed) return;
+      if (!authenticated) {
+        syncAuthUser(null);
+        setClientsLoading(false);
+        setClientsLoadFailed(false);
+        return;
+      }
+
+      const { data, error } = await supabase.auth.getSession();
       if (error) {
         setAuthNotice(error.message);
         setClientsLoading(false);
@@ -1618,33 +1599,53 @@ export default function Home() {
     const supabase = getSupabaseClient();
     if (!supabase) return;
 
-    const key = managerSessionExpiryStorageKey(userId);
-    const storedExpiry = window.localStorage.getItem(key);
-    const expiresAt = storedExpiry ? Number(storedExpiry) : Number.NaN;
-    if (!Number.isFinite(expiresAt)) return;
-    let timer: ReturnType<typeof setTimeout> | undefined;
     let active = true;
+    let refreshTimer: number | undefined;
+    let refreshing = false;
 
-    const expireTrustedDevice = () => {
-      const remaining = expiresAt - Date.now();
-      if (remaining > 0) {
-        timer = setTimeout(expireTrustedDevice, Math.min(remaining, 2_147_000_000));
-        return;
-      }
-      window.localStorage.removeItem(key);
-      void supabase.auth.signOut({ scope: "local" }).then(({ error }) => {
+    const restoreAndSchedule = async () => {
+      if (refreshing) return;
+      refreshing = true;
+      try {
+        const restored = await restoreServerManagedSession(supabase);
         if (!active) return;
-        setAuthNotice(error?.message ?? t("This trusted device expired. Verify your email again."));
-        setScreen("auth");
-      });
+        if (!restored.authenticated) {
+          await supabase.auth.signOut({ scope: "local" });
+          setAuthNotice("");
+          setScreen("auth");
+          return;
+        }
+
+        const { data, error } = await supabase.auth.getSession();
+        if (error) throw error;
+        const expiresAt = data.session?.expires_at;
+        const refreshAfter = typeof expiresAt === "number"
+          ? Math.max(30_000, expiresAt * 1000 - Date.now() - 5 * 60 * 1000)
+          : 45 * 60 * 1000;
+        refreshTimer = window.setTimeout(() => void restoreAndSchedule(), refreshAfter);
+      } catch (error: unknown) {
+        if (active) setAuthNotice(error instanceof Error ? error.message : "Could not refresh the sign-in session.");
+        if (active) refreshTimer = window.setTimeout(() => void restoreAndSchedule(), 60_000);
+      } finally {
+        refreshing = false;
+      }
     };
 
-    expireTrustedDevice();
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        if (refreshTimer) window.clearTimeout(refreshTimer);
+        void restoreAndSchedule();
+      }
+    };
+
+    void restoreAndSchedule();
+    document.addEventListener("visibilitychange", handleVisibilityChange);
     return () => {
       active = false;
-      clearTimeout(timer);
+      if (refreshTimer) window.clearTimeout(refreshTimer);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
     };
-  }, [authUser?.id, t]);
+  }, [authUser?.id]);
 
   useEffect(() => {
     const userId = authUser?.id;
@@ -2228,20 +2229,13 @@ export default function Home() {
       });
       const result = await response.json() as {
         error?: unknown;
-        session?: { access_token?: unknown; refresh_token?: unknown };
+        accessToken?: unknown;
       };
-      if (!response.ok || typeof result.session?.access_token !== "string" || typeof result.session.refresh_token !== "string") {
+      if (!response.ok || typeof result.accessToken !== "string") {
         setAuthNotice(typeof result.error === "string" ? result.error : t("Invalid or expired 6-digit code. Please check and try again."));
         return;
       }
-      const { error } = await supabase.auth.setSession({
-        access_token: result.session.access_token,
-        refresh_token: result.session.refresh_token,
-      });
-      if (error) {
-        setAuthNotice(error.message);
-        return;
-      }
+      await setServerManagedSession(supabase, result.accessToken);
       setOtpSent(false);
       setOtpCode("");
       setOtpCooldown(0);
@@ -2267,7 +2261,13 @@ export default function Home() {
     }
 
     try {
-      if (authUser) window.localStorage.removeItem(managerSessionExpiryStorageKey(authUser.id));
+      const response = await fetch("/api/auth/logout", { method: "POST", cache: "no-store" });
+      const result = await response.json() as { error?: unknown };
+      if (!response.ok) {
+        setSettingsNotice(typeof result.error === "string" ? result.error : "Could not securely end the session.");
+        return;
+      }
+
       const { error } = await supabase.auth.signOut({ scope: "local" });
       if (error) {
         setSettingsNotice(error.message);
@@ -3937,18 +3937,6 @@ export default function Home() {
             <div className="auth-card-heading">
               <h2>{t("Access your workspace")}</h2>
               <p>{t(otpSent ? "Enter the 6-digit code sent to your email." : "Enter your email and we’ll send you a 6-digit verification code.")}</p>
-              <p
-                className="auth-session-note"
-                style={{ display: "flex", alignItems: "center", gap: 7, margin: "0 0 20px", color: "#247b53", fontWeight: 650 }}
-              >
-                <span
-                  className="auth-session-note-icon"
-                  style={{ display: "grid", width: 19, height: 19, flex: "0 0 auto", placeItems: "center", borderRadius: "50%", color: "#247b53", background: "#edf5e9" }}
-                >
-                  <Icon name="check" size={14} />
-                </span>
-                {t("Stay signed in for 30 days on this device.")}
-              </p>
             </div>
             <form className="auth-form" onSubmit={submitSupabaseAuth}>
               <label>

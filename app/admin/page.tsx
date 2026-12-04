@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useState, type FormEvent } from "react";
-import { getSupabaseClient } from "@/lib/supabase";
+import { getSupabaseClient, restoreServerManagedSession } from "@/lib/supabase";
 
 type ManagerEmail = {
   email: string;
@@ -41,6 +41,8 @@ export default function AdminPage() {
   async function getCurrentAccessToken() {
     const supabase = getSupabaseClient();
     if (!supabase) throw new Error("Supabase is not configured.");
+    const restored = await restoreServerManagedSession(supabase);
+    if (!restored.authenticated) throw new Error("Your session ended. Sign in again.");
     const { data, error } = await supabase.auth.getSession();
     if (error) throw error;
     if (!data.session) throw new Error("Your session expired. Sign in again.");
@@ -59,6 +61,14 @@ export default function AdminPage() {
       }
 
       try {
+        const restored = await restoreServerManagedSession(supabase);
+        if (!active) return;
+        if (!restored.authenticated) {
+          setSignedIn(false);
+          setLoading(false);
+          return;
+        }
+
         const { data, error: sessionError } = await supabase.auth.getSession();
         if (!active) return;
         if (sessionError) throw sessionError;

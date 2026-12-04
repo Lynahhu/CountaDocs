@@ -24,11 +24,11 @@ export async function GET(request: Request) {
       console.error("Could not check the manager session:", sessionState.error);
       return Response.json({ error: "Could not verify the manager session. Please try again later." }, { status: 500 });
     }
-    if (!sessionState.active || !sessionState.expiresAt) {
-      return Response.json({ error: "This manager session expired or was revoked. Verify your email again." }, { status: 401 });
+    if (!sessionState.active) {
+      return Response.json({ error: "This manager session was revoked. Verify your email again." }, { status: 401 });
     }
 
-    return Response.json({ authorized: true, role, sessionExpiresAt: sessionState.expiresAt });
+    return Response.json({ authorized: true, role });
   }
 
   return Response.json({ authorized: true, role });

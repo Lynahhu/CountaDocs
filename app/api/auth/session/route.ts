@@ -1,0 +1,122 @@
+import { NextResponse } from "next/server";
+import {
+  authAccessCookieName,
+  authRefreshCookieName,
+  clearAuthCookies,
+  getRequestCookie,
+  isSameOriginRequest,
+  setAuthCookies,
+} from "@/lib/auth-cookies";
+import {
+  createAdminClient,
+  createAuthClient,
+  getAccessTokenExpiresAt,
+  getManagerAccountRole,
+  getManagerSessionState,
+  getServerConfig,
+  getSessionIdFromAccessToken,
+} from "@/lib/manager-auth-server";
+
+export async function POST(request: Request) {
+  if (!isSameOriginRequest(request)) {
+    return Response.json({ error: "Cross-origin session requests are not allowed." }, { status: 403 });
+  }
+
+  const config = getServerConfig();
+  if (!config) {
+    return Response.json({ error: "Authentication is not configured on the server." }, { status: 500 });
+  }
+
+  const accessCookie = getRequestCookie(request, authAccessCookieName);
+  const refreshCookie = getRequestCookie(request, authRefreshCookieName);
+  if (!refreshCookie) {
+    const response = NextResponse.json({ error: "No active sign-in session." }, { status: 401 });
+    clearAuthCookies(response);
+    return response;
+  }
+
+  const authClient = createAuthClient(config);
+  let accessToken: string | null = null;
+  let refreshToken = refreshCookie;
+  let userEmail: string | null = null;
+  let userId: string | null = null;
+
+  if (accessCookie) {
+    const expiresAt = getAccessTokenExpiresAt(accessCookie);
+    if (expiresAt && expiresAt * 1000 > Date.now() + 5 * 60 * 1000) {
+      const { data, error } = await authClient.auth.getUser(accessCookie);
+      if (!error && data.user) {
+        accessToken = accessCookie;
+        userEmail = data.user.email ?? null;
+        userId = data.user.id;
+      }
+    }
+  }
+
+  if (!accessToken) {
+    const { data, error } = await authClient.auth.refreshSession({ refresh_token: refreshCookie });
+    if (error) {
+      if (error.status === 429 || (typeof error.status === "number" && error.status >= 500)) {
+        return Response.json({ error: "Could not refresh the sign-in session. Please try again." }, { status: 503 });
+      }
+      const response = NextResponse.json({ error: "The sign-in session is no longer valid." }, { status: 401 });
+      clearAuthCookies(response);
+      return response;
+    }
+    if (!data.session) {
+      const response = NextResponse.json({ error: "The sign-in session is no longer valid." }, { status: 401 });
+      clearAuthCookies(response);
+      return response;
+    }
+
+    accessToken = data.session.access_token;
+    refreshToken = data.session.refresh_token;
+    userEmail = data.session.user.email ?? null;
+    userId = data.session.user.id;
+  }
+
+  if (!accessToken || !userId || !userEmail) {
+    const response = NextResponse.json({ error: "A verified email account is required." }, { status: 401 });
+    clearAuthCookies(response);
+    return response;
+  }
+
+  const adminClient = createAdminClient(config);
+  const { role, error: roleError } = await getManagerAccountRole(adminClient, userEmail);
+  if (roleError) {
+    console.error("Could not verify access while restoring a session:", roleError);
+    return Response.json({ error: "Could not verify access. Please try again." }, { status: 500 });
+  }
+  if (!role) {
+    const response = NextResponse.json({ error: "This email is no longer authorized." }, { status: 401 });
+    clearAuthCookies(response);
+    return response;
+  }
+
+  if (role === "manager") {
+    const sessionState = await getManagerSessionState(
+      adminClient,
+      userId,
+      getSessionIdFromAccessToken(accessToken),
+    );
+    if (sessionState.error) {
+      console.error("Could not verify a manager session while restoring it:", sessionState.error);
+      return Response.json({ error: "Could not verify the manager session." }, { status: 500 });
+    }
+    if (!sessionState.active) {
+      const response = NextResponse.json({ error: "The manager session was revoked." }, { status: 401 });
+      clearAuthCookies(response);
+      return response;
+    }
+  }
+
+  const response = NextResponse.json(
+    {
+      accessToken,
+      expiresAt: getAccessTokenExpiresAt(accessToken),
+    },
+    { headers: { "Cache-Control": "no-store" } },
+  );
+  setAuthCookies(response, { access_token: accessToken, refresh_token: refreshToken });
+  return response;
+}
