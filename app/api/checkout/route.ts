@@ -7,13 +7,9 @@ import {
   CHECKOUT_CLAIM_COOKIE_NAME,
   CHECKOUT_CLAIM_COOKIE_PATH,
 } from "@/lib/checkout-claim";
+import { SUBSCRIPTION_PLAN_PRICES_DZD } from "@/lib/subscription-plans";
 
 const priceCache: Record<string, string> = {};
-
-const PLAN_PRICES: Record<"starter" | "pro", { monthly: number; yearly: number }> = {
-  starter: { monthly: 1500, yearly: 15000 },
-  pro: { monthly: 3500, yearly: 35000 },
-};
 
 function getChargilyConfig() {
   const secretKey = (process.env.CHARGILY_SECRET_KEY || "").trim();
@@ -118,7 +114,7 @@ export async function POST(request: Request) {
 
     const plan = rawPlan;
     const billingCycle = rawBilling;
-    const planConfig = PLAN_PRICES[plan];
+    const planConfig = SUBSCRIPTION_PLAN_PRICES_DZD[plan];
     const amount = billingCycle === "yearly" ? planConfig.yearly : planConfig.monthly;
     const planLabel = `${plan} (${billingCycle})`;
 

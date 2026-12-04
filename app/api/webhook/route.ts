@@ -2,19 +2,7 @@ import { NextResponse } from "next/server";
 import crypto from "crypto";
 import { createClient } from "@supabase/supabase-js";
 import { hashCheckoutClaimToken, isValidCheckoutClaimToken } from "@/lib/checkout-claim";
-
-function getExpiryDate(start: Date, billingCycle: "monthly" | "yearly") {
-  const monthsToAdd = billingCycle === "monthly" ? 1 : 12;
-  const targetMonth = start.getUTCMonth() + monthsToAdd;
-  const targetYear = start.getUTCFullYear() + Math.floor(targetMonth / 12);
-  const normalizedMonth = targetMonth % 12;
-  const lastDayOfMonth = new Date(Date.UTC(targetYear, normalizedMonth + 1, 0)).getUTCDate();
-  const expiry = new Date(start);
-  expiry.setUTCDate(1);
-  expiry.setUTCFullYear(targetYear, normalizedMonth, 1);
-  expiry.setUTCDate(Math.min(start.getUTCDate(), lastDayOfMonth));
-  return expiry;
-}
+import { getSubscriptionExpiryDate } from "@/lib/subscription-plans";
 
 /**
  * Verifies Chargily webhook authenticity using HMAC-SHA256 and timing-safe comparison.
@@ -102,7 +90,7 @@ export async function POST(request: Request) {
             billing_cycle: billingCycle,
             is_active: true,
             created_at: paidAt.toISOString(),
-            expires_at: getExpiryDate(paidAt, billingCycle).toISOString(),
+            expires_at: getSubscriptionExpiryDate(paidAt, billingCycle).toISOString(),
           },
           { onConflict: "checkout_id", ignoreDuplicates: true },
         );

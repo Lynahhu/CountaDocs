@@ -1,10 +1,80 @@
+import { randomBytes } from "node:crypto";
 import { NextResponse } from "next/server";
+import { hashCheckoutClaimToken } from "@/lib/checkout-claim";
+import { createGammalTechDescription, getGammalTechProjectId } from "@/lib/gammaltech";
+import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
+import { resolveTrustedOrigin } from "@/lib/security";
+import {
+  CHECKOUT_CLAIM_COOKIE_MAX_AGE,
+  CHECKOUT_CLAIM_COOKIE_NAME,
+  CHECKOUT_CLAIM_COOKIE_PATH,
+} from "@/lib/checkout-claim";
+import { getSubscriptionAmountUsd, type SubscriptionBillingCycle, type SubscriptionPlanId } from "@/lib/subscription-plans";
 
-export async function POST() {
-  return NextResponse.json(
-    {
-      error: "International checkout is disabled until server-side payment verification is available. Use Chargily for verified plan activation.",
-    },
-    { status: 503 },
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+export async function POST(request: Request) {
+  const ipLimit = checkRateLimit("checkout-international", getClientIp(request), 15, 10 * 60 * 1000);
+  if (!ipLimit.allowed) {
+    return NextResponse.json(
+      { error: "Too many checkout attempts. Please wait a moment and try again." },
+      { status: 429, headers: { "Retry-After": String(ipLimit.retryAfterSeconds) } },
+    );
+  }
+
+  const projectId = getGammalTechProjectId();
+  if (projectId === null) {
+    return NextResponse.json({ error: "Gammal Tech project ID is invalid." }, { status: 500 });
+  }
+
+  let payload: unknown;
+  try {
+    payload = await request.json();
+  } catch {
+    return NextResponse.json({ error: "Request body must be valid JSON." }, { status: 400 });
+  }
+
+  if (!isRecord(payload)) {
+    return NextResponse.json({ error: "Invalid checkout request." }, { status: 400 });
+  }
+
+  const planValue = payload.plan;
+  const billingCycleValue = payload.billingCycle;
+  if (planValue !== "starter" && planValue !== "pro") {
+    return NextResponse.json({ error: "Invalid subscription plan." }, { status: 400 });
+  }
+  if (billingCycleValue !== "monthly" && billingCycleValue !== "yearly") {
+    return NextResponse.json({ error: "Invalid billing cycle." }, { status: 400 });
+  }
+
+  const plan: SubscriptionPlanId = planValue;
+  const billingCycle: SubscriptionBillingCycle = billingCycleValue;
+  const amount = getSubscriptionAmountUsd(plan, billingCycle);
+  const claimToken = randomBytes(32).toString("hex");
+  const claimTokenHash = hashCheckoutClaimToken(claimToken);
+  const description = createGammalTechDescription(plan, billingCycle, claimTokenHash);
+  const callbackUrl = `${resolveTrustedOrigin(request)}/payment-success`;
+  const checkoutUrl = new URL("https://api.gammal.tech/sdk/pay/link/");
+  checkoutUrl.search = new URLSearchParams({
+    pid: String(projectId),
+    amount: amount.toFixed(2),
+    currency: "USD",
+    desc: description,
+    callback: callbackUrl,
+  }).toString();
+
+  const response = NextResponse.json(
+    { checkoutUrl: checkoutUrl.toString() },
+    { headers: { "Cache-Control": "no-store" } },
   );
+  response.cookies.set(CHECKOUT_CLAIM_COOKIE_NAME, claimToken, {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === "production",
+    sameSite: "lax",
+    path: CHECKOUT_CLAIM_COOKIE_PATH,
+    maxAge: CHECKOUT_CLAIM_COOKIE_MAX_AGE,
+  });
+  return response;
 }

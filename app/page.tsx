@@ -7,13 +7,19 @@ import { getCountries, getCountryCallingCode, parsePhoneNumberFromString, type C
 import type { Session, User } from "@supabase/supabase-js";
 import QRCode from "qrcode";
 import { getSupabaseClient, restoreServerManagedSession, setServerManagedSession } from "@/lib/supabase";
+import {
+  getSubscriptionAmountUsd,
+  SUBSCRIPTION_PLAN_PRICES_DZD,
+  type SubscriptionBillingCycle,
+  type SubscriptionPlanId,
+} from "@/lib/subscription-plans";
 
 type RequestStatus = "Awaiting client action" | "Reminder sent";
 type Locale = "en" | "fr" | "ar";
 type Screen = "landing" | "plans" | "checkout" | "auth" | "app";
-type BillingCycle = "monthly" | "yearly";
+type BillingCycle = SubscriptionBillingCycle;
 type Greeting = "Good morning" | "Good afternoon" | "Good evening";
-type PlanId = "starter" | "pro";
+type PlanId = SubscriptionPlanId;
 type DocumentRequest = {
   id: string;
   clientId: string;
@@ -635,7 +641,9 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
     "Apple Pay": "Apple Pay",
     "Express Checkout": "Paiement express",
     "You will be securely redirected to Chargily Pay to pay with your selected card.": "Vous serez redirigé en toute sécurité vers Chargily Pay pour payer avec la carte sélectionnée.",
-    "Payments processed securely via International Gateway (Gammal Tech).": "Le paiement via Gammal Tech est désactivé jusqu’à la mise en place d’une vérification côté serveur.",
+    "Payments processed securely via International Gateway (Gammal Tech).": "Paiement traité de manière sécurisée par Gammal Tech.",
+    "Your plan activates after Gammal Tech verifies the payment.": "Votre offre sera activée après vérification du paiement par Gammal Tech.",
+    "You will review and authorize the payment on Gammal Tech's secure checkout page.": "Vous vérifierez et validerez le paiement sur la page sécurisée de Gammal Tech.",
     "Works with any Edahabia or CIB card": "Compatible avec toutes les cartes Edahabia ou CIB",
     "Protected by Algerian bank SMS OTP verification": "Protégé par le code de vérification SMS OTP de votre banque",
     "One-time payment for 1 month (no automatic recurring charges)": "Paiement unique pour 1 mois (aucun prélèvement automatique)",
@@ -646,7 +654,6 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
     "You will review and authorize the payment on Chargily's secure checkout page.": "Vous vérifierez et validerez le paiement sur la page sécurisée de Chargily.",
     "You will review and authorize the payment on the secure gateway.": "Vous vérifierez et validerez le paiement sur la passerelle sécurisée.",
     "After payment, a sign-in code sent to this email confirms it belongs to you and links your plan.": "Après le paiement, un code envoyé à cette adresse confirme qu’elle vous appartient et relie votre offre à votre compte.",
-    "Verified plan activation is currently available only through Chargily. Select Chargily to continue.": "L’activation vérifiée d’une offre est actuellement disponible uniquement via Chargily. Sélectionnez Chargily pour continuer.",
     "Your plan activates after Chargily verifies payment.": "Votre offre sera activée après vérification du paiement par Chargily.",
     "Loading plan…": "Chargement de l’offre…",
     "Verifying payment…": "Vérification du paiement…",
@@ -958,7 +965,9 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
     "Apple Pay": "آبل باي (Apple Pay)",
     "Express Checkout": "دفع سريع",
     "You will be securely redirected to Chargily Pay to pay with your selected card.": "ستتم إعادة توجيهك بأمان إلى Chargily Pay للدفع بالبطاقة المحددة.",
-    "Payments processed securely via International Gateway (Gammal Tech).": "الدفع عبر Gammal Tech معطّل حتى إعداد التحقق من الدفع على الخادم.",
+    "Payments processed securely via International Gateway (Gammal Tech).": "تتم معالجة الدفع بأمان عبر Gammal Tech.",
+    "Your plan activates after Gammal Tech verifies the payment.": "سيتم تفعيل خطتك بعد أن تتحقق Gammal Tech من الدفع.",
+    "You will review and authorize the payment on Gammal Tech's secure checkout page.": "ستراجع وتؤكد الدفع على صفحة Gammal Tech الآمنة.",
     "Works with any Edahabia or CIB card": "يعمل مع أي بطاقة ذهبية أو بطاقة بنكية CIB",
     "Protected by Algerian bank SMS OTP verification": "محمي برمز التحقق SMS OTP من البنك",
     "One-time payment for 1 month (no automatic recurring charges)": "دفع لمرة واحدة لمدة شهر (بدون تجديد أو خصم تلقائي)",
@@ -969,7 +978,6 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
     "You will review and authorize the payment on Chargily's secure checkout page.": "ستراجع وتؤكد عملية الدفع في صفحة شارجيلي الآمنة.",
     "You will review and authorize the payment on the secure gateway.": "ستراجع وتؤكد عملية الدفع في بوابة الدفع الآمنة.",
     "After payment, a sign-in code sent to this email confirms it belongs to you and links your plan.": "بعد الدفع، يؤكد رمز تسجيل الدخول المرسل إلى هذا البريد أنه يخصك ويربط خطتك بحسابك.",
-    "Verified plan activation is currently available only through Chargily. Select Chargily to continue.": "تفعيل الخطة بعد التحقق متاح حالياً عبر Chargily فقط. اختر Chargily للمتابعة.",
     "Your plan activates after Chargily verifies payment.": "سيتم تفعيل خطتك بعد أن تتحقق Chargily من الدفع.",
     "Loading plan…": "جارٍ تحميل الخطة…",
     "Verifying payment…": "جارٍ التحقق من الدفع…",
@@ -1000,8 +1008,8 @@ const subscriptionPlans: {
 }[] = [
   {
     id: "starter",
-    monthlyPrice: 1500,
-    yearlyPrice: 15000,
+    monthlyPrice: SUBSCRIPTION_PLAN_PRICES_DZD.starter.monthly,
+    yearlyPrice: SUBSCRIPTION_PLAN_PRICES_DZD.starter.yearly,
     features: [
       "Up to 10 client workspaces",
       "Document requests and secure uploads",
@@ -1010,8 +1018,8 @@ const subscriptionPlans: {
   },
   {
     id: "pro",
-    monthlyPrice: 3500,
-    yearlyPrice: 35000,
+    monthlyPrice: SUBSCRIPTION_PLAN_PRICES_DZD.pro.monthly,
+    yearlyPrice: SUBSCRIPTION_PLAN_PRICES_DZD.pro.yearly,
     features: [
       "Unlimited client workspaces",
       "Document requests and secure uploads",
@@ -1227,7 +1235,6 @@ export default function Home() {
   const [paymentCategory, setPaymentCategory] = useState<"national" | "international">("national");
   const [nationalCard, setNationalCard] = useState<"edahabia" | "cib">("edahabia");
   const [internationalCard, setInternationalCard] = useState<"visa" | "mastercard" | "applepay">("visa");
-  const [internationalCurrency, setInternationalCurrency] = useState<"USD" | "EUR">("USD");
   const [workspaceCode, setWorkspaceCode] = useState("");
   const [workspaceCodeLoading, setWorkspaceCodeLoading] = useState(false);
   const [qrDataUrl, setQrDataUrl] = useState("");
@@ -2149,17 +2156,10 @@ export default function Home() {
   const activePlan = subscriptionPlans.find((plan) => plan.id === selectedPlan) ?? subscriptionPlans[0];
   const activePrice = billingCycle === "monthly" ? activePlan.monthlyPrice : activePlan.yearlyPrice;
 
-  // International pricing converted from DZD using official bank rates
-  // 1 USD = 137.17 DZD | 1 EUR = 150.79 DZD
-  const intlPrices: Record<string, { USD: { monthly: number; yearly: number }; EUR: { monthly: number; yearly: number } }> = {
-    starter: { USD: { monthly: 10.94, yearly: 109.35 }, EUR: { monthly: 9.95, yearly: 99.48 } },
-    pro:     { USD: { monthly: 25.52, yearly: 255.16 }, EUR: { monthly: 23.21, yearly: 232.11 } },
-  };
-  const intlAmount = (intlPrices[selectedPlan]?.[internationalCurrency]?.[billingCycle === "monthly" ? "monthly" : "yearly"] ?? 0).toFixed(2);
-  const intlSymbol = internationalCurrency === "EUR" ? "€" : "$";
+  const intlAmount = getSubscriptionAmountUsd(selectedPlan, billingCycle).toFixed(2);
   const displayPrice = paymentCategory === "national"
     ? formatPrice(activePrice)
-    : `${intlSymbol}${intlAmount}`;
+    : `$${intlAmount}`;
 
   async function sendEmailOtpCode() {
     setAuthNotice("");
@@ -3157,18 +3157,17 @@ export default function Home() {
   async function handleCheckout() {
     if (checkoutBusy) return;
 
-    if (paymentCategory !== "national") {
-      setCheckoutError(t("Verified plan activation is currently available only through Chargily. Select Chargily to continue."));
-      return;
-    }
-
     setCheckoutBusy(true);
     setCheckoutError("");
     try {
-      const response = await fetch("/api/checkout", {
+      const isInternational = paymentCategory === "international";
+      const response = await fetch(isInternational ? "/api/checkout/gammaltech" : "/api/checkout", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
+        body: JSON.stringify(isInternational ? {
+          plan: selectedPlan,
+          billingCycle,
+        } : {
           plan: selectedPlan,
           billingCycle,
           locale,
@@ -3324,11 +3323,8 @@ export default function Home() {
                     <button
                       type="button"
                       role="tab"
-                      aria-disabled="true"
                       aria-selected={paymentCategory === "international"}
                       className={`payment-tab-btn ${paymentCategory === "international" ? "active" : ""}`}
-                      disabled
-                      title={t("Verified plan activation is currently available only through Chargily. Select Chargily to continue.")}
                       style={{
                         flex: 1,
                         display: "flex",
@@ -3342,10 +3338,13 @@ export default function Home() {
                         background: paymentCategory === "international" ? "#1E6543" : "transparent",
                         border: "none",
                         borderRadius: "6px",
-                        cursor: "not-allowed",
-                        opacity: 0.55,
+                        cursor: "pointer",
                         boxShadow: paymentCategory === "international" ? "0 1px 3px rgba(0,0,0,0.12)" : "none",
                         transition: "all 0.15s ease",
+                      }}
+                      onClick={() => {
+                        setPaymentCategory("international");
+                        setCheckoutError("");
                       }}
                     >
                       <span style={{ display: "inline-flex", alignItems: "center" }}><Icon name="globe" size={16} /></span>
@@ -3552,53 +3551,7 @@ export default function Home() {
                         <p style={{ fontSize: "13px", fontWeight: 600, color: "#1C3326", margin: 0 }}>
                           {t("Select your international payment method:")}
                         </p>
-                        <div
-                          style={{
-                            display: "inline-flex",
-                            alignItems: "center",
-                            background: "#F0F4F1",
-                            border: "1px solid #DFE6E0",
-                            borderRadius: "6px",
-                            padding: "2px",
-                            gap: "2px",
-                          }}
-                          aria-label="Currency"
-                        >
-                          <button
-                            type="button"
-                            style={{
-                              border: "none",
-                              background: internationalCurrency === "USD" ? "#1E6543" : "transparent",
-                              color: internationalCurrency === "USD" ? "#FFFFFF" : "#4B6358",
-                              fontSize: "11px",
-                              fontWeight: 700,
-                              padding: "4px 9px",
-                              borderRadius: "4px",
-                              cursor: "pointer",
-                              transition: "all 0.15s ease",
-                            }}
-                            onClick={() => setInternationalCurrency("USD")}
-                          >
-                            $ USD
-                          </button>
-                          <button
-                            type="button"
-                            style={{
-                              border: "none",
-                              background: internationalCurrency === "EUR" ? "#1E6543" : "transparent",
-                              color: internationalCurrency === "EUR" ? "#FFFFFF" : "#4B6358",
-                              fontSize: "11px",
-                              fontWeight: 700,
-                              padding: "4px 9px",
-                              borderRadius: "4px",
-                              cursor: "pointer",
-                              transition: "all 0.15s ease",
-                            }}
-                            onClick={() => setInternationalCurrency("EUR")}
-                          >
-                            € EUR
-                          </button>
-                        </div>
+                        <span style={{ fontSize: "12px", fontWeight: 700, color: "#4B6358" }}>USD</span>
                       </div>
 
                       <div
@@ -3785,7 +3738,7 @@ export default function Home() {
                           <span style={{ color: "#1E6543", display: "inline-flex", flexShrink: 0 }}>
                             <Icon name="check" size={16} />
                           </span>
-                          <span>{t("Verified plan activation is currently available only through Chargily. Select Chargily to continue.")}</span>
+                          <span>{t("Your plan activates after Gammal Tech verifies the payment.")}</span>
                         </li>
                         <li style={{ display: "flex", alignItems: "center", gap: "10px", fontSize: "13px", color: "#2E4639" }}>
                           <span style={{ color: "#1E6543", display: "inline-flex", flexShrink: 0 }}>
@@ -3817,14 +3770,9 @@ export default function Home() {
                     {t("Change plan")}
                   </button>
                   {checkoutError && <p className="form-error" role="alert">{checkoutError}</p>}
-                  {paymentCategory === "international" && (
-                    <p className="form-error" role="status">
-                      {t("Verified plan activation is currently available only through Chargily. Select Chargily to continue.")}
-                    </p>
-                  )}
                   <button
                     className="plan-primary-cta checkout-continue"
-                    disabled={checkoutBusy || paymentCategory !== "national"}
+                    disabled={checkoutBusy}
                     onClick={() => void handleCheckout()}
                     type="button"
                   >
@@ -3834,7 +3782,7 @@ export default function Home() {
                   <p className="checkout-no-charge">
                     {paymentCategory === "national"
                       ? t("You will review and authorize the payment on Chargily's secure checkout page.")
-                      : t("You will review and authorize the payment on the secure gateway.")}
+                      : t("You will review and authorize the payment on Gammal Tech's secure checkout page.")}
                   </p>
                   <button type="button" onClick={handleSkipPayment} style={{ marginTop: "12px", padding: "8px 20px", background: "transparent", border: "1px dashed #9CA3AF", borderRadius: "6px", color: "#6B7280", fontSize: "13px", cursor: "pointer", width: "100%" }}>{t("Skip for now (demo)")}</button>
                 </aside>
