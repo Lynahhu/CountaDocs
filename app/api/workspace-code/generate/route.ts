@@ -1,9 +1,8 @@
 import { NextResponse } from "next/server";
-import { createClient } from "@supabase/supabase-js";
 import { randomInt } from "crypto";
 import QRCode from "qrcode";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
-import { getManagerAccountRole, getManagerSessionState, getRequestAuthContext } from "@/lib/manager-auth-server";
+import { getRequestAuthContext } from "@/lib/manager-auth-server";
 
 /**
  * POST /api/workspace-code/generate
@@ -45,19 +44,6 @@ export async function POST(request: Request) {
       );
     }
 
-    const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
-    const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
-
-    if (!supabaseUrl || !supabaseAnonKey) {
-      return NextResponse.json({ error: "Supabase not configured" }, { status: 500 });
-    }
-
-    const authHeader = request.headers.get("authorization");
-    const token = authHeader?.match(/^Bearer\s+(.+)$/i)?.[1]?.trim();
-    if (!token) {
-      return NextResponse.json({ error: "Not authenticated" }, { status: 401 });
-    }
-
     const authResult = await getRequestAuthContext(request);
     if ("response" in authResult) return authResult.response;
     const user = authResult.context.user;
@@ -65,34 +51,12 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "A verified account email is required" }, { status: 401 });
     }
 
-    const { role, error: roleError } = await getManagerAccountRole(authResult.context.adminClient, user.email);
-    if (roleError) {
-      console.error("Could not verify workspace access before generating a workspace code:", roleError);
-      return NextResponse.json({ error: "Could not verify workspace access" }, { status: 500 });
-    }
+    const { role } = authResult.context;
     if (role !== "manager" && role !== "platform_admin") {
       return NextResponse.json({ error: "An authorized workspace account is required" }, { status: 403 });
     }
 
-    if (role === "manager") {
-      const managerSession = await getManagerSessionState(
-        authResult.context.adminClient,
-        user.id,
-        authResult.context.sessionId,
-      );
-      if (managerSession.error) {
-        console.error("Could not verify the manager session before generating a workspace code:", managerSession.error);
-        return NextResponse.json({ error: "Could not verify the manager session" }, { status: 500 });
-      }
-      if (!managerSession.active) {
-        return NextResponse.json({ error: "This manager session was revoked. Verify your email again." }, { status: 401 });
-      }
-    }
-
-    const supabase = createClient(supabaseUrl, supabaseAnonKey, {
-      auth: { autoRefreshToken: false, detectSessionInUrl: false, persistSession: false },
-      global: { headers: { Authorization: `Bearer ${token}` } },
-    });
+    const supabase = authResult.context.adminClient;
 
     const body = await request.json().catch(() => ({}));
     const shouldRegenerate = Boolean(
@@ -202,6 +166,7 @@ export async function POST(request: Request) {
       latestRecord?.public_workspace_id ||
       (user.user_metadata?.workspace_id as string) ||
       "WS-00001";
+    let savedCode: string | null = null;
 
     for (let attempt = 0; attempt < 8; attempt++) {
       if (!finalCode || attempt > 0) {
@@ -214,6 +179,8 @@ export async function POST(request: Request) {
         : { manager_id: user.id, code: finalCode, is_active: true };
 
       // Always INSERT a new active row when regenerating (keeping previous codes active forever!)
+      let savedRecord: { code: string; public_workspace_id?: string | null } | null = null;
+      let persistenceError: { code: string; message: string; details?: string | null } | null = null;
       if (latestRecord && latestRecord.code.startsWith("CTD-") && !shouldRegenerate && latestRecord.id) {
         const updateFields: Record<string, unknown> = hasQrColumn
           ? { code: finalCode, qr_code: finalQrCode }
@@ -225,37 +192,58 @@ export async function POST(request: Request) {
           .eq("manager_id", user.id)
           .select("code, public_workspace_id")
           .maybeSingle();
-
-        if (!updateError) {
-          if (updated?.public_workspace_id) assignedWorkspaceId = updated.public_workspace_id;
-          break;
-        }
-        if (updateError.code === "23505") continue;
+        savedRecord = updated;
+        persistenceError = updateError;
       } else {
         const { data: inserted, error: insertError } = await supabase
           .from("workspace_codes")
           .insert(insertFields)
           .select("code, public_workspace_id")
           .maybeSingle();
-
-        if (!insertError) {
-          if (inserted?.public_workspace_id) assignedWorkspaceId = inserted.public_workspace_id;
-          break;
-        }
-        if (insertError.code === "23505") continue;
+        savedRecord = inserted;
+        persistenceError = insertError;
       }
+
+      if (persistenceError) {
+        if (
+          persistenceError.code === "23505"
+          && /workspace_codes_code_key|idx_workspace_codes_code/i.test(
+            `${persistenceError.message} ${persistenceError.details || ""}`,
+          )
+        ) {
+          continue;
+        }
+
+        console.error("Could not persist a workspace access code:", persistenceError);
+        const requiresMigration = persistenceError.code === "23505";
+        return NextResponse.json(
+          {
+            error: requiresMigration
+              ? "Workspace-code regeneration needs the multiple-active-codes database migration applied."
+              : "Could not save the workspace access code. Please try again.",
+          },
+          { status: 500 },
+        );
+      }
+
+      if (!savedRecord) {
+        console.error("Workspace-code persistence returned no saved row.");
+        return NextResponse.json({ error: "Could not confirm the workspace access code was saved." }, { status: 500 });
+      }
+
+      finalCode = savedRecord.code;
+      savedCode = savedRecord.code;
+      if (savedRecord.public_workspace_id) assignedWorkspaceId = savedRecord.public_workspace_id;
+      break;
     }
 
-    try {
-      await supabase.auth.updateUser({
-        data: { workspace_code: finalCode, workspace_id: assignedWorkspaceId },
-      });
-    } catch {
-      // ignore
+    if (!savedCode) {
+      console.error("Could not generate a unique workspace access code after repeated collisions.");
+      return NextResponse.json({ error: "Could not generate a unique access code. Please try again." }, { status: 500 });
     }
 
     return NextResponse.json({
-      code: finalCode,
+      code: savedCode,
       qrCode: finalQrCode,
       workspaceId: assignedWorkspaceId,
       createdAt: new Date().toISOString(),

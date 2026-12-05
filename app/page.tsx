@@ -3982,7 +3982,11 @@ export default function Home() {
                   aria-invalid={authIdentifier.length > 0 && !authEmailValid}
                   autoComplete="email"
                   disabled={otpSent}
-                  onChange={(event) => { setAuthIdentifier(event.target.value); setAuthNotice(""); }}
+                  onChange={(event) => {
+                    setAuthIdentifier(event.target.value);
+                    setOtpCooldown(0);
+                    setAuthNotice("");
+                  }}
                   pattern={"[^@ ]+@[^@ ]+\\.[^@ ]{2,}"}
                   placeholder="user@domain.com"
                   required

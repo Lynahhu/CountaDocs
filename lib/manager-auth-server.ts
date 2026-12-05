@@ -9,6 +9,7 @@ type ServerConfig = {
 type RequestAuthContext = {
   adminClient: SupabaseClient;
   accessToken: string;
+  role: "platform_admin" | "manager" | null;
   sessionId: string | null;
   user: User;
 };
@@ -91,8 +92,11 @@ export async function getRequestAuthContext(request: Request) {
   }
 
   const adminClient = createAdminClient(config);
+  let role: RequestAuthContext["role"] = null;
   if (user.email) {
-    const { role, error: roleError } = await getManagerAccountRole(adminClient, user.email);
+    const roleResult = await getManagerAccountRole(adminClient, user.email);
+    role = roleResult.role;
+    const roleError = roleResult.error;
     if (roleError) {
       console.error("Could not check the authenticated account role:", roleError);
       return { response: Response.json({ error: "Could not verify access." }, { status: 500 }) };
@@ -118,6 +122,7 @@ export async function getRequestAuthContext(request: Request) {
     context: {
       adminClient,
       accessToken,
+      role,
       sessionId: getSessionIdFromAccessToken(accessToken),
       user,
     } satisfies RequestAuthContext,
