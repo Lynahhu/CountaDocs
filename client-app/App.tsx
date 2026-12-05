@@ -3,11 +3,12 @@ import * as Device from "expo-device";
 import * as Notifications from "expo-notifications";
 import * as DocumentPicker from "expo-document-picker";
 import * as SecureStore from "expo-secure-store";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
   FlatList,
   KeyboardAvoidingView,
+  Linking,
   Platform,
   Pressable,
   ScrollView,
@@ -19,10 +20,10 @@ import {
 import type { Session, User } from "@supabase/supabase-js";
 import { supabase } from "./lib/supabase";
 import PermissionScreen from "./components/PermissionScreen";
-import { hasPushPermission, registerPushToken } from "./lib/notifications";
+import { getPushPermissionDetails, hasPushPermission, registerPushToken, requestPushPermission } from "./lib/notifications";
 
 type SoundKey = "bell" | "soft_chime" | "double_bell";
-type ClientAccount = { id: string; company_name: string; document_set: string };
+type ClientAccount = { id: string; company_name: string; document_set: string; deadline_at: string | null };
 type ClientMessage = {
   id: string;
   client_id: string;
@@ -74,6 +75,29 @@ function uniqueStoragePath(clientId: string, fileName: string) {
   return `${clientId}/${Date.now()}-${Math.random().toString(36).slice(2, 10)}-${fileName}`;
 }
 
+function deadlineCountdown(deadlineAt: string, now: number) {
+  const remainingMs = Date.parse(deadlineAt) - now;
+  if (!Number.isFinite(remainingMs) || remainingMs <= 0) return "Overdue";
+  const hoursRemaining = Math.ceil(remainingMs / (60 * 60 * 1000));
+  if (hoursRemaining < 24) {
+    return hoursRemaining === 1 ? "Due in less than 1 hour" : `Due in ${hoursRemaining} hours`;
+  }
+  const daysRemaining = Math.ceil(hoursRemaining / 24);
+  return daysRemaining === 1 ? "1 day remaining" : `${daysRemaining} days remaining`;
+}
+
+function formatTime24(date: Date) {
+  const hours = String(date.getHours()).padStart(2, "0");
+  const minutes = String(date.getMinutes()).padStart(2, "0");
+  return `${hours}:${minutes}`;
+}
+
+function formatDateTime24(value: string) {
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return value;
+  return `${date.toLocaleDateString()}, ${formatTime24(date)}`;
+}
+
 const sounds: { key: SoundKey; label: string; file: string }[] = [
   { key: "bell", label: "Classic bell · Default", file: "bell.wav" },
   { key: "soft_chime", label: "Soft chime", file: "soft_chime.wav" },
@@ -112,7 +136,9 @@ export default function App() {
   const [password, setPassword] = useState("");
   const [notice, setNotice] = useState("");
   const [clients, setClients] = useState<ClientAccount[]>([]);
+  const [submittedClientIds, setSubmittedClientIds] = useState<Set<string>>(() => new Set());
   const [notifications, setNotifications] = useState<ClientNotification[]>([]);
+  const [focusedClientId, setFocusedClientId] = useState<string | null>(null);
   const [soundKey, setSoundKey] = useState<SoundKey>("bell");
   const [dataLoading, setDataLoading] = useState(true);
   const [soundSaving, setSoundSaving] = useState(false);
@@ -122,6 +148,18 @@ export default function App() {
   const [messageDraft, setMessageDraft] = useState("");
   const [messageLoading, setMessageLoading] = useState(false);
   const [messageSending, setMessageSending] = useState(false);
+  const [now, setNow] = useState(() => Date.now());
+  const [inboxRefreshKey, setInboxRefreshKey] = useState(0);
+  const [pushPermissionGranted, setPushPermissionGranted] = useState<boolean | null>(null);
+  const [pushStatusError, setPushStatusError] = useState("");
+  const notificationsListRef = useRef<FlatList<ClientNotification>>(null);
+  const clientCardOffsetsRef = useRef<Record<string, number>>({});
+  const panelOffsetRef = useRef(0);
+
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 60_000);
+    return () => clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     if (!supabase) {
@@ -130,11 +168,14 @@ export default function App() {
 
     const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
       setPermissionCheckedUserId(null);
+      setPushPermissionGranted(null);
+      setPushStatusError("");
       setShowPermissionScreen(false);
       setUser(session?.user ?? null);
       setAuthLoading(false);
       setNotice("");
       if (!session) {
+        setFocusedClientId(null);
         setSelectedMessageClientId(null);
         setClientMessages([]);
         setMessageLoading(false);
@@ -156,6 +197,62 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    let disposed = false;
+    const handledResponses = new Set<string>();
+
+    function focusClientRequest(response: Notifications.NotificationResponse) {
+      if (disposed) return;
+      const requestId = response.notification.request.identifier;
+      if (handledResponses.has(requestId)) return;
+      handledResponses.add(requestId);
+
+      const clientId = response.notification.request.content.data?.clientId;
+      if (typeof clientId !== "string" && typeof clientId !== "number") return;
+      setFocusedClientId(String(clientId));
+      setInboxRefreshKey((current) => current + 1);
+    }
+
+    const receivedSubscription = Notifications.addNotificationReceivedListener((incomingNotification) => {
+      if (disposed) return;
+      const type = incomingNotification.request.content.data?.type;
+      if (
+        type === "submission_deadline"
+        || type === "submission_deadline_reminder"
+        || type === "submission_deadline_due"
+      ) {
+        setInboxRefreshKey((current) => current + 1);
+      }
+    });
+
+    const responseSubscription = Notifications.addNotificationResponseReceivedListener(focusClientRequest);
+    void Notifications.getLastNotificationResponseAsync()
+      .then((response) => {
+        if (response) focusClientRequest(response);
+      })
+      .catch((error: unknown) => {
+        if (!disposed) setNotice(error instanceof Error ? error.message : "Could not open this notification.");
+      });
+
+    return () => {
+      disposed = true;
+      receivedSubscription.remove();
+      responseSubscription.remove();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!focusedClientId || authLoading || dataLoading || showPermissionScreen) return;
+    const timer = setTimeout(() => {
+      const cardOffset = clientCardOffsetsRef.current[focusedClientId];
+      const offset = typeof cardOffset === "number"
+        ? Math.max(0, panelOffsetRef.current + cardOffset - 16)
+        : 0;
+      notificationsListRef.current?.scrollToOffset({ offset, animated: true });
+    }, 80);
+    return () => clearTimeout(timer);
+  }, [focusedClientId, authLoading, dataLoading, showPermissionScreen, clients.length]);
+
+  useEffect(() => {
     const client = supabase;
     const signedInUser = user;
     if (!client || !signedInUser) return;
@@ -172,7 +269,7 @@ export default function App() {
 
       const { data: memberships, error: membershipError } = await activeClient
         .from("client_members")
-        .select("client_id, clients(id, company_name, document_set)")
+        .select("client_id, clients(id, company_name, document_set, deadline_at)")
         .eq("user_id", activeUser.id);
       if (membershipError) throw new Error(membershipError.message);
 
@@ -196,8 +293,18 @@ export default function App() {
       if (preferredSound) setSoundKey(preferredSound.key);
 
       if (clientIds.length === 0) {
+        setSubmittedClientIds(new Set());
         setNotifications([]);
         return;
+      }
+
+      const { data: uploadedDocuments, error: documentsError } = await activeClient
+        .from("client_documents")
+        .select("client_id")
+        .in("client_id", clientIds);
+      if (documentsError) throw new Error(documentsError.message);
+      if (!disposed) {
+        setSubmittedClientIds(new Set((uploadedDocuments ?? []).map((document) => String(document.client_id))));
       }
 
       const { data: inboxItems, error: inboxError } = await activeClient
@@ -238,6 +345,35 @@ export default function App() {
             ]);
           }
         })
+        .on("postgres_changes", {
+          event: "UPDATE",
+          schema: "public",
+          table: "clients",
+        }, (payload) => {
+          const incoming = payload.new;
+          const clientId = incoming.id;
+          const deadlineAt = incoming.deadline_at;
+          if (
+            typeof clientId === "string"
+            && clientIds.includes(clientId)
+            && (typeof deadlineAt === "string" || deadlineAt === null)
+          ) {
+            setClients((current) => current.map((item) => item.id === clientId
+              ? { ...item, deadline_at: deadlineAt }
+              : item));
+          }
+        })
+        .on("postgres_changes", {
+          event: "INSERT",
+          schema: "public",
+          table: "client_documents",
+        }, (payload) => {
+          const incoming = payload.new;
+          const clientId = incoming.client_id;
+          if (typeof clientId === "string" && clientIds.includes(clientId)) {
+            setSubmittedClientIds((current) => new Set(current).add(clientId));
+          }
+        })
         .subscribe((status, error) => {
           if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
             setNotice(error?.message ?? "Live inbox updates could not be started.");
@@ -247,7 +383,7 @@ export default function App() {
 
     void loadClientInbox(client, signedInUser).catch((error: unknown) => {
       if (!disposed) {
-        setNotice(error instanceof Error ? error.message : "Could not load your client reminders.");
+        setNotice(error instanceof Error ? error.message : "Could not load your client updates.");
       }
     }).finally(() => {
       if (!disposed) setDataLoading(false);
@@ -257,7 +393,7 @@ export default function App() {
       disposed = true;
       if (channel) void client.removeChannel(channel);
     };
-  }, [user]);
+  }, [user, inboxRefreshKey]);
 
   useEffect(() => {
     const activeClient = supabase;
@@ -364,18 +500,24 @@ export default function App() {
         if (disposed) return;
 
         if (permissionGranted) {
+          setPushPermissionGranted(true);
+          setPushStatusError("");
           setShowPermissionScreen(false);
           setPermissionCheckedUserId(signedInUser.id);
+          void createNotificationChannels().catch(() => {});
           void registerPushToken(signedInUser.id).catch((error: unknown) => {
-            if (!disposed) setNotice(error instanceof Error ? error.message : "Could not register this phone for push notifications.");
+            if (!disposed) {
+              setPushStatusError(error instanceof Error ? error.message : "Could not register this phone for push notifications.");
+            }
           });
         } else {
+          setPushPermissionGranted(false);
           setShowPermissionScreen(seen !== "true");
           setPermissionCheckedUserId(signedInUser.id);
         }
       } catch (error: unknown) {
         if (disposed) return;
-        setNotice(error instanceof Error ? error.message : "Could not check notification permissions.");
+        setPushStatusError(error instanceof Error ? error.message : "Could not check notification permissions.");
         setShowPermissionScreen(false);
         setPermissionCheckedUserId(signedInUser.id);
       }
@@ -535,6 +677,7 @@ export default function App() {
           : recordError.message);
       }
       setNotice(`${asset.name} uploaded successfully.`);
+      setSubmittedClientIds((current) => new Set(current).add(clientId));
     } catch (error) {
       setNotice(error instanceof Error ? error.message : "Could not upload this document.");
     } finally {
@@ -576,7 +719,33 @@ export default function App() {
     if (!supabase) return;
     const { error } = await supabase.auth.signOut();
     if (error) setNotice(error.message);
-    else setNotice("");
+    else {
+      setNotice("");
+      setFocusedClientId(null);
+    }
+  }
+
+  async function enablePushNotifications() {
+    if (!user) return;
+    setPushStatusError("");
+    try {
+      const details = await getPushPermissionDetails();
+      if (!details.granted && !details.canAskAgain) {
+        await Linking.openSettings();
+        return;
+      }
+      const granted = await requestPushPermission();
+      setPushPermissionGranted(granted);
+      if (granted) {
+        await createNotificationChannels();
+        await registerPushToken(user.id);
+        setNotice("Push notifications are enabled for deadline alerts.");
+      } else {
+        setPushStatusError("Push notifications are disabled. Enable them in your phone settings to receive deadline alerts.");
+      }
+    } catch (error: unknown) {
+      setPushStatusError(error instanceof Error ? error.message : "Could not enable push notifications.");
+    }
   }
 
   const selectedMessageClient = clients.find((client) => client.id === selectedMessageClientId);
@@ -660,8 +829,20 @@ export default function App() {
             setShowPermissionScreen(false);
             void SecureStore.setItemAsync(`push-permission-screen-seen:${user.id}`, "true")
               .catch((error: unknown) => setNotice(error instanceof Error ? error.message : "Could not save your notification choice."));
+            void hasPushPermission()
+              .then((granted) => {
+                setPushPermissionGranted(granted);
+                if (granted) {
+                  setPushStatusError("");
+                  void createNotificationChannels().catch(() => {});
+                }
+              })
+              .catch(() => {});
           }}
-          onNotice={setNotice}
+          onNotice={(message) => {
+            setPushStatusError(message);
+            setNotice(message);
+          }}
           userId={user.id}
         />
         <StatusBar style="dark" />
@@ -672,6 +853,7 @@ export default function App() {
   return (
     <View style={styles.page}>
       <FlatList
+        ref={notificationsListRef}
         contentContainerStyle={styles.inboxContent}
         data={notifications}
         keyExtractor={(item) => item.id}
@@ -680,8 +862,8 @@ export default function App() {
             <Text style={styles.emptyTitle}>{dataLoading ? "Loading your inbox…" : clients.length ? "You're all caught up" : "Waiting for your manager"}</Text>
             <Text style={styles.muted}>
               {clients.length
-                ? "New document reminders will appear here."
-                : "When your manager adds this verified email to a client account, reminders will show up here."}
+                ? "Deadline alerts and messages will appear here."
+                : "When your manager adds this verified email to a client account, updates will show up here."}
             </Text>
           </View>
         )}
@@ -697,21 +879,65 @@ export default function App() {
               </Pressable>
             </View>
             <View style={styles.titleBlock}>
-              <Text style={styles.heading}>Your reminders</Text>
+              <Text style={styles.heading}>Your updates</Text>
               <Text style={styles.intro}>Messages from your accounting manager.</Text>
             </View>
             {notice ? <Text accessibilityRole="alert" style={styles.notice}>{notice}</Text> : null}
+            {supportsPush && (pushPermissionGranted === false || pushStatusError) ? (
+              <View accessibilityLiveRegion="polite" style={styles.pushBanner}>
+                <Text style={styles.pushBannerText}>
+                  {pushStatusError || "Push notifications are turned off. Enable notifications to receive submission deadline alerts on your phone."}
+                </Text>
+                <Pressable accessibilityRole="button" onPress={() => void enablePushNotifications()} style={styles.pushBannerButton}>
+                  <Text style={styles.pushBannerButtonText}>Enable notifications</Text>
+                </Pressable>
+              </View>
+            ) : null}
             {clients.length > 0 && (
-              <View style={styles.panel}>
+              <View
+                onLayout={(event) => {
+                  panelOffsetRef.current = event.nativeEvent.layout.y;
+                }}
+                style={styles.panel}
+              >
                 <Text style={styles.sectionTitle}>Your client workspaces</Text>
                 {clients.map((client) => (
-                  <View key={client.id} style={styles.clientItem}>
+                  <View
+                    accessibilityLiveRegion={focusedClientId === client.id ? "polite" : "none"}
+                    key={client.id}
+                    onLayout={(event) => {
+                      clientCardOffsetsRef.current[client.id] = event.nativeEvent.layout.y;
+                    }}
+                    style={[styles.clientItem, focusedClientId === client.id && styles.clientItemFocused]}
+                  >
                     <Text style={styles.clientName}>{client.company_name}</Text>
                     <Text style={styles.muted}>{client.document_set}</Text>
+                    {client.deadline_at ? (
+                      <View accessibilityLiveRegion="polite" style={styles.deadlineNotice}>
+                        <Text style={styles.deadlineLabel}>Submission deadline</Text>
+                        <Text style={styles.deadlineDate}>{formatDateTime24(client.deadline_at)}</Text>
+                        <Text style={[
+                          styles.deadlineCountdown,
+                          !submittedClientIds.has(client.id)
+                            && Date.parse(client.deadline_at) <= now
+                            && styles.deadlineOverdue,
+                        ]}>
+                          {submittedClientIds.has(client.id)
+                            ? "Documents submitted"
+                            : deadlineCountdown(client.deadline_at, now)}
+                        </Text>
+                      </View>
+                    ) : null}
+                    {focusedClientId === client.id && (
+                      <Text style={styles.requestFocusNotice}>Submission deadline alert — upload your required documents below.</Text>
+                    )}
                     <Pressable
                       accessibilityRole="button"
                       disabled={uploadingClientId !== null}
-                      onPress={() => void uploadClientDocument(client.id)}
+                      onPress={() => {
+                        setFocusedClientId(null);
+                        void uploadClientDocument(client.id);
+                      }}
                       style={({ pressed }) => [styles.uploadButton, pressed && styles.pressed, uploadingClientId !== null && styles.disabled]}
                     >
                       {uploadingClientId === client.id
@@ -751,7 +977,7 @@ export default function App() {
                     ) : clientMessages.length ? clientMessages.map((message) => (
                       <View key={message.id} style={[styles.messageBubble, message.sender_id === user.id ? styles.messageBubbleSent : styles.messageBubbleReceived]}>
                         <Text style={styles.messageBody}>{message.body}</Text>
-                        <Text style={styles.messageTime}>{new Date(message.created_at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}</Text>
+                        <Text style={styles.messageTime}>{formatTime24(new Date(message.created_at))}</Text>
                       </View>
                     )) : (
                       <Text style={styles.messageEmpty}>No messages yet. Send the first message.</Text>
@@ -785,7 +1011,7 @@ export default function App() {
             </View>
             <View style={styles.panel}>
               <Text style={styles.sectionTitle}>Notification sound</Text>
-              <Text style={styles.muted}>Choose the sound for future reminders.</Text>
+              <Text style={styles.muted}>Choose the sound for push notifications.</Text>
               {sounds.map((sound) => (
                 <Pressable
                   accessibilityRole="radio"
@@ -805,7 +1031,7 @@ export default function App() {
                 <Text style={styles.previewText}>Preview selected sound</Text>
               </Pressable>
             </View>
-            <Text style={styles.sectionHeading}>Recent reminders</Text>
+            <Text style={styles.sectionHeading}>Recent notifications</Text>
           </View>
         )}
         renderItem={({ item }) => (
@@ -814,7 +1040,7 @@ export default function App() {
             <View style={styles.notificationCopy}>
               <Text style={styles.clientName}>{item.title}</Text>
               <Text style={styles.notificationBody}>{item.body}</Text>
-              <Text style={styles.timestamp}>{new Date(item.created_at).toLocaleString()}</Text>
+              <Text style={styles.timestamp}>{formatDateTime24(item.created_at)}</Text>
             </View>
           </View>
         )}
@@ -843,6 +1069,10 @@ const styles = StyleSheet.create({
   linkButton: { alignItems: "center", paddingVertical: 18 },
   linkText: { color: "#0d716b", fontSize: 14, fontWeight: "600" },
   notice: { marginVertical: 12, padding: 12, borderWidth: 1, borderColor: "#f1dfad", borderRadius: 8, color: "#795d16", backgroundColor: "#fff9e9", fontSize: 13, lineHeight: 19 },
+  pushBanner: { marginBottom: 14, padding: 12, borderWidth: 1, borderColor: "#cde5d9", borderRadius: 10, backgroundColor: "#eff9f4", gap: 8 },
+  pushBannerText: { color: "#1d5b41", fontSize: 12, lineHeight: 18 },
+  pushBannerButton: { alignSelf: "flex-start", paddingVertical: 7, paddingHorizontal: 11, borderRadius: 7, backgroundColor: "#0d716b" },
+  pushBannerButtonText: { color: "#fff", fontSize: 12, fontWeight: "600" },
   inboxContent: { padding: 20, paddingTop: 55, paddingBottom: 34 },
   header: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: 22 },
   signOutButton: { padding: 10 },
@@ -851,6 +1081,13 @@ const styles = StyleSheet.create({
   panel: { marginBottom: 16, padding: 16, borderWidth: 1, borderColor: "#e8edeb", borderRadius: 12, backgroundColor: "#fff" },
   sectionTitle: { marginBottom: 7, color: "#26332e", fontSize: 15, fontWeight: "700" },
   clientItem: { paddingTop: 11, borderTopWidth: 1, borderTopColor: "#f0f3f2" },
+  clientItemFocused: { paddingHorizontal: 10, paddingBottom: 10, borderWidth: 1, borderColor: "#0d716b", borderRadius: 9, backgroundColor: "#eff9f6" },
+  requestFocusNotice: { marginTop: 8, color: "#0d716b", fontSize: 12, fontWeight: "600" },
+  deadlineNotice: { marginTop: 10, padding: 10, borderWidth: 1, borderColor: "#d8e9e3", borderRadius: 7, backgroundColor: "#f1f8f3" },
+  deadlineLabel: { color: "#27654e", fontSize: 12, fontWeight: "700" },
+  deadlineDate: { marginTop: 3, color: "#596661", fontSize: 12 },
+  deadlineCountdown: { marginTop: 3, color: "#287450", fontSize: 12, fontWeight: "600" },
+  deadlineOverdue: { color: "#b42318" },
   uploadButton: { alignSelf: "flex-start", marginTop: 10, paddingVertical: 9, paddingHorizontal: 12, borderWidth: 1, borderColor: "#cfe5db", borderRadius: 7, backgroundColor: "#f3faf6" },
   uploadButtonText: { color: "#0d716b", fontSize: 13, fontWeight: "600" },
   messageClientList: { gap: 7, paddingVertical: 10 },

@@ -1,5 +1,8 @@
-import { createClient } from "@supabase/supabase-js";
+import { getRequestAuthContext } from "@/lib/manager-auth-server";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
+
+const clientIdPattern = /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\d+)$/i;
+const messageIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 type MessageError = {
   message: string;
@@ -22,14 +25,11 @@ export async function POST(request: Request) {
     return errorResponse("Too many messages sent. Please slow down.", 429);
   }
 
-  const authorization = request.headers.get("authorization");
-  const accessToken = authorization?.match(/^Bearer\s+(.+)$/i)?.[1];
-  if (!accessToken) return errorResponse("Authentication is required.", 401);
-
-  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const publishableKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
-  if (!url || !publishableKey) {
-    return errorResponse("Supabase is not configured on the server.", 500);
+  const authResult = await getRequestAuthContext(request);
+  if ("response" in authResult) return authResult.response;
+  const { adminClient, user, role } = authResult.context;
+  if (role !== "manager" && role !== "platform_admin") {
+    return errorResponse("An authorized workspace account is required.", 403);
   }
 
   let payload: unknown;
@@ -60,14 +60,22 @@ export async function POST(request: Request) {
     ?? nestedData.message
     ?? nestedData.messageText
     ?? nestedData.content;
+  const replyToMessageId = requestData.reply_to_message_id
+    ?? requestData.replyToMessageId
+    ?? nestedData.reply_to_message_id
+    ?? nestedData.replyToMessageId;
   const clientIdText = typeof client_id === "string"
     ? client_id.trim()
     : typeof client_id === "number"
       ? String(client_id)
       : "";
-  const validClientId = Boolean(clientIdText)
+  const validClientId = clientIdPattern.test(clientIdText)
     && (typeof client_id !== "number" || Number.isSafeInteger(client_id));
-  if (!validClientId || typeof body !== "string") {
+  if (
+    !validClientId
+    || typeof body !== "string"
+    || (replyToMessageId !== undefined && (typeof replyToMessageId !== "string" || !messageIdPattern.test(replyToMessageId)))
+  ) {
     const clientIdStatus = typeof client_id === "string"
       ? client_id.trim() ? "non-empty string" : "empty string"
       : client_id === null ? "null" : typeof client_id;
@@ -89,31 +97,39 @@ export async function POST(request: Request) {
     return errorResponse("Client ID is outside the supported numeric range.", 400);
   }
 
-  const supabase = createClient(url, publishableKey, {
-    auth: {
-      autoRefreshToken: false,
-      detectSessionInUrl: false,
-      persistSession: false,
-    },
-    global: { headers: { Authorization: `Bearer ${accessToken}` } },
-  });
-
-  const { data: authData, error: authError } = await supabase.auth.getUser(accessToken);
-  if (authError || !authData.user) {
-    return errorResponse(authError?.message ?? "The session is invalid.", 401, authError
-      ? { message: authError.message, code: authError.code ?? undefined }
-      : undefined);
+  const { data: client, error: clientError } = await adminClient
+    .from("clients")
+    .select("id")
+    .eq("id", clientId)
+    .eq("manager_id", user.id)
+    .abortSignal(AbortSignal.timeout(8_000))
+    .maybeSingle();
+  if (clientError) {
+    return errorResponse("Could not verify client ownership.", 500, {
+      message: clientError.message,
+      ...(clientError.code ? { code: clientError.code } : {}),
+    });
   }
+  if (!client) return errorResponse("That client does not belong to your workspace.", 404);
 
-  const { data, error } = await supabase
+  const insertPayload: Record<string, unknown> = {
+    client_id: client.id,
+    sender_id: user.id,
+    sender_role: "manager",
+    body: messageBody,
+  };
+  if (typeof replyToMessageId === "string") {
+    insertPayload.reply_to_message_id = replyToMessageId;
+  }
+  const messageColumns = requestData.includeInteractiveColumns === true
+    ? "id, client_id, sender_id, sender_role, body, created_at, manager_read_at, client_read_at, reply_to_message_id, forwarded_from_message_id, pinned_at"
+    : "id, client_id, sender_id, sender_role, body, created_at, manager_read_at, client_read_at";
+
+  const { data, error } = await adminClient
     .from("client_messages")
-    .insert({
-      client_id: clientId,
-      sender_id: authData.user.id,
-      sender_role: "manager",
-      body: messageBody,
-    })
-    .select("id, client_id, sender_id, sender_role, body, created_at, manager_read_at, client_read_at")
+    .insert(insertPayload)
+    .select(messageColumns)
+    .abortSignal(AbortSignal.timeout(8_000))
     .single();
 
   if (error) {

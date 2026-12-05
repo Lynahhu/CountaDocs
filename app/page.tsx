@@ -19,7 +19,7 @@ import {
   type SubscriptionPlanId,
 } from "@/lib/subscription-plans";
 
-type RequestStatus = "Awaiting client action" | "Reminder sent";
+type RequestStatus = "Awaiting client action" | "Nudge sent" | "Documents submitted" | "Deadline set" | "Overdue";
 type Locale = "en" | "fr" | "ar";
 type Screen = "landing" | "plans" | "checkout" | "auth" | "app";
 type BillingCycle = SubscriptionBillingCycle;
@@ -34,6 +34,8 @@ type DocumentRequest = {
   progress: number;
   status: RequestStatus;
   detail?: string;
+  deadlineAt?: string | null;
+  deadlineNotificationError?: string | null;
 };
 type DocumentCategory = string;
 type DocumentTypeColor = "teal" | "blue" | "violet" | "amber";
@@ -76,6 +78,9 @@ type Client = {
   phone: string;
   documentSet: string;
   requests: number;
+  deadlineAt: string | null;
+  deadlineNotificationStatus: string | null;
+  deadlineNotificationError: string | null;
   color: string;
 };
 type StoredClientRow = {
@@ -86,6 +91,9 @@ type StoredClientRow = {
   phone: string;
   document_set: string;
   requests: number;
+  deadline_at: string | null;
+  deadline_notification_status: string | null;
+  deadline_notification_last_error: string | null;
 };
 
 function isStoredClientRow(value: unknown): value is StoredClientRow {
@@ -97,7 +105,10 @@ function isStoredClientRow(value: unknown): value is StoredClientRow {
     && typeof row.email === "string"
     && typeof row.phone === "string"
     && typeof row.document_set === "string"
-    && typeof row.requests === "number";
+    && typeof row.requests === "number"
+    && (typeof row.deadline_at === "string" || row.deadline_at === null)
+    && (typeof row.deadline_notification_status === "string" || row.deadline_notification_status === null)
+    && (typeof row.deadline_notification_last_error === "string" || row.deadline_notification_last_error === null);
 }
 
 function getApiErrorMessage(value: unknown) {
@@ -353,6 +364,22 @@ function formatRelativeTime(timestamp: string, locale: Locale) {
   return new Intl.RelativeTimeFormat(localeTag, { numeric: "auto", style: "narrow" }).format(-value, unit);
 }
 
+const hours24 = Array.from({ length: 24 }, (_, hour) => String(hour).padStart(2, "0"));
+const minutes60 = Array.from({ length: 60 }, (_, minute) => String(minute).padStart(2, "0"));
+
+function formatDateTime24(value: string, locale: Locale) {
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return value;
+  return new Intl.DateTimeFormat(locale, {
+    year: "numeric",
+    month: "numeric",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).format(date);
+}
+
 function recognizePhoneCountry(value: string, selectedCountry: CountryCode) {
   const trimmed = value.trim();
   const internationalNumber = trimmed.startsWith("00")
@@ -442,7 +469,8 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
     "4 clients": "4 clients", "Documents received": "Documents reçus", "this month": "ce mois-ci",
     "Waiting on clients": "En attente des clients", "Needs your attention": "À traiter", "No uploads yet": "Aucun dépôt pour le moment", "Awaiting first upload": "En attente d’un premier dépôt", "All clients up to date": "Tous les clients sont à jour", From: "De", client: "client", "Client document requests": "Demandes de documents clients",
     "Keep your client work moving forward.": "Faites avancer le travail de vos clients.", "View all": "Tout voir",
-    "Document activity": "Activité des documents", "Reminder sent": "Rappel envoyé",
+    "Document activity": "Activité des documents", "Nudge sent": "Relance envoyée",
+    "Documents submitted": "Documents transmis", "Deadline set": "Échéance définie", Overdue: "En retard", Due: "Échéance",
     "Awaiting client action": "En attente du client", "complete": "terminé", "More options for": "Plus d’options pour",
     "Open": "Ouvrir", "No requests match": "Aucune demande ne correspond à", "No active client requests yet.": "Aucune demande client active pour le moment.", "Review file": "Examiner le fichier",
     "No uploads match": "Aucun document ne correspond à", "Showing": "Affichage de", "active requests": "demandes actives",
@@ -497,21 +525,28 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
     "Enter the client’s name, company, a valid email, phone, and document set.": "Saisissez le nom du client, son entreprise, un e-mail valide, un téléphone et un ensemble de documents.",
     "A client with this email is already registered.": "Un client avec cette adresse e-mail est déjà enregistré.",
     "The client database has not been set up yet. In Supabase SQL Editor, run the client notifications migration, then reload this page.": "La base de données clients n’est pas encore configurée. Dans l’éditeur SQL Supabase, exécutez la migration des notifications client, puis rechargez cette page.",
-    Nudge: "Relancer", "Nudge queued": "Relance mise en attente", Reminder: "Rappel",
-    "Schedule reminder": "Planifier un rappel", Date: "Date", Time: "Heure",
-    "Reminder message": "Message du rappel", "Schedule Reminder": "Planifier le rappel",
-    "Scheduling…": "Planification…", "Reminder scheduled.": "Rappel planifié.",
-    "This reminder will be saved to your workspace. No alert will be sent yet.": "Ce rappel sera enregistré dans votre espace. Aucune alerte ne sera envoyée pour le moment.",
-    "Choose a future date and time.": "Choisissez une date et une heure futures.",
-    "Enter a reminder message (up to 2,000 characters).": "Saisissez un message de rappel (2 000 caractères maximum).",
-    "Sign in again to schedule a reminder.": "Reconnectez-vous pour planifier un rappel.",
-    "Could not save this reminder.": "Impossible d’enregistrer ce rappel.",
+    Nudge: "Relancer", "Nudge queued": "Relance mise en attente",
+    Deadline: "Échéance", "Set submission deadline": "Définir une échéance de dépôt",
+    "Submission deadline": "Échéance de dépôt",
+    "Due date": "Date limite", "Due time": "Heure limite", "Current deadline:": "Échéance actuelle :",
+    Hour: "Heure", Minute: "Minute",
+    "Set Deadline": "Définir l’échéance", "Update Deadline": "Modifier l’échéance",
+    "Remove deadline": "Supprimer l’échéance", "Are you sure you want to remove this deadline?": "Voulez-vous vraiment supprimer cette échéance ?",
+    "Deadline set.": "Échéance définie.", "Deadline removed.": "Échéance supprimée.",
+    "Deadline set and push notification sent to the client.": "Échéance définie et notification push envoyée au client.",
+    "Deadline set. Saved in-app notice; push delivery will activate once the client enables notifications in the app.": "Échéance définie. Avis enregistré dans l’application ; les notifications push seront envoyées dès que le client les activera.",
+    "Deadline set, but push notification delivery failed.": "Échéance définie, mais l’envoi de la notification push a échoué.",
+    "Choose a future date and time for the deadline.": "Choisissez une date et une heure futures pour l’échéance.",
+    "Sign in again to set a deadline.": "Reconnectez-vous pour définir une échéance.",
+    "Could not save this deadline.": "Impossible d’enregistrer cette échéance.",
+    "The deadline notification could not be sent.": "La notification de l’échéance n’a pas pu être envoyée.",
     "This sample client is not connected to notifications. Add a real client record first.": "Ce client de démonstration n’est pas connecté aux notifications. Ajoutez d’abord un vrai client.",
     "Push alerts go to clients who sign in to the CountaDocs phone app with this verified email.": "Les notifications push sont envoyées aux clients qui se connectent à l’application mobile CountaDocs avec cette adresse e-mail vérifiée.",
     "Messages and push alerts are available in the website and client app.": "Les messages et notifications sont disponibles sur le site et dans l’application client.",
     "No clients yet. Add your first client with New request.": "Aucun client pour le moment. Ajoutez-en un avec Nouvelle demande.",
     "Enter the phone number in international format, for example +213 555 01 23 45.": "Saisissez le numéro au format international, par exemple +213 555 01 23 45.",
     "Could not load client records.": "Impossible de charger les dossiers clients.",
+    "Clients are available; deadlines require Supabase migration 20261208000000_client_submission_deadlines.sql.": "Les clients sont disponibles ; les échéances nécessitent la migration Supabase 20261208000000_client_submission_deadlines.sql.",
     "Could not load notifications because client records failed to load.": "Impossible de charger les notifications car les dossiers clients n’ont pas pu être chargés.",
     "Could not load messages because client records failed to load.": "Impossible de charger les messages car les dossiers clients n’ont pas pu être chargés.",
     "Sign in again to load your clients.": "Reconnectez-vous pour charger vos clients.",
@@ -783,7 +818,8 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
     "4 clients": "4 عملاء", "Documents received": "المستندات المستلمة", "this month": "هذا الشهر",
     "Waiting on clients": "بانتظار العملاء", "Needs your attention": "تتطلب اهتمامك", "No uploads yet": "لا توجد ملفات مرفوعة بعد", "Awaiting first upload": "بانتظار أول ملف", "All clients up to date": "جميع العملاء محدّثون", From: "من", client: "عميل", "Client document requests": "طلبات مستندات العملاء",
     "Keep your client work moving forward.": "تابع إنجاز الأعمال الخاصة بعملائك.", "View all": "عرض الكل",
-    "Document activity": "نشاط المستندات", "Reminder sent": "تم إرسال تذكير",
+    "Document activity": "نشاط المستندات", "Nudge sent": "تم إرسال التذكير",
+    "Documents submitted": "تم إرسال المستندات", "Deadline set": "تم تحديد الموعد النهائي", Overdue: "متأخر", Due: "الاستحقاق",
     "Awaiting client action": "بانتظار إجراء العميل", "complete": "مكتمل", "More options for": "خيارات إضافية لـ",
     "Open": "فتح", "No requests match": "لا توجد طلبات تطابق", "No active client requests yet.": "لا توجد طلبات عملاء نشطة حالياً.", "Review file": "مراجعة الملف",
     "No uploads match": "لا توجد مستندات تطابق", "Showing": "عرض", "active requests": "طلبات نشطة",
@@ -838,21 +874,28 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
     "Enter the client’s name, company, a valid email, phone, and document set.": "أدخل اسم العميل والشركة وبريداً إلكترونياً صحيحاً ورقم الهاتف ومجموعة المستندات.",
     "A client with this email is already registered.": "يوجد عميل مسجل بالفعل بهذا البريد الإلكتروني.",
     "The client database has not been set up yet. In Supabase SQL Editor, run the client notifications migration, then reload this page.": "لم يتم إعداد قاعدة بيانات العملاء بعد. شغّل ترحيل إشعارات العملاء في محرر SQL لدى Supabase، ثم أعد تحميل الصفحة.",
-    Nudge: "تذكير", "Nudge queued": "التذكير قيد الانتظار", Reminder: "تذكير",
-    "Schedule reminder": "جدولة تذكير", Date: "التاريخ", Time: "الوقت",
-    "Reminder message": "رسالة التذكير", "Schedule Reminder": "جدولة التذكير",
-    "Scheduling…": "جارٍ الجدولة…", "Reminder scheduled.": "تمت جدولة التذكير.",
-    "This reminder will be saved to your workspace. No alert will be sent yet.": "سيتم حفظ هذا التذكير في مساحة العمل. لن يتم إرسال تنبيه حالياً.",
-    "Choose a future date and time.": "اختر تاريخاً ووقتاً في المستقبل.",
-    "Enter a reminder message (up to 2,000 characters).": "أدخل رسالة تذكير (بحد أقصى 2000 حرف).",
-    "Sign in again to schedule a reminder.": "سجّل الدخول مجدداً لجدولة تذكير.",
-    "Could not save this reminder.": "تعذر حفظ هذا التذكير.",
+    Nudge: "تذكير", "Nudge queued": "التذكير قيد الانتظار",
+    Deadline: "الموعد النهائي", "Set submission deadline": "تحديد الموعد النهائي للتسليم",
+    "Submission deadline": "الموعد النهائي للتسليم",
+    "Due date": "تاريخ الاستحقاق", "Due time": "وقت الاستحقاق", "Current deadline:": "الموعد النهائي الحالي:",
+    Hour: "الساعة", Minute: "الدقيقة",
+    "Set Deadline": "تحديد الموعد النهائي", "Update Deadline": "تحديث الموعد النهائي",
+    "Remove deadline": "إزالة الموعد النهائي", "Are you sure you want to remove this deadline?": "هل تريد بالتأكيد إزالة هذا الموعد النهائي؟",
+    "Deadline set.": "تم تحديد الموعد النهائي.", "Deadline removed.": "تمت إزالة الموعد النهائي.",
+    "Deadline set and push notification sent to the client.": "تم تحديد الموعد النهائي وإرسال إشعار الدفع إلى العميل.",
+    "Deadline set. Saved in-app notice; push delivery will activate once the client enables notifications in the app.": "تم تحديد الموعد النهائي وحفظ التنبيه داخل التطبيق؛ ستصل إشعارات الدفع فور تفعيلها من العميل.",
+    "Deadline set, but push notification delivery failed.": "تم تحديد الموعد النهائي، لكن تعذر إرسال إشعار الدفع.",
+    "Choose a future date and time for the deadline.": "اختر تاريخاً ووقتاً في المستقبل للموعد النهائي.",
+    "Sign in again to set a deadline.": "سجّل الدخول مجدداً لتحديد الموعد النهائي.",
+    "Could not save this deadline.": "تعذر حفظ الموعد النهائي.",
+    "The deadline notification could not be sent.": "تعذر إرسال إشعار الموعد النهائي.",
     "This sample client is not connected to notifications. Add a real client record first.": "هذا العميل التجريبي غير متصل بالإشعارات. أضف سجلاً حقيقياً للعميل أولاً.",
     "Push alerts go to clients who sign in to the CountaDocs phone app with this verified email.": "تصل إشعارات الدفع إلى العملاء الذين يسجلون الدخول إلى تطبيق CountaDocs بهذا البريد الإلكتروني المؤكد.",
     "Messages and push alerts are available in the website and client app.": "تتوفر الرسائل والإشعارات في الموقع وتطبيق العميل.",
     "No clients yet. Add your first client with New request.": "لا يوجد عملاء بعد. أضف أول عميل باستخدام طلب جديد.",
     "Enter the phone number in international format, for example +213 555 01 23 45.": "أدخل رقم الهاتف بالصيغة الدولية، مثال ‎+213 555 01 23 45.",
     "Could not load client records.": "تعذر تحميل سجلات العملاء.",
+    "Clients are available; deadlines require Supabase migration 20261208000000_client_submission_deadlines.sql.": "العملاء متاحون؛ تتطلب المواعيد النهائية ترحيل Supabase 20261208000000_client_submission_deadlines.sql.",
     "Could not load notifications because client records failed to load.": "تعذر تحميل الإشعارات بسبب تعذر تحميل سجلات العملاء.",
     "Could not load messages because client records failed to load.": "تعذر تحميل الرسائل بسبب تعذر تحميل سجلات العملاء.",
     "Sign in again to load your clients.": "سجّل الدخول مرة أخرى لتحميل العملاء.",
@@ -1192,6 +1235,10 @@ function isValidAuthEmail(email: string) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email);
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
 function toLocalDateTimeInputValue(date: Date) {
   return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
 }
@@ -1237,6 +1284,7 @@ export default function Home() {
   const [greeting, setGreeting] = useState<Greeting>("Good morning");
   const [view, setView] = useState<View>("Dashboard");
   const [clients, setClients] = useState<Client[]>([]);
+  const [currentTime, setCurrentTime] = useState<number | null>(null);
   const [clientsLoading, setClientsLoading] = useState(true);
   const [clientsLoadFailed, setClientsLoadFailed] = useState(false);
   const [documents, setDocuments] = useState<ClientDocument[]>([]);
@@ -1252,6 +1300,7 @@ export default function Home() {
   const [messagesLoading, setMessagesLoading] = useState(false);
   const [messagesError, setMessagesError] = useState("");
   const [messageSchemaNotice, setMessageSchemaNotice] = useState("");
+  const [deadlineSchemaMissing, setDeadlineSchemaMissing] = useState(false);
   const [interactiveMessageSchemaAvailable, setInteractiveMessageSchemaAvailable] = useState(false);
   const [workspaceLoadAttempt, setWorkspaceLoadAttempt] = useState(0);
   const [messageSearch, setMessageSearch] = useState("");
@@ -1309,15 +1358,15 @@ export default function Home() {
   const [nudgedClients, setNudgedClients] = useState<Set<string>>(() => new Set());
   const [sendingNudgeTo, setSendingNudgeTo] = useState<string | null>(null);
   const [clientNotice, setClientNotice] = useState("");
-  const [reminderClient, setReminderClient] = useState<Client | null>(null);
-  const [reminderDate, setReminderDate] = useState("");
-  const [reminderTime, setReminderTime] = useState("");
-  const [reminderMessage, setReminderMessage] = useState("");
-  const [reminderError, setReminderError] = useState("");
-  const [savingReminder, setSavingReminder] = useState(false);
+  const [deadlineClient, setDeadlineClient] = useState<Client | null>(null);
+  const [deadlineDate, setDeadlineDate] = useState("");
+  const [deadlineTime, setDeadlineTime] = useState("");
+  const [deadlineError, setDeadlineError] = useState("");
+  const [savingDeadline, setSavingDeadline] = useState(false);
   const [clientEditMode, setClientEditMode] = useState(false);
   const [clientFilter, setClientFilter] = useState("all");
   const [showClientFilters, setShowClientFilters] = useState(false);
+  const clientFiltersRef = useRef<HTMLDivElement>(null);
   const [formError, setFormError] = useState("");
   const [savingClient, setSavingClient] = useState(false);
   const [workspaceName, setWorkspaceName] = useState("");
@@ -1335,6 +1384,35 @@ export default function Home() {
   const [publicWorkspaceId, setPublicWorkspaceId] = useState("WS-00001");
   const [showConnectClientsModal, setShowConnectClientsModal] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
+
+  useEffect(() => {
+    const initialTimer = window.setTimeout(() => setCurrentTime(Date.now()), 0);
+    const timer = window.setInterval(() => setCurrentTime(Date.now()), 60_000);
+    return () => {
+      window.clearTimeout(initialTimer);
+      window.clearInterval(timer);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!showClientFilters) return;
+
+    const closeOnOutsidePointer = (event: PointerEvent) => {
+      if (event.target instanceof Node && !clientFiltersRef.current?.contains(event.target)) {
+        setShowClientFilters(false);
+      }
+    };
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setShowClientFilters(false);
+    };
+
+    document.addEventListener("pointerdown", closeOnOutsidePointer);
+    document.addEventListener("keydown", closeOnEscape);
+    return () => {
+      document.removeEventListener("pointerdown", closeOnOutsidePointer);
+      document.removeEventListener("keydown", closeOnEscape);
+    };
+  }, [showClientFilters]);
 
   useEffect(() => {
     if (otpCooldown <= 0) return;
@@ -1945,6 +2023,7 @@ export default function Home() {
       if (disposed) return;
       let clientRows: StoredClientRow[] = [];
       let clientsLoadError = "";
+      let deadlineMigrationMissing = false;
       if (!accessToken) {
         clientsLoadError = t("Sign in again to load your clients.");
       }
@@ -1954,7 +2033,11 @@ export default function Home() {
           cache: "no-store",
           signal: AbortSignal.timeout(8000),
         });
-        const result = await response.json() as { data?: unknown; error?: unknown };
+        const result = await response.json() as {
+          data?: unknown;
+          error?: unknown;
+          deadlineSchemaMissing?: unknown;
+        };
         if (!response.ok || !Array.isArray(result.data)) {
           clientsLoadError = getApiErrorMessage(result)
             ?? `Client list request failed (HTTP ${response.status}).`;
@@ -1962,10 +2045,12 @@ export default function Home() {
           clientsLoadError = t("The database returned invalid client records.");
         } else {
           clientRows = result.data;
+          deadlineMigrationMissing = result.deadlineSchemaMissing === true;
         }
       }
       if (disposed) return;
       if (clientsLoadError) {
+        setDeadlineSchemaMissing(false);
         setClientsLoading(false);
         setClientsLoadFailed(true);
         setClientNotice(`${t("Could not load client records.")} ${clientsLoadError}`);
@@ -1984,10 +2069,14 @@ export default function Home() {
         phone: client.phone,
         documentSet: client.document_set,
         requests: client.requests,
+        deadlineAt: client.deadline_at,
+        deadlineNotificationStatus: client.deadline_notification_status,
+        deadlineNotificationError: client.deadline_notification_last_error,
         color: ["teal", "blue", "violet", "amber"][index % 4],
       }));
       setClients(loadedClients);
       setClientsLoadFailed(false);
+      setDeadlineSchemaMissing(deadlineMigrationMissing);
       setSelectedMessageClientId((current) => {
         const requestedClient = loadedClients.find((client) => client.id === requestedMessageClientIdRef.current);
         if (requestedClient?.id) return requestedClient.id;
@@ -1996,7 +2085,9 @@ export default function Home() {
           : loadedClients[0]?.id ?? null;
       });
       setClientsLoading(false);
-      setClientNotice("");
+      setClientNotice(deadlineMigrationMissing
+        ? t("Clients are available; deadlines require Supabase migration 20261208000000_client_submission_deadlines.sql.")
+        : "");
       const clientsById = new Map(loadedClients.flatMap((client) => client.id ? [[client.id, client] as const] : []));
       const clientIds = loadedClients.flatMap((client) => client.id ? [client.id] : []);
       if (clientIds.length === 0) {
@@ -2450,15 +2541,33 @@ export default function Home() {
   const realRequests: DocumentRequest[] = clients.map((client, index) => {
     const clientId = client.id ?? String(index);
     const uploadedCount = client.id ? (documentCountsByClient.get(client.id) ?? 0) : 0;
-    const isNudged = Boolean(client.id && nudgedClients.has(client.id));
+    const isNudged = nudgedClients.has(client.email);
+    const hasDeadline = client.deadlineAt !== null;
+    const isOverdue = currentTime !== null
+      && client.deadlineAt !== null
+      && Date.parse(client.deadlineAt) <= currentTime
+      && uploadedCount === 0;
+    const status: RequestStatus = uploadedCount > 0
+      ? "Documents submitted"
+      : isOverdue
+        ? "Overdue"
+        : hasDeadline
+          ? "Deadline set"
+          : isNudged
+            ? "Nudge sent"
+            : "Awaiting client action";
     return {
       id: clientId,
       clientId,
       client: client.company,
       detail: client.name,
       service: client.documentSet,
-      progress: uploadedCount > 0 ? Math.min(100, uploadedCount * 25) : 0,
-      status: isNudged ? "Reminder sent" : "Awaiting client action",
+      progress: uploadedCount > 0 ? 100 : 0,
+      status,
+      deadlineAt: client.deadlineAt,
+      deadlineNotificationError: client.deadlineNotificationStatus === "failed"
+        ? client.deadlineNotificationError
+        : null,
     };
   });
   const waitingClientsCount = clients.filter((client) => client.id && (documentCountsByClient.get(client.id) ?? 0) === 0).length;
@@ -2582,26 +2691,50 @@ export default function Home() {
   }
 
   async function markConversationRead(clientId: string) {
+    if (!authUser) return;
+    const hasUnreadIncomingMessage = messages.some((message) =>
+      message.clientId === clientId
+      && message.senderId !== authUser.id
+      && !message.managerReadAt
+    );
+    if (!hasUnreadIncomingMessage) return;
+
     const supabase = getSupabaseClient();
     if (!supabase) {
       setMessagesError(t("Supabase isn’t configured. Add the project URL and publishable key to .env.local, then restart the app."));
       return;
     }
-    const { error } = await supabase.rpc("mark_client_messages_read", { p_client_id: clientId });
-    if (error) {
-      setMessagesError(`${t("Could not mark messages as read.")} ${error.message}`);
-      return;
+    try {
+      const accessToken = await getServerManagedAccessToken(supabase);
+      if (!accessToken) throw new Error(t("Sign in again to load your clients."));
+      const response = await fetch("/api/messages/read", {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${accessToken}`,
+        },
+        body: JSON.stringify({ clientId }),
+        signal: AbortSignal.timeout(8_000),
+      });
+      const result: unknown = await response.json();
+      if (!response.ok) {
+        throw new Error(getApiErrorMessage(result) ?? t("Could not mark messages as read."));
+      }
+
+      const readAt = new Date().toISOString();
+      setMessages((current) => current.map((message) => (
+        message.clientId === clientId && message.senderId !== authUser.id && !message.managerReadAt
+          ? { ...message, managerReadAt: readAt }
+          : message
+      )));
+      setMessagesError("");
+    } catch (error: unknown) {
+      setMessagesError(`${t("Could not mark messages as read.")} ${error instanceof Error ? error.message : "Unexpected error."}`);
     }
-    const readAt = new Date().toISOString();
-    setMessages((current) => current.map((message) => (
-      message.clientId === clientId && message.senderId !== authUser?.id && !message.managerReadAt
-        ? { ...message, managerReadAt: readAt }
-        : message
-    )));
-    setMessagesError("");
   }
 
   function openConversation(clientId: string) {
+    setMessagesError("");
     setSelectedMessageClientId(clientId);
     setEditingMessageId(null);
     setEditMessageDraft("");
@@ -2828,23 +2961,30 @@ export default function Home() {
       .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt)));
     setMessageDraft("");
     try {
-      const insertPayload = {
-        client_id: selectedClient.id,
-        sender_id: authUser.id,
-        sender_role: "manager" as const,
-        body: messageText,
-        ...(interactiveMessageSchemaAvailable && replyToMessageId
-          ? { reply_to_message_id: replyToMessageId }
-          : {}),
-      };
-      const { data, error } = await supabase
-        .from("client_messages")
-        .insert(insertPayload)
-        .select(interactiveMessageSchemaAvailable ? clientMessageColumns : baseClientMessageColumns)
-        .single();
-      if (error) throw new Error(error.message);
-      if (!isStoredClientMessage(data)) throw new Error("The message service returned an invalid response.");
-      const savedMessage = messageFromRecord(data);
+      const accessToken = await getServerManagedAccessToken(supabase);
+      if (!accessToken) throw new Error(t("Sign in again to load your clients."));
+      const response = await fetch("/api/messages", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${accessToken}`,
+        },
+        body: JSON.stringify({
+          client_id: selectedClient.id,
+          body: messageText,
+          includeInteractiveColumns: interactiveMessageSchemaAvailable,
+          ...(interactiveMessageSchemaAvailable && replyToMessageId
+            ? { reply_to_message_id: replyToMessageId }
+            : {}),
+        }),
+        signal: AbortSignal.timeout(8_000),
+      });
+      const result = await response.json() as { data?: unknown; error?: unknown };
+      if (!response.ok) {
+        throw new Error(getApiErrorMessage(result) ?? t("Could not send this message."));
+      }
+      if (!isStoredClientMessage(result.data)) throw new Error("The message service returned an invalid response.");
+      const savedMessage = messageFromRecord(result.data);
       setMessages((current) => [...current.filter((item) => item.id !== optimisticId && item.id !== savedMessage.id), savedMessage]
         .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt)));
       setReplyingToMessageId(null);
@@ -3056,6 +3196,9 @@ export default function Home() {
             email: newEmail.trim(),
             phone: phoneNumber,
             documentSet: newService,
+            deadlineAt: null,
+            deadlineNotificationStatus: null,
+            deadlineNotificationError: null,
             requests: 1,
             color: ["teal", "blue", "violet", "amber"][current.length % 4],
           },
@@ -3120,81 +3263,114 @@ export default function Home() {
     }
   }
 
-  function openReminderModal(client: Client) {
+  function openDeadlineModal(client: Client) {
     if (!client.id) return;
     setClientNotice("");
-    const dateTime = getNextHourDateTimeInputValue();
+    const dateTime = client.deadlineAt && Date.parse(client.deadlineAt) > Date.now()
+      ? toLocalDateTimeInputValue(new Date(client.deadlineAt))
+      : getNextHourDateTimeInputValue();
     const separator = dateTime.indexOf("T");
-    setReminderDate(dateTime.slice(0, separator));
-    setReminderTime(dateTime.slice(separator + 1));
-    setReminderMessage("");
-    setReminderError("");
-    setReminderClient(client);
+    setDeadlineDate(dateTime.slice(0, separator));
+    setDeadlineTime(dateTime.slice(separator + 1));
+    setDeadlineError("");
+    setDeadlineClient(client);
   }
 
-  function closeReminderModal() {
-    if (savingReminder) return;
-    setReminderClient(null);
-    setReminderError("");
+  function closeDeadlineModal() {
+    if (savingDeadline) return;
+    setDeadlineClient(null);
+    setDeadlineError("");
   }
 
-  async function scheduleClientReminder(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (savingReminder) return;
-    if (!reminderClient?.id) {
-      setReminderError(t("Could not save this reminder."));
-      return;
-    }
-
-    const scheduledAt = new Date(`${reminderDate}T${reminderTime}`);
-    if (!Number.isFinite(scheduledAt.getTime()) || scheduledAt.getTime() <= Date.now()) {
-      setReminderError(t("Choose a future date and time."));
-      return;
-    }
-    if (!reminderMessage.trim() || reminderMessage.trim().length > 2000) {
-      setReminderError(t("Enter a reminder message (up to 2,000 characters)."));
+  async function persistClientDeadline(deadlineAt: string | null) {
+    if (savingDeadline) return;
+    if (!deadlineClient?.id) {
+      setDeadlineError(t("Could not save this deadline."));
       return;
     }
 
     const supabase = getSupabaseClient();
     if (!supabase || !authUser) {
-      setReminderError(t("Sign in again to schedule a reminder."));
+      setDeadlineError(t("Sign in again to set a deadline."));
       return;
     }
 
-    setSavingReminder(true);
-    setReminderError("");
+    setSavingDeadline(true);
+    setDeadlineError("");
     try {
       const accessToken = await getServerManagedAccessToken(supabase);
-      if (!accessToken) throw new Error(t("Sign in again to schedule a reminder."));
-
-      const response = await fetch("/api/client-reminders", {
-        method: "POST",
+      if (!accessToken) throw new Error(t("Sign in again to set a deadline."));
+      const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+      const response = await fetch("/api/client-deadlines", {
+        method: "PATCH",
         headers: {
           "Content-Type": "application/json",
           Authorization: `Bearer ${accessToken}`,
         },
-        body: JSON.stringify({
-          clientId: reminderClient.id,
-          scheduledAt: scheduledAt.toISOString(),
-          message: reminderMessage.trim(),
-        }),
+        body: JSON.stringify({ clientId: deadlineClient.id, deadlineAt, timeZone }),
         signal: AbortSignal.timeout(12_000),
       });
       const result: unknown = await response.json();
       if (!response.ok) {
-        throw new Error(getApiErrorMessage(result) ?? t("Could not save this reminder."));
+        throw new Error(getApiErrorMessage(result) ?? t("Could not save this deadline."));
+      }
+      if (!isRecord(result) || !isRecord(result.data)
+        || (typeof result.data.deadline_at !== "string" && result.data.deadline_at !== null)
+        || (typeof result.data.deadline_notification_status !== "string" && result.data.deadline_notification_status !== null)
+        || (typeof result.data.deadline_notification_last_error !== "string" && result.data.deadline_notification_last_error !== null)) {
+        throw new Error(t("Could not save this deadline."));
       }
 
-      setClientNotice(t("Reminder scheduled."));
-      setReminderClient(null);
-      setReminderMessage("");
-      setReminderError("");
+      const savedDeadline = result.data.deadline_at;
+      const notificationStatus = result.data.deadline_notification_status;
+      const notificationError = result.data.deadline_notification_last_error;
+      setClients((current) => current.map((client) => client.id === deadlineClient.id
+        ? {
+          ...client,
+          deadlineAt: savedDeadline,
+          deadlineNotificationStatus: notificationStatus,
+          deadlineNotificationError: notificationError,
+        }
+        : client));
+      const immediatePush = isRecord(result.notification) ? result.notification : null;
+      if (!savedDeadline) {
+        setClientNotice(t("Deadline removed."));
+      } else if (immediatePush?.status === "sent") {
+        setClientNotice(t("Deadline set and push notification sent to the client."));
+      } else if (immediatePush?.status === "skipped") {
+        setClientNotice(t("Deadline set. Saved in-app notice; push delivery will activate once the client enables notifications in the app."));
+      } else if (immediatePush?.status === "failed") {
+        const detail = typeof immediatePush.error === "string" && immediatePush.error.trim()
+          ? ` (${immediatePush.error.trim()})`
+          : "";
+        setClientNotice(`${t("Deadline set, but push notification delivery failed.")}${detail}`);
+      } else {
+        setClientNotice(t("Deadline set."));
+      }
+      setDeadlineClient(null);
     } catch (error: unknown) {
-      setReminderError(error instanceof Error ? error.message : t("Could not save this reminder."));
+      setDeadlineError(error instanceof Error
+        ? error.message
+        : t("Could not save this deadline."));
     } finally {
-      setSavingReminder(false);
+      setSavingDeadline(false);
     }
+  }
+
+  async function saveClientDeadline(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (savingDeadline) return;
+    const deadline = new Date(`${deadlineDate}T${deadlineTime}`);
+    if (!Number.isFinite(deadline.getTime()) || deadline.getTime() <= Date.now()) {
+      setDeadlineError(t("Choose a future date and time for the deadline."));
+      return;
+    }
+    await persistClientDeadline(deadline.toISOString());
+  }
+
+  async function removeClientDeadline() {
+    if (!deadlineClient?.deadlineAt || !window.confirm(t("Are you sure you want to remove this deadline?"))) return;
+    await persistClientDeadline(null);
   }
 
   // Fetch or generate permanent workspace code for the current manager (never expires, stays identical across sessions)
@@ -4511,7 +4687,7 @@ export default function Home() {
                   {filteredRequests.length ? filteredRequests.map((request, index) => (
                     <article className="request-row" key={request.id}>
                       <div className="request-main"><div className={`client-avatar ${index % 4 === 3 ? "avatar-amber" : index % 3 === 2 ? "avatar-violet" : index % 2 === 1 ? "avatar-blue" : "avatar-teal"}`}>{profileInitials(request.client || request.detail || "C")}</div>
-                        <div className="request-copy"><h3>{request.client} <span className="request-divider">·</span> <span style={{ color: "#1E6543" }}>{t(request.service)}</span></h3>{request.detail && <span className="request-detail">{request.detail}</span>}<div className="request-status"><span className={`status-dot ${request.status === "Reminder sent" ? "reminder" : ""}`} />{t(request.status)}</div></div>
+                        <div className="request-copy"><h3>{request.client} <span className="request-divider">·</span> <span style={{ color: "#1E6543" }}>{t(request.service)}</span></h3>{request.detail && <span className="request-detail">{request.detail}</span>}<div className="request-status"><span className={`status-dot${request.status === "Overdue" ? " overdue" : request.status === "Documents submitted" ? " complete" : request.status === "Nudge sent" ? " reminder" : ""}`} />{t(request.status)}</div>{request.deadlineAt && <span className="request-deadline">{t("Due")}: {formatDateTime24(request.deadlineAt, locale)}</span>}{request.deadlineNotificationError && <span className="deadline-delivery-error">{t("The deadline notification could not be sent.")}</span>}</div>
                       </div>
                       <div className="request-progress"><div className="progress-label"><span>{request.progress}% {t("complete")}</span><button aria-label={`${t("More options for")} ${request.client}`} className="row-more" onClick={() => { setView("Clients"); setSelectedClientId(request.clientId); }} type="button"><Icon name="more" size={17} /></button></div><ProgressBar label={`${request.progress}% ${t("complete")}`} value={request.progress} /></div>
                       <button aria-label={`${t("Open")} ${request.client} ${t("request")}`} className="row-chevron" onClick={() => { setView("Clients"); setSearch(request.client); }} type="button"><Icon name="chevron" size={19} /></button>
@@ -4567,6 +4743,11 @@ export default function Home() {
               )}
               {messageSchemaNotice && (
                 <p className="message-schema-notice" role="status">{t(messageSchemaNotice)}</p>
+              )}
+              {deadlineSchemaMissing && (
+                <p className="message-schema-notice" role="status">
+                  {t("Clients are available; deadlines require Supabase migration 20261208000000_client_submission_deadlines.sql.")}
+                </p>
               )}
               <section aria-label={t("Client conversations")} className="messages-workspace">
                 <aside className="messages-sidebar">
@@ -4639,12 +4820,14 @@ export default function Home() {
                           const isManagerMessage = message.senderRole === "manager" || message.senderRole === "accountant";
                           const canManageMessage = isManagerMessage && message.senderId === authUser?.id;
                           const replyTarget = messages.find((candidate) => candidate.id === message.replyToMessageId);
-                          const timestampFormat = new Intl.DateTimeFormat(locale === "fr" ? "fr-DZ" : locale === "ar" ? "ar-DZ" : "en", { dateStyle: "medium", timeStyle: "short" });
+                          const timestampFormat = new Intl.DateTimeFormat(locale === "fr" ? "fr-DZ" : locale === "ar" ? "ar-DZ" : "en", { dateStyle: "medium", timeStyle: "short", hourCycle: "h23" });
+                          const messageTimeLabel = new Intl.DateTimeFormat(locale === "fr" ? "fr-DZ" : locale === "ar" ? "ar-DZ" : "en", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(message.createdAt));
                           const messageReadAt = isManagerMessage ? message.clientReadAt : message.managerReadAt;
+                          const isEditingMessage = editingMessageId === message.id;
                           return (
                             <article className={`message-row group${isManagerMessage ? " sent" : " received"}${message.pinnedAt ? " pinned" : ""}`} key={message.id}>
                               <div className={`message-bubble-wrap${isManagerMessage ? " sent" : ""}${openMessageActionsId === message.id ? " menu-open" : ""}`} data-message-action-container={message.id}>
-                                <div className={`message-bubble${isManagerMessage ? " sent" : " received"}`}>
+                                <div className={`message-bubble${isManagerMessage ? " sent" : " received"}${isEditingMessage ? " editing" : ""}`}>
                                   {message.pinnedAt && <span className="message-pinned-label"><Icon name="pin" size={12} />{t("Pinned")}</span>}
                                   {message.replyToMessageId && (
                                     <div className="message-reply-quote">
@@ -4653,7 +4836,7 @@ export default function Home() {
                                     </div>
                                   )}
                                   {message.forwardedFromMessageId && <span className="message-forwarded-label"><Icon name="forward" size={12} />{t("Forwarded message")}</span>}
-                                  {editingMessageId === message.id ? (
+                                  {isEditingMessage ? (
                                     <div className="message-edit-form">
                                       <textarea
                                         aria-label={t("Edit message")}
@@ -4685,7 +4868,7 @@ export default function Home() {
                                   ) : (
                                     <p>{message.body}</p>
                                   )}
-                                  {editingMessageId !== message.id && (
+                                  {!isEditingMessage && (
                                     <button
                                       aria-expanded={openMessageActionsId === message.id}
                                       aria-haspopup="menu"
@@ -4702,10 +4885,17 @@ export default function Home() {
                                       <Icon name="chevronDown" size={16} />
                                     </button>
                                   )}
-                                  <div className="message-bubble-footer">
-                                    <time dateTime={message.createdAt}>{new Intl.DateTimeFormat(locale === "fr" ? "fr-DZ" : locale === "ar" ? "ar-DZ" : "en", { hour: "numeric", minute: "2-digit" }).format(new Date(message.createdAt))}</time>
-                                    {isManagerMessage && <span aria-label={message.clientReadAt ? t("Read by client") : t("Not read yet")} className={`message-read-receipt${message.clientReadAt ? " read" : ""}`}>✓✓</span>}
-                                  </div>
+                                  <span className="message-bubble-footer">
+                                    <time dateTime={message.createdAt}>{messageTimeLabel}</time>
+                                    {isManagerMessage && (
+                                      <span aria-label={message.clientReadAt ? t("Read by client") : t("Not read yet")} className={`message-read-receipt${message.clientReadAt ? " read" : ""}`}>
+                                        <svg aria-hidden="true" fill="none" height={11} viewBox="0 0 16 11" width={16}>
+                                          <path d="M1.5 6.2 4.3 9 10.2 2" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.6" />
+                                          <path d="M6.2 7.5 7.8 9 14.5 2" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.6" />
+                                        </svg>
+                                      </span>
+                                    )}
+                                  </span>
                                 </div>
                                 {openMessageActionsId === message.id && editingMessageId !== message.id && (
                                   <div aria-label={t("Message actions")} className="message-actions-menu" role="menu">
@@ -4989,7 +5179,7 @@ export default function Home() {
                 </div>
               </div>
 
-              <section className="content-card directory-card">
+              <section className={`content-card directory-card${showClientFilters ? " filters-open" : ""}`}>
                 <div className="card-heading" style={{ alignItems: "flex-start" }}>
                   <div>
                     <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
@@ -5029,41 +5219,27 @@ export default function Home() {
                 {/* Search bar + separate Filters button.
                     paddingInline keeps the row lined up with the heading/help text above
                     instead of touching the card's left edge. */}
-                <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 28, paddingInline: 24 }}>
+                <div className="client-filter-row">
                   <label
-                    className="documents-search"
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      gap: 10,
-                      flex: "0 1 300px",
-                      minWidth: 0,
-                      minHeight: 0,
-                      height: 42,
-                      margin: 0,
-                      background: "rgba(34, 139, 94, 0.14)",
-                      border: "1px solid rgba(34, 139, 94, 0.45)",
-                      borderRadius: 10,
-                      padding: "0 14px",
-                      fontSize: 14,
-                    }}
+                    className="client-directory-search"
                   >
                     <Icon name="search" size={16} />
                     <input
                       aria-label={t("Search")}
                       onChange={(event) => setSearch(event.target.value)}
                       placeholder={t("Search clients...")}
-                      style={{ flex: 1, minWidth: 0, background: "transparent", border: 0, outline: "none", fontSize: 14, padding: 0 }}
                       type="search"
                       value={search}
                     />
                   </label>
 
-                  <div style={{ position: "relative" }}>
+                  <div className="client-filter-control" ref={clientFiltersRef}>
                     <button
+                      aria-controls="client-document-filter-menu"
                       aria-expanded={showClientFilters}
+                      aria-haspopup="menu"
+                      className="client-filter-trigger"
                       onClick={() => setShowClientFilters((open) => !open)}
-                      style={{ display: "inline-flex", alignItems: "center", gap: 8, height: 42, background: "#fff", border: "1px solid rgba(0,0,0,0.12)", borderRadius: 10, padding: "0 16px", cursor: "pointer", fontWeight: 600, fontSize: 14, whiteSpace: "nowrap" }}
                       type="button"
                     >
                       <Icon name="filter" size={16} />
@@ -5072,8 +5248,10 @@ export default function Home() {
 
                     {showClientFilters && (
                       <div
+                        id="client-document-filter-menu"
+                        aria-label={t("Filter clients")}
+                        className="client-filter-menu"
                         role="menu"
-                        style={{ position: "absolute", left: 0, top: "calc(100% + 6px)", zIndex: 20, minWidth: 240, background: "#fff", border: "1px solid rgba(0,0,0,0.1)", borderRadius: 12, boxShadow: "0 10px 30px rgba(0,0,0,0.12)", padding: 6 }}
                       >
                         {Array.from(new Set([
                           "all",
@@ -5083,10 +5261,10 @@ export default function Home() {
                         ])).map((option) => (
                           <button
                             aria-checked={clientFilter === option}
+                            className={`client-filter-option${clientFilter === option ? " selected" : ""}`}
                             key={option}
                             onClick={() => { setClientFilter(option); setShowClientFilters(false); }}
                             role="menuitemradio"
-                            style={{ display: "flex", alignItems: "center", justifyContent: "space-between", width: "100%", textAlign: "left", background: clientFilter === option ? "rgba(34, 139, 94, 0.12)" : "transparent", border: 0, borderRadius: 8, padding: "8px 10px", cursor: "pointer" }}
                             type="button"
                           >
                             <span>{option === "all" ? t("All") : t(option)}</span>
@@ -5166,15 +5344,15 @@ export default function Home() {
                           <span>{t("Messages")}</span>
                         </button>
                         <button
-                          aria-label={`${t("Reminder")} ${client.name} ${client.company}`}
-                          className="client-reminder-button"
+                          aria-label={`${t("Deadline")} ${client.name} ${client.company}`}
+                          className="client-deadline-button"
                           disabled={!client.id}
-                          onClick={() => openReminderModal(client)}
-                          title={t("Schedule reminder")}
+                          onClick={() => openDeadlineModal(client)}
+                          title={t("Set submission deadline")}
                           type="button"
                         >
                           <Icon name="clock" size={15} />
-                          <span>{t("Reminder")}</span>
+                          <span>{t("Deadline")}</span>
                         </button>
                         <button
                           aria-label={`${t("Nudge")} ${client.name} ${client.company}`}
@@ -5576,79 +5754,183 @@ export default function Home() {
         </div>
       )}
 
-      {reminderClient && (
+      {deadlineClient && (
         <div
           className="modal-backdrop"
           onMouseDown={(event) => {
-            if (event.target === event.currentTarget) closeReminderModal();
+            if (event.target === event.currentTarget) closeDeadlineModal();
           }}
         >
           <section
-            aria-labelledby="client-reminder-modal-title"
+            aria-labelledby="client-deadline-modal-title"
             aria-modal="true"
-            className="request-modal client-reminder-modal"
+            className="request-modal client-deadline-modal"
             role="dialog"
           >
             <div className="modal-heading">
               <div>
                 <span className="modal-icon"><Icon name="clock" size={19} /></span>
-                <h2 id="client-reminder-modal-title">{t("Schedule reminder")}</h2>
-                <p>{reminderClient.name}</p>
+                <h2 id="client-deadline-modal-title">{t("Set submission deadline")}</h2>
+                <p>{deadlineClient.name}</p>
               </div>
               <button
                 aria-label={t("Close dialog")}
                 className="icon-button"
-                disabled={savingReminder}
-                onClick={closeReminderModal}
+                disabled={savingDeadline}
+                onClick={closeDeadlineModal}
                 type="button"
               >
                 <Icon name="close" />
               </button>
             </div>
-            <form onSubmit={scheduleClientReminder}>
-              <p className="demo-disclaimer reminder-save-note">
-                {t("This reminder will be saved to your workspace. No alert will be sent yet.")}
-              </p>
-              <label className="form-label" htmlFor="client-reminder-date">
-                {t("Date")}
+            <form onSubmit={saveClientDeadline}>
+              {deadlineClient.deadlineAt && (
+                <p className="deadline-current">
+                  <strong>{t("Current deadline:")}</strong>{" "}
+                  {formatDateTime24(deadlineClient.deadlineAt, locale)}
+                </p>
+              )}
+              <label className="form-label" htmlFor="client-deadline-date">
+                {t("Due date")}
                 <input
-                  id="client-reminder-date"
+                  id="client-deadline-date"
                   min={toLocalDateTimeInputValue(new Date()).slice(0, 10)}
-                  onChange={(event) => setReminderDate(event.target.value)}
+                  onChange={(event) => {
+                    const nextDate = event.target.value;
+                    setDeadlineDate(nextDate);
+                    const localNow = toLocalDateTimeInputValue(new Date());
+                    if (nextDate === localNow.slice(0, 10) && deadlineTime < localNow.slice(11, 16)) {
+                      setDeadlineTime(localNow.slice(11, 16));
+                    }
+                  }}
                   required
                   type="date"
-                  value={reminderDate}
+                  value={deadlineDate}
                 />
               </label>
-              <label className="form-label" htmlFor="client-reminder-time">
-                {t("Time")}
-                <input
-                  id="client-reminder-time"
-                  onChange={(event) => setReminderTime(event.target.value)}
-                  required
-                  type="time"
-                  value={reminderTime}
-                />
-              </label>
-              <label className="form-label" htmlFor="client-reminder-message">
-                {t("Reminder message")}
-                <textarea
-                  id="client-reminder-message"
-                  maxLength={2000}
-                  onChange={(event) => setReminderMessage(event.target.value)}
-                  required
-                  rows={4}
-                  value={reminderMessage}
-                />
-              </label>
-              {reminderError && <p className="form-error" role="alert">{reminderError}</p>}
+              <div className="form-label">
+                <label htmlFor="client-deadline-time">{t("Due time")}</label>
+                <div
+                  className="deadline-time-picker"
+                  style={{ display: "flex", alignItems: "center", gap: 8, direction: "ltr" }}
+                >
+                  <label
+                    className="deadline-time-unit"
+                    htmlFor="client-deadline-time"
+                    style={{
+                      flex: 1,
+                      minWidth: 0,
+                      display: "grid",
+                      justifyItems: "center",
+                      gap: 2,
+                      padding: "8px 10px 7px",
+                      border: "1px solid rgba(34, 139, 94, 0.28)",
+                      borderRadius: 8,
+                      background: "rgba(34, 139, 94, 0.09)",
+                      cursor: "pointer",
+                    }}
+                  >
+                    <select
+                      aria-label={`${t("Due time")} (${t("Hour")})`}
+                      id="client-deadline-time"
+                      onChange={(event) => {
+                        const minute = deadlineTime.slice(3, 5) || "00";
+                        setDeadlineTime(`${event.target.value}:${minute}`);
+                      }}
+                      style={{
+                        width: "100%",
+                        height: 24,
+                        padding: 0,
+                        border: 0,
+                        background: "transparent",
+                        color: "#163826",
+                        fontSize: 16,
+                        fontWeight: 700,
+                        textAlign: "center",
+                        textAlignLast: "center",
+                        cursor: "pointer",
+                        fontVariantNumeric: "tabular-nums",
+                      }}
+                      value={deadlineTime.slice(0, 2) || "00"}
+                    >
+                      {hours24.map((hourOption) => (
+                        <option key={hourOption} value={hourOption}>{hourOption}</option>
+                      ))}
+                    </select>
+                    <span className="deadline-time-unit-label" style={{ color: "#4b6b59" }}>{t("Hour")}</span>
+                  </label>
+                  <span
+                    aria-hidden="true"
+                    className="deadline-time-separator"
+                    style={{ flex: "0 0 auto", color: "#3d6650", fontSize: 18, fontWeight: 700, lineHeight: 1 }}
+                  >
+                    :
+                  </span>
+                  <label
+                    className="deadline-time-unit"
+                    htmlFor="client-deadline-minute"
+                    style={{
+                      flex: 1,
+                      minWidth: 0,
+                      display: "grid",
+                      justifyItems: "center",
+                      gap: 2,
+                      padding: "8px 10px 7px",
+                      border: "1px solid rgba(34, 139, 94, 0.28)",
+                      borderRadius: 8,
+                      background: "rgba(34, 139, 94, 0.09)",
+                      cursor: "pointer",
+                    }}
+                  >
+                    <select
+                      aria-label={`${t("Due time")} (${t("Minute")})`}
+                      id="client-deadline-minute"
+                      onChange={(event) => {
+                        const hour = deadlineTime.slice(0, 2) || "00";
+                        setDeadlineTime(`${hour}:${event.target.value}`);
+                      }}
+                      style={{
+                        width: "100%",
+                        height: 24,
+                        padding: 0,
+                        border: 0,
+                        background: "transparent",
+                        color: "#163826",
+                        fontSize: 16,
+                        fontWeight: 700,
+                        textAlign: "center",
+                        textAlignLast: "center",
+                        cursor: "pointer",
+                        fontVariantNumeric: "tabular-nums",
+                      }}
+                      value={deadlineTime.slice(3, 5) || "00"}
+                    >
+                      {minutes60.map((minuteOption) => (
+                        <option key={minuteOption} value={minuteOption}>{minuteOption}</option>
+                      ))}
+                    </select>
+                    <span className="deadline-time-unit-label" style={{ color: "#4b6b59" }}>{t("Minute")}</span>
+                  </label>
+                </div>
+              </div>
+              {deadlineError && <p className="form-error" role="alert">{deadlineError}</p>}
               <div className="modal-actions">
-                <button className="cancel-button" disabled={savingReminder} onClick={closeReminderModal} type="button">
+                {deadlineClient.deadlineAt && (
+                  <button
+                    className="deadline-clear-button"
+                    disabled={savingDeadline}
+                    onClick={() => void removeClientDeadline()}
+                    type="button"
+                  >
+                    {t("Remove deadline")}
+                  </button>
+                )}
+                <button className="cancel-button" disabled={savingDeadline} onClick={closeDeadlineModal} type="button">
                   {t("Cancel")}
                 </button>
-                <button className="primary-button" disabled={savingReminder} type="submit">
+                <button className="primary-button" disabled={savingDeadline} type="submit">
                   <Icon name="clock" size={15} />
-                  {savingReminder ? t("Scheduling…") : t("Schedule Reminder")}
+                  {savingDeadline ? t("Please wait…") : t(deadlineClient.deadlineAt ? "Update Deadline" : "Set Deadline")}
                 </button>
               </div>
             </form>

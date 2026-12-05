@@ -81,6 +81,12 @@ function databaseErrorResponse(operation: string, error: { code?: string; messag
       { status: 503 },
     );
   }
+  if (error.code === "42703" || error.code === "PGRST204") {
+    return Response.json(
+      { error: "The client deadline database migration is missing. Apply supabase/migrations/20261208000000_client_submission_deadlines.sql in Supabase after the client documents migration, then try again." },
+      { status: 503 },
+    );
+  }
   if (error.code === "42501") {
     return Response.json(
       { error: "The database denied access. Verify the server Supabase service-role key is correct for this project." },
@@ -98,6 +104,11 @@ function databaseErrorResponse(operation: string, error: { code?: string; messag
   );
 }
 
+function isMissingDeadlineSchema(error: { code?: string; message: string }) {
+  return (error.code === "42703" || error.code === "PGRST204")
+    && /deadline/i.test(error.message);
+}
+
 export async function GET(request: Request) {
   const authResult = await getAuthorizedContext(request);
   if ("response" in authResult) return authResult.response;
@@ -105,16 +116,39 @@ export async function GET(request: Request) {
   const { adminClient, user } = authResult.context;
   const { data, error } = await adminClient
     .from("clients")
-    .select("id, name, company_name, email, phone, document_set, requests")
+    .select("id, name, company_name, email, phone, document_set, requests, deadline_at, deadline_notification_status, deadline_notification_last_error")
     .eq("manager_id", user.id)
     .order("created_at", { ascending: false })
     .limit(50)
     .abortSignal(AbortSignal.timeout(8_000));
 
+  if (error && isMissingDeadlineSchema(error)) {
+    const fallback = await adminClient
+      .from("clients")
+      .select("id, name, company_name, email, phone, document_set, requests")
+      .eq("manager_id", user.id)
+      .order("created_at", { ascending: false })
+      .limit(50)
+      .abortSignal(AbortSignal.timeout(8_000));
+
+    if (fallback.error) return databaseErrorResponse("load", fallback.error);
+    return Response.json({
+      data: (fallback.data ?? []).map((client) => ({
+        ...client,
+        id: String(client.id),
+        deadline_at: null,
+        deadline_notification_status: null,
+        deadline_notification_last_error: null,
+      })),
+      error: null,
+      deadlineSchemaMissing: true,
+    }, { headers: { "Cache-Control": "no-store" } });
+  }
   if (error) return databaseErrorResponse("load", error);
   return Response.json({
     data: (data ?? []).map((client) => ({ ...client, id: String(client.id) })),
     error: null,
+    deadlineSchemaMissing: false,
   }, { headers: { "Cache-Control": "no-store" } });
 }
 

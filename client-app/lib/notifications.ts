@@ -9,6 +9,14 @@ export async function hasPushPermission() {
   return permission.status === "granted";
 }
 
+export async function getPushPermissionDetails() {
+  const permission = await Notifications.getPermissionsAsync();
+  return {
+    granted: permission.status === "granted",
+    canAskAgain: permission.canAskAgain,
+  };
+}
+
 export async function requestPushPermission() {
   if (!Device.isDevice) {
     throw new Error("Push alerts need a physical phone; sign-in and your inbox still work here.");
