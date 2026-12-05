@@ -1,0 +1,211 @@
+import { getRequestAuthContext, isValidEmail } from "@/lib/manager-auth-server";
+
+type ClientInput = {
+  id?: string;
+  name: string;
+  companyName: string;
+  email: string;
+  phone: string;
+  documentSet: string;
+};
+
+const clientUuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function isValidClientId(id: string) {
+  return clientUuidPattern.test(id)
+    || /^\d+$/.test(id);
+}
+
+async function getAuthorizedContext(request: Request) {
+  const authResult = await getRequestAuthContext(request);
+  if ("response" in authResult) return authResult;
+
+  const { role } = authResult.context;
+  if (role !== "manager" && role !== "platform_admin") {
+    return {
+      response: Response.json({ error: "An authorized workspace account is required." }, { status: 403 }),
+    };
+  }
+  return authResult;
+}
+
+async function readJsonObject(request: Request) {
+  let payload: unknown;
+  try {
+    payload = await request.json();
+  } catch {
+    return { response: Response.json({ error: "Request body must be valid JSON." }, { status: 400 }) };
+  }
+
+  if (!isRecord(payload)) {
+    return { response: Response.json({ error: "Invalid client details." }, { status: 400 }) };
+  }
+  return { payload };
+}
+
+function parseClientInput(payload: Record<string, unknown>): ClientInput | null {
+  const name = typeof payload.name === "string" ? payload.name.trim() : "";
+  const companyName = typeof payload.company_name === "string" ? payload.company_name.trim() : "";
+  const email = typeof payload.email === "string" ? payload.email.trim() : "";
+  const phone = typeof payload.phone === "string" ? payload.phone.trim() : "";
+  const documentSet = typeof payload.document_set === "string" ? payload.document_set.trim() : "";
+  const id = typeof payload.id === "string" ? payload.id.trim() : undefined;
+
+  if (
+    !name
+    || !companyName
+    || !isValidEmail(email)
+    || !/^\+[1-9]\d{6,14}$/.test(phone)
+    || !documentSet
+    || (payload.id !== undefined && !isValidClientId(id ?? ""))
+  ) {
+    return null;
+  }
+
+  return { id, name, companyName, email, phone, documentSet };
+}
+
+function databaseErrorResponse(operation: string, error: { code?: string; message: string }) {
+  console.error(`Could not ${operation} client records:`, error);
+
+  if (error.code === "23505") {
+    return Response.json({ error: "A client with this email is already registered." }, { status: 409 });
+  }
+  if (error.code === "42P01" || error.code === "PGRST205") {
+    return Response.json(
+      { error: "The clients table is missing. Apply the client notifications migration in Supabase, then try again." },
+      { status: 503 },
+    );
+  }
+  if (error.code === "42501") {
+    return Response.json(
+      { error: "The database denied access. Verify the server Supabase service-role key is correct for this project." },
+      { status: 503 },
+    );
+  }
+
+  const code = error.code ? ` (${error.code})` : "";
+  const developmentDetails = process.env.NODE_ENV === "development"
+    ? `: ${error.message.replace(/\s+/g, " ").slice(0, 240)}`
+    : "";
+  return Response.json(
+    { error: `Could not ${operation} client records${code}${developmentDetails}. Check the server logs and try again.` },
+    { status: 500 },
+  );
+}
+
+export async function GET(request: Request) {
+  const authResult = await getAuthorizedContext(request);
+  if ("response" in authResult) return authResult.response;
+
+  const { adminClient, user } = authResult.context;
+  const { data, error } = await adminClient
+    .from("clients")
+    .select("id, name, company_name, email, phone, document_set, requests")
+    .eq("manager_id", user.id)
+    .order("created_at", { ascending: false })
+    .limit(50)
+    .abortSignal(AbortSignal.timeout(8_000));
+
+  if (error) return databaseErrorResponse("load", error);
+  return Response.json({
+    data: (data ?? []).map((client) => ({ ...client, id: String(client.id) })),
+    error: null,
+  }, { headers: { "Cache-Control": "no-store" } });
+}
+
+export async function POST(request: Request) {
+  const authResult = await getAuthorizedContext(request);
+  if ("response" in authResult) return authResult.response;
+
+  const bodyResult = await readJsonObject(request);
+  if ("response" in bodyResult) return bodyResult.response;
+  const input = parseClientInput(bodyResult.payload);
+  if (!input) {
+    return Response.json({ error: "Enter valid client details and an international phone number." }, { status: 400 });
+  }
+
+  const { adminClient, user } = authResult.context;
+  const { data, error } = await adminClient
+    .from("clients")
+    .insert({
+      manager_id: user.id,
+      name: input.name,
+      company_name: input.companyName,
+      email: input.email,
+      phone: input.phone,
+      document_set: input.documentSet,
+      requests: 1,
+    })
+    .select("id")
+    .abortSignal(AbortSignal.timeout(8_000))
+    .single();
+
+  if (error) return databaseErrorResponse("save", error);
+  if (!data || data.id === null || data.id === undefined) {
+    return Response.json({ error: "The database returned no saved client ID." }, { status: 502 });
+  }
+  return Response.json({ data: { id: String(data.id) }, error: null }, { status: 201 });
+}
+
+export async function PATCH(request: Request) {
+  const authResult = await getAuthorizedContext(request);
+  if ("response" in authResult) return authResult.response;
+
+  const bodyResult = await readJsonObject(request);
+  if ("response" in bodyResult) return bodyResult.response;
+  const input = parseClientInput(bodyResult.payload);
+  if (!input?.id) {
+    return Response.json({ error: "Enter a valid client ID and client details." }, { status: 400 });
+  }
+
+  const { adminClient, user } = authResult.context;
+  const { data, error } = await adminClient
+    .from("clients")
+    .update({
+      name: input.name,
+      company_name: input.companyName,
+      email: input.email,
+      phone: input.phone,
+      document_set: input.documentSet,
+    })
+    .eq("id", input.id)
+    .eq("manager_id", user.id)
+    .select("id")
+    .abortSignal(AbortSignal.timeout(8_000))
+    .maybeSingle();
+
+  if (error) return databaseErrorResponse("update", error);
+  if (!data) return Response.json({ error: "That client record was not found in your workspace." }, { status: 404 });
+  return Response.json({ data: { id: String(data.id) }, error: null });
+}
+
+export async function DELETE(request: Request) {
+  const authResult = await getAuthorizedContext(request);
+  if ("response" in authResult) return authResult.response;
+
+  const bodyResult = await readJsonObject(request);
+  if ("response" in bodyResult) return bodyResult.response;
+  const id = typeof bodyResult.payload.id === "string" ? bodyResult.payload.id.trim() : "";
+  if (!isValidClientId(id)) {
+    return Response.json({ error: "Enter a valid client ID." }, { status: 400 });
+  }
+
+  const { adminClient, user } = authResult.context;
+  const { data, error } = await adminClient
+    .from("clients")
+    .delete()
+    .eq("id", id)
+    .eq("manager_id", user.id)
+    .select("id")
+    .abortSignal(AbortSignal.timeout(8_000))
+    .maybeSingle();
+
+  if (error) return databaseErrorResponse("delete", error);
+  if (!data) return Response.json({ error: "That client record was not found in your workspace." }, { status: 404 });
+  return Response.json({ data: { id: String(data.id) }, error: null });
+}

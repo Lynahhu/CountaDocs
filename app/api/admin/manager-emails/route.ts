@@ -39,7 +39,7 @@ export async function GET(request: Request) {
     .order("email", { ascending: true });
   if (listError) {
     console.error("Could not read the manager email allowlist:", listError);
-    return Response.json({ error: "Could not load authorized manager emails." }, { status: 500 });
+    return Response.json({ error: "Could not load manager accounts." }, { status: 500 });
   }
 
   const { data: admins, error: adminsError } = await authResult.context.adminClient
@@ -95,7 +95,7 @@ export async function POST(request: Request) {
     .from("manager_email_allowlist")
     .insert({ email, added_by: authResult.context.user.id });
   if (error?.code === "23505") {
-    return Response.json({ error: "That email is already authorized." }, { status: 409 });
+    return Response.json({ error: "That manager account is already recorded." }, { status: 409 });
   }
   if (error) {
     console.error("Could not add an authorized manager email:", error);
@@ -164,7 +164,7 @@ export async function DELETE(request: Request) {
     console.error("Could not remove an authorized manager email:", error);
     return Response.json({ error: "Could not remove that email. Any active sessions may already have been revoked." }, { status: 500 });
   }
-  if (!data) return Response.json({ error: "That email is not on the allowlist." }, { status: 404 });
+  if (!data) return Response.json({ error: "That manager account is not recorded." }, { status: 404 });
 
   return Response.json({ removed: true, email });
 }

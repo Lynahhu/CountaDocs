@@ -32,7 +32,7 @@ export default function AdminPage() {
       return;
     }
     if (!response.ok || !Array.isArray(result.emails)) {
-      throw new Error(typeof result.error === "string" ? result.error : "Could not load authorized manager emails.");
+      throw new Error(typeof result.error === "string" ? result.error : "Could not load manager accounts.");
     }
     setEmails(result.emails as ManagerEmail[]);
     setIsPlatformAdmin(true);
@@ -115,7 +115,7 @@ export default function AdminPage() {
         return;
       }
       setEmailInput("");
-      setNotice("Manager email added.");
+      setNotice("Manager account record added.");
       await loadEmails(token);
     } catch (saveError: unknown) {
       setError(saveError instanceof Error ? saveError.message : "Could not add that email.");
@@ -190,9 +190,9 @@ export default function AdminPage() {
       <div style={{ maxWidth: 760, margin: "0 auto" }}>
         <header style={{ margin: "28px 0 24px" }}>
           <p style={{ margin: 0, color: "#668170", fontSize: 12, fontWeight: 700, letterSpacing: ".12em", textTransform: "uppercase" }}>Platform administration</p>
-          <h1 style={{ margin: "8px 0", fontSize: 32 }}>Manager access</h1>
+          <h1 style={{ margin: "8px 0", fontSize: 32 }}>Manager accounts</h1>
           <p style={{ margin: 0, color: "#627267", lineHeight: 1.6 }}>
-            Only emails on this list can request a manager sign-in code. You can remove access or revoke a manager’s active sessions without changing their business data.
+            Any verified email can create a private manager workspace. This list tracks manager accounts; removing an account or revoking its sessions does not prevent it from signing up again.
           </p>
         </header>
 
@@ -200,7 +200,7 @@ export default function AdminPage() {
           <section aria-live="polite" style={{ background: "#FFFFFF", border: "1px solid #E1E9E1", borderRadius: 16, padding: 24 }}>Loading administrator access…</section>
         ) : !signedIn ? (
           <section style={{ background: "#FFFFFF", border: "1px solid #E1E9E1", borderRadius: 16, padding: 24 }}>
-            <p>Sign in with the platform administrator email to manage authorized manager accounts.</p>
+            <p>Sign in with the platform administrator email to manage manager accounts.</p>
             <Link href="/" style={{ color: "#31744E" }}>Go to sign in</Link>
           </section>
         ) : !isPlatformAdmin ? (
@@ -211,8 +211,8 @@ export default function AdminPage() {
         ) : (
           <>
             <section style={{ background: "#FFFFFF", border: "1px solid #E1E9E1", borderRadius: 16, padding: 24, marginBottom: 18 }}>
-              <h2 style={{ margin: "0 0 6px", fontSize: 18 }}>Add a manager email</h2>
-              <p style={{ margin: "0 0 18px", color: "#6A786E", fontSize: 14 }}>Emails are matched case-insensitively. An empty list denies all manager sign-ins.</p>
+              <h2 style={{ margin: "0 0 6px", fontSize: 18 }}>Add a manager account record</h2>
+              <p style={{ margin: "0 0 18px", color: "#6A786E", fontSize: 14 }}>All manager sign-ins require email verification. Adding an address here does not grant platform administrator privileges.</p>
               <form onSubmit={addEmail} style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
                 <input
                   autoComplete="email"
@@ -233,11 +233,11 @@ export default function AdminPage() {
 
             <section style={{ background: "#FFFFFF", border: "1px solid #E1E9E1", borderRadius: 16, padding: 24 }}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, marginBottom: 16 }}>
-                <h2 style={{ margin: 0, fontSize: 18 }}>Authorized managers</h2>
+                <h2 style={{ margin: 0, fontSize: 18 }}>Manager accounts</h2>
                 <span style={{ color: "#6A786E", fontSize: 13 }}>{emails.length} {emails.length === 1 ? "email" : "emails"}</span>
               </div>
               {emails.length === 0 ? (
-                <p style={{ margin: 0, color: "#6A786E" }}>No manager emails are authorized. Add an email to enable manager sign-in.</p>
+                <p style={{ margin: 0, color: "#6A786E" }}>No manager accounts are recorded yet. They appear here after their first verified sign-in.</p>
               ) : (
                 <ul style={{ listStyle: "none", padding: 0, margin: 0 }}>
                   {emails.map((entry) => (

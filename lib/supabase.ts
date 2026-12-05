@@ -43,6 +43,7 @@ export async function restoreServerManagedSession(client: SupabaseClient) {
   const response = await fetch("/api/auth/session", {
     method: "POST",
     cache: "no-store",
+    signal: AbortSignal.timeout(10_000),
   });
   if (response.status === 401) return { authenticated: false, expiresAt: null };
 
@@ -61,4 +62,13 @@ export async function restoreServerManagedSession(client: SupabaseClient) {
     authenticated: true,
     expiresAt: typeof result.expiresAt === "number" ? result.expiresAt : null,
   };
+}
+
+export async function getServerManagedAccessToken(client: SupabaseClient) {
+  const restored = await restoreServerManagedSession(client);
+  if (!restored.authenticated) return null;
+
+  const { data, error } = await client.auth.getSession();
+  if (error) throw error;
+  return data.session?.access_token ?? null;
 }

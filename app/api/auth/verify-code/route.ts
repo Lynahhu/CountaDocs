@@ -52,15 +52,6 @@ export async function POST(request: Request) {
   }
 
   const adminClient = createAdminClient(config);
-  const { role, error: accessError } = await getManagerAccountRole(adminClient, email);
-  if (accessError) {
-    console.error("Could not check manager or platform administrator access:", accessError);
-    return Response.json({ error: "Could not verify access. Please try again later." }, { status: 500 });
-  }
-  if (!role) {
-    return Response.json({ error: "The code is invalid, expired, or the email is not authorized." }, { status: 401 });
-  }
-
   const authClient = createAuthClient(config);
   const { data, error } = await authClient.auth.verifyOtp({
     email,
@@ -76,11 +67,19 @@ export async function POST(request: Request) {
     console.error("Could not recheck manager or platform administrator access after verification:", finalAccessError);
     return Response.json({ error: "Could not verify access. Please try again later." }, { status: 500 });
   }
-  if (!currentRole) {
-    return Response.json({ error: "The code is invalid, expired, or the email is not authorized." }, { status: 401 });
+  let role = currentRole;
+  if (!role) {
+    const { error: provisionError } = await adminClient
+      .from("manager_email_allowlist")
+      .upsert({ email }, { onConflict: "email", ignoreDuplicates: true });
+    if (provisionError) {
+      console.error("Could not provision the verified manager account:", provisionError);
+      return Response.json({ error: "Could not create your workspace account. Request a new code and try again." }, { status: 500 });
+    }
+    role = "manager";
   }
 
-  if (currentRole === "manager") {
+  if (role === "manager") {
     const managerSession = await registerManagerSession(adminClient, data.user.id, data.session.access_token);
     if (managerSession.error) {
       console.error("Could not register the verified manager session:", managerSession.error);

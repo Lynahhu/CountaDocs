@@ -8,12 +8,12 @@
    - `supabase/migrations/20261204000001_manager_email_allowlist.sql`
    These migrations add subscription-claim schema and manager authorization without deleting or rewriting business rows. The last migration is tailored to the hosted database's integer client IDs; do not rerun older baseline migrations against the hosted database without checking its actual schema.
 2. Set `SUPABASE_SERVICE_ROLE_KEY` and `COUNTADOCS_BOOTSTRAP_ADMIN_EMAIL` as server-only website environment variables. Never expose them with a `NEXT_PUBLIC_` prefix or in the phone app.
-3. Sign in once using the bootstrap email. If both administrator and manager allowlists are empty, its first code request adds that address as the initial platform administrator only. Remove `COUNTADOCS_BOOTSTRAP_ADMIN_EMAIL` after this bootstrap.
-4. The platform administrator signs in at the website and is routed to `/admin`, where they can add or remove authorized manager emails. Platform administrators are not managers and cannot access manager business data. Managers sign in at `/` and retain the existing dashboard and business operations.
-5. Emails are matched case-insensitively. If the manager allowlist is empty, the app denies manager sign-in.
-6. In Supabase **Authentication → Hooks → Custom Access Token Hook**, enable `public.restrict_manager_email_access`. This rejects unlisted manager email-code sign-ins made directly against Supabase and prevents a removed manager from refreshing a session. Platform administrators are authorized separately; password authentication for client accounts remains separate.
+3. Sign in once using the bootstrap email. If no platform administrator exists, its first code request adds that address as the initial platform administrator. This still works even if manager accounts have already signed up. Remove `COUNTADOCS_BOOTSTRAP_ADMIN_EMAIL` after this bootstrap.
+4. The platform administrator signs in at the website and is routed to `/admin`, where they can review manager accounts and revoke sessions. Platform administrators are not managers and cannot access manager business data. Managers sign in at `/` and retain the existing dashboard and business operations.
+5. Any verified email can create a manager account. Each manager's records remain isolated by their Supabase user ID; platform administrator privileges remain separately configured.
+6. In Supabase **Authentication → Hooks → Custom Access Token Hook**, enable `public.restrict_manager_email_access`. The hook marks verified email sign-ins as manager sessions and prevents removed or revoked accounts from refreshing an existing session. Platform administrators remain separately configured; password authentication for client accounts remains separate.
 
-The first administrator is provisioned from the server environment because no account can access an empty admin list. Once bootstrapped, the manager allowlist is managed in the dashboard; manager email addresses are not stored in source code.
+The first administrator is provisioned from the server environment. The manager email table is now an account/session registry, not a sign-up allowlist; manager email addresses are not stored in source code.
 
 ## Email codes
 
@@ -27,8 +27,8 @@ Each new manager sign-in requires the six-digit email code, including on a new d
 
 Managers can sign out at any time from Settings. The platform administrator can revoke a manager's active sessions from `/admin`; the manager must verify a new email code to sign in again. This manager-only expiry does not change client-member session durations.
 
-The manager session registry is added by `20261204000001_manager_email_allowlist.sql`. Apply the approved migration before deploying the matching application code. Existing manager sessions are not backfilled into the registry, so managers with sessions from before rollout will need to verify their email once after the migration.
+The manager session registry is added by `20261204000001_manager_email_allowlist.sql`. Apply that migration and `20261205000001_allow_verified_email_workspace_signup.sql` before deploying the matching application code. Existing manager sessions are not backfilled into the registry, so managers with sessions from before rollout will need to verify their email once after the migration.
 
 ## Access enforcement
 
-The request-code and code-verification endpoints check the allowlist. The access-token hook and manager-specific database policies also check both the allowlist and registered session, so an empty manager allowlist denies manager access and removing an address blocks manager workspace access even if a session already exists. Session revocation immediately blocks manager database/API access and prevents token refresh; a previously issued JWT may remain cryptographically valid until its normal short expiry, but no longer grants manager access. Platform administrators are excluded from manager and client-member business policies. The client-message policies separately preserve linked client access while denying broad authenticated access. Client-member access in the phone app remains separate.
+The request-code endpoint accepts any valid email, and successful code verification creates its manager account record and registers the session. The access-token hook and manager-specific database policies check that record and session. Removing an account or revoking its sessions blocks current manager access, but the email can sign up again by verifying a new code. Platform administrator privileges remain separately restricted. Manager data policies scope client records, documents, messages, and workspace codes to the manager's own user ID. Client-member access in the phone app remains separate.

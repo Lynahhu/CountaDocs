@@ -1,8 +1,8 @@
-import { createAuthClient, createAdminClient, getServerConfig, getManagerAccountRole, isValidEmail, normalizeEmail, bootstrapInitialAdmin } from "@/lib/manager-auth-server";
+import { createAuthClient, createAdminClient, getServerConfig, isValidEmail, normalizeEmail, bootstrapInitialAdmin } from "@/lib/manager-auth-server";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 
 function genericResponse() {
-  return Response.json({ message: "If this email is authorized, a six-digit code will be sent." });
+  return Response.json({ message: "A six-digit code has been requested. Check your inbox and spam folder." });
 }
 
 export async function POST(request: Request) {
@@ -46,15 +46,7 @@ export async function POST(request: Request) {
   const bootstrap = await bootstrapInitialAdmin(adminClient, email);
   if (bootstrap.error) {
     console.error("Could not bootstrap the initial manager administrator:", bootstrap.error);
-    return Response.json({ error: "Manager sign-in is not configured. Please contact the administrator." }, { status: 500 });
   }
-
-  const { role, error: accessError } = await getManagerAccountRole(adminClient, email);
-  if (accessError) {
-    console.error("Could not check manager or platform administrator access:", accessError);
-    return Response.json({ error: "Could not verify access. Please try again later." }, { status: 500 });
-  }
-  if (!role) return genericResponse();
 
   const authClient = createAuthClient(config);
   const { error } = await authClient.auth.signInWithOtp({

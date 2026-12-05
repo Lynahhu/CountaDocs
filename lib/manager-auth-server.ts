@@ -242,6 +242,14 @@ export async function bootstrapInitialAdmin(adminClient: SupabaseClient, email: 
   const bootstrapEmail = process.env.COUNTADOCS_BOOTSTRAP_ADMIN_EMAIL;
   if (!bootstrapEmail || normalizeEmail(bootstrapEmail) !== normalizeEmail(email)) return { bootstrapped: false, error: null };
 
+  const { data: existingAdmin, error: existingAdminError } = await adminClient
+    .from("platform_admin_emails")
+    .select("email")
+    .limit(1)
+    .maybeSingle();
+  if (existingAdminError) return { bootstrapped: false, error: existingAdminError };
+  if (existingAdmin) return { bootstrapped: false, error: null };
+
   const { data, error } = await adminClient.rpc("bootstrap_initial_manager_admin", {
     p_email: normalizeEmail(email),
   });

@@ -5,7 +5,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { getCountries, getCountryCallingCode, parsePhoneNumberFromString, type CountryCode } from "libphonenumber-js";
 import type { Session, User } from "@supabase/supabase-js";
-import { getSupabaseClient, restoreServerManagedSession, setServerManagedSession } from "@/lib/supabase";
+import {
+  getServerManagedAccessToken,
+  getSupabaseClient,
+  restoreServerManagedSession,
+  setServerManagedSession,
+} from "@/lib/supabase";
 import {
   getSubscriptionAmountEur,
   getSubscriptionAmountUsd,
@@ -73,6 +78,39 @@ type Client = {
   requests: number;
   color: string;
 };
+type StoredClientRow = {
+  id: string;
+  name: string;
+  company_name: string;
+  email: string;
+  phone: string;
+  document_set: string;
+  requests: number;
+};
+
+function isStoredClientRow(value: unknown): value is StoredClientRow {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const row = value as Record<string, unknown>;
+  return typeof row.id === "string"
+    && typeof row.name === "string"
+    && typeof row.company_name === "string"
+    && typeof row.email === "string"
+    && typeof row.phone === "string"
+    && typeof row.document_set === "string"
+    && typeof row.requests === "number";
+}
+
+function getApiErrorMessage(value: unknown) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const result = value as Record<string, unknown>;
+  if (typeof result.error === "string") return result.error;
+  if (result.error && typeof result.error === "object" && !Array.isArray(result.error)) {
+    const error = result.error as Record<string, unknown>;
+    if (typeof error.message === "string") return error.message;
+  }
+  return typeof result.message === "string" ? result.message : null;
+}
+
 type NotificationItem = {
   id: string;
   clientId: string;
@@ -429,7 +467,8 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
     "Client name": "Nom du client", "e.g. Acme Accounting": "Ex. Cabinet ABC", "Request template": "Modèle de demande",
     "Choose a template...": "Choisir un modèle...", "Custom document request": "Demande de documents personnalisée",
     "Enter a client name and choose a request type.": "Saisissez le nom du client et choisissez un type de demande.",
-    Cancel: "Annuler", "Create request": "Créer la demande", "Demo workspace · client records and requests stay in this page only.": "Espace de démonstration · les clients et les demandes restent sur cette page.",
+    Cancel: "Annuler", "Create request": "Créer la demande",
+    "Client records are saved to your workspace account.": "Les fiches clients sont enregistrées dans votre espace de travail.",
     "Close dialog": "Fermer", "View": "Voir",
     "Open profile settings": "Ouvrir les paramètres du profil", active: "en cours",
     "Bank statement": "Relevé bancaire",
@@ -465,7 +504,14 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
     "No clients yet. Add your first client with New request.": "Aucun client pour le moment. Ajoutez-en un avec Nouvelle demande.",
     "Enter the phone number in international format, for example +213 555 01 23 45.": "Saisissez le numéro au format international, par exemple +213 555 01 23 45.",
     "Could not load client records.": "Impossible de charger les dossiers clients.",
+    "Could not load notifications because client records failed to load.": "Impossible de charger les notifications car les dossiers clients n’ont pas pu être chargés.",
+    "Could not load messages because client records failed to load.": "Impossible de charger les messages car les dossiers clients n’ont pas pu être chargés.",
+    "Sign in again to load your clients.": "Reconnectez-vous pour charger vos clients.",
+    "The database returned invalid client records.": "La base de données a renvoyé des dossiers clients invalides.",
     "Sign in again to add a client.": "Reconnectez-vous pour ajouter un client.",
+    "Sign in again to delete this client.": "Reconnectez-vous pour supprimer ce client.",
+    "Could not delete the client record.": "Impossible de supprimer la fiche client.",
+    "Saving the client timed out. Check the client list before retrying.": "L’enregistrement du client a expiré. Vérifiez la liste des clients avant de réessayer.",
     "Accountant reminder": "Rappel du comptable", "New client and request": "Nouveau client et demande",
     "No clients match": "Aucun client ne correspond à",
     "Bookkeeping, tax documents, and client requests—organized in one calm workspace.": "Comptabilité, documents fiscaux et demandes clients réunis dans un espace simple.",
@@ -484,11 +530,11 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
     "Simple client document management": "Gestion simple des documents clients",
     "Access your workspace": "Accédez à votre espace",
     "Enter your email and we’ll send you a 6-digit verification code.": "Saisissez votre e-mail et nous vous enverrons un code de vérification à 6 chiffres.",
-    "If this email is authorized, a six-digit code will be sent.": "Si cette adresse e-mail est autorisée, un code à six chiffres sera envoyé.",
+    "A six-digit code has been requested. Check your inbox and spam folder.": "Un code à six chiffres a été demandé. Vérifiez votre boîte de réception et vos courriers indésirables.",
     "This email is not authorized for manager access. Contact your administrator.": "Cette adresse e-mail n’est pas autorisée à accéder à l’espace manager. Contactez votre administrateur.",
     "Could not verify manager access. Please try again.": "Impossible de vérifier l’accès manager. Réessayez.",
     "Could not send the verification code. Please try again later.": "Impossible d’envoyer le code de vérification. Réessayez plus tard.",
-    "Manage authorized manager emails": "Gérer les e-mails des managers autorisés",
+    "Manage manager accounts": "Gérer les comptes des managers",
     "Enter the 6-digit code sent to your email.": "Saisissez le code à 6 chiffres envoyé à votre e-mail.",
     "A 6-digit verification code has been sent to your email.": "Un code de vérification à 6 chiffres a été envoyé à votre e-mail.",
     "Account creation is disabled. Please contact support.": "La création de compte est désactivée. Veuillez contacter l’assistance.",
@@ -545,6 +591,7 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
     "Choose a new password.": "Choisissez un nouveau mot de passe.",
     "Password updated successfully.": "Mot de passe mis à jour.",
     "Please wait…": "Veuillez patienter…",
+    "Code verification timed out. Try again.": "La vérification du code a expiré. Réessayez.",
     "Add a recovery phone number in Settings after you sign in.": "Ajoutez un numéro de récupération dans les paramètres après connexion.",
     "Password recovery isn’t connected in this demo yet.": "La récupération du mot de passe n’est pas encore disponible dans cette démo.",
     "Recovery phone number": "Téléphone de récupération",
@@ -753,7 +800,8 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
     "Client name": "اسم العميل", "e.g. Acme Accounting": "مثال: شركة المحاسبة", "Request template": "قالب الطلب",
     "Choose a template...": "اختر قالباً...", "Custom document request": "طلب مستندات مخصص",
     "Enter a client name and choose a request type.": "أدخل اسم العميل واختر نوع الطلب.",
-    Cancel: "إلغاء", "Create request": "إنشاء الطلب", "Demo workspace · client records and requests stay in this page only.": "مساحة تجريبية · تبقى سجلات العملاء والطلبات على هذه الصفحة فقط.",
+    Cancel: "إلغاء", "Create request": "إنشاء الطلب",
+    "Client records are saved to your workspace account.": "تُحفظ سجلات العملاء في مساحة العمل الخاصة بك.",
     "Close dialog": "إغلاق", "View": "عرض",
     "Open profile settings": "فتح إعدادات الملف الشخصي", active: "نشط",
     "Bank statement": "كشف حساب بنكي",
@@ -789,7 +837,14 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
     "No clients yet. Add your first client with New request.": "لا يوجد عملاء بعد. أضف أول عميل باستخدام طلب جديد.",
     "Enter the phone number in international format, for example +213 555 01 23 45.": "أدخل رقم الهاتف بالصيغة الدولية، مثال ‎+213 555 01 23 45.",
     "Could not load client records.": "تعذر تحميل سجلات العملاء.",
+    "Could not load notifications because client records failed to load.": "تعذر تحميل الإشعارات بسبب تعذر تحميل سجلات العملاء.",
+    "Could not load messages because client records failed to load.": "تعذر تحميل الرسائل بسبب تعذر تحميل سجلات العملاء.",
+    "Sign in again to load your clients.": "سجّل الدخول مرة أخرى لتحميل العملاء.",
+    "The database returned invalid client records.": "أعادت قاعدة البيانات سجلات عملاء غير صالحة.",
     "Sign in again to add a client.": "سجّل الدخول مرة أخرى لإضافة عميل.",
+    "Sign in again to delete this client.": "سجّل الدخول مرة أخرى لحذف هذا العميل.",
+    "Could not delete the client record.": "تعذر حذف سجل العميل.",
+    "Saving the client timed out. Check the client list before retrying.": "انتهت مهلة حفظ العميل. تحقق من قائمة العملاء قبل إعادة المحاولة.",
     "Accountant reminder": "تذكير من المحاسب", "New client and request": "عميل جديد وطلب",
     "No clients match": "لا يوجد عملاء يطابقون",
     "Bookkeeping, tax documents, and client requests—organized in one calm workspace.": "المحاسبة والوثائق الضريبية وطلبات العملاء، منظمة في مساحة عمل واحدة.",
@@ -808,11 +863,11 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
     "Simple client document management": "إدارة بسيطة لمستندات العملاء",
     "Access your workspace": "الدخول إلى مساحة عملك",
     "Enter your email and we’ll send you a 6-digit verification code.": "أدخل بريدك الإلكتروني وسنرسل لك رمز تحقق مكوناً من 6 أرقام.",
-    "If this email is authorized, a six-digit code will be sent.": "إذا كان هذا البريد الإلكتروني مصرحاً به، فسيتم إرسال رمز من ستة أرقام.",
+    "A six-digit code has been requested. Check your inbox and spam folder.": "تم طلب رمز مكون من 6 أرقام. تحقق من صندوق الوارد والبريد غير المرغوب فيه.",
     "This email is not authorized for manager access. Contact your administrator.": "هذا البريد الإلكتروني غير مصرح له بالوصول كمدير. تواصل مع المسؤول.",
     "Could not verify manager access. Please try again.": "تعذر التحقق من صلاحية وصول المدير. حاول مرة أخرى.",
     "Could not send the verification code. Please try again later.": "تعذر إرسال رمز التحقق. حاول مرة أخرى لاحقاً.",
-    "Manage authorized manager emails": "إدارة عناوين البريد الإلكتروني للمديرين المصرح لهم",
+    "Manage manager accounts": "إدارة حسابات المديرين",
     "Enter the 6-digit code sent to your email.": "أدخل الرمز المكون من 6 أرقام المرسل إلى بريدك الإلكتروني.",
     "A 6-digit verification code has been sent to your email.": "تم إرسال رمز تحقق مكون من 6 أرقام إلى بريدك الإلكتروني.",
     "Account creation is disabled. Please contact support.": "إنشاء الحسابات معطّل حالياً. يرجى التواصل مع الدعم.",
@@ -869,6 +924,7 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
     "Choose a new password.": "اختر كلمة مرور جديدة.",
     "Password updated successfully.": "تم تحديث كلمة المرور بنجاح.",
     "Please wait…": "يرجى الانتظار…",
+    "Code verification timed out. Try again.": "انتهت مهلة التحقق من الرمز. حاول مرة أخرى.",
     "Add a recovery phone number in Settings after you sign in.": "أضف رقم هاتف للاسترداد من الإعدادات بعد تسجيل الدخول.",
     "Password recovery isn’t connected in this demo yet.": "استرداد كلمة المرور غير متاح في هذه النسخة التجريبية بعد.",
     "Recovery phone number": "رقم هاتف الاسترداد",
@@ -1140,8 +1196,11 @@ export default function Home() {
   const [otpCode, setOtpCode] = useState("");
   const [otpSent, setOtpSent] = useState(false);
   const [otpCooldown, setOtpCooldown] = useState(0);
+  const [otpRequestPending, setOtpRequestPending] = useState(false);
   const [authNotice, setAuthNotice] = useState("");
   const [authBusy, setAuthBusy] = useState(false);
+  const otpRequestSequenceRef = useRef(0);
+  const otpVerificationInFlightRef = useRef(false);
   const [authUser, setAuthUser] = useState<User | null>(null);
   const [workspacePlan, setWorkspacePlan] = useState<PlanId | "free">("free");
   const [workspacePlanLoading, setWorkspacePlanLoading] = useState(false);
@@ -1661,16 +1720,19 @@ export default function Home() {
       if (checking) return;
       checking = true;
       try {
-        const { data, error } = await supabase.auth.getSession();
-        if (error) {
-          if (active) setAuthNotice(error.message);
+        const accessToken = await getServerManagedAccessToken(supabase);
+        if (!accessToken) {
+          await supabase.auth.signOut({ scope: "local" });
+          if (!active) return;
+          setAuthNotice("");
+          setScreen("auth");
           return;
         }
-        if (!data.session) return;
 
         const response = await fetch("/api/auth/manager-access", {
           cache: "no-store",
-          headers: { Authorization: `Bearer ${data.session.access_token}` },
+          headers: { Authorization: `Bearer ${accessToken}` },
+          signal: AbortSignal.timeout(8_000),
         });
         if (!active) return;
         if (response.status === 401 || response.status === 403) {
@@ -1852,26 +1914,42 @@ export default function Home() {
     requestedMessageClientIdRef.current = new URLSearchParams(window.location.search).get("clientId");
     async function loadWorkspaceRecords() {
       setDocumentTypes(readDocumentTypes(activeUser.id));
-      const { data: clientRows, error: clientsError } = await activeSupabase
-        .from("clients")
-        .select("id, name, company_name, email, phone, document_set, requests")
-        .eq("manager_id", activeUser.id)
-        .order("created_at", { ascending: false })
-        .limit(50)
-        .abortSignal(AbortSignal.timeout(8000));
+      const accessToken = await getServerManagedAccessToken(activeSupabase);
       if (disposed) return;
-      if (clientsError) {
+      let clientRows: StoredClientRow[] = [];
+      let clientsLoadError = "";
+      if (!accessToken) {
+        clientsLoadError = t("Sign in again to load your clients.");
+      }
+      if (!clientsLoadError) {
+        const response = await fetch("/api/clients", {
+          headers: { Authorization: `Bearer ${accessToken}` },
+          cache: "no-store",
+          signal: AbortSignal.timeout(8000),
+        });
+        const result = await response.json() as { data?: unknown; error?: unknown };
+        if (!response.ok || !Array.isArray(result.data)) {
+          clientsLoadError = getApiErrorMessage(result)
+            ?? `Client list request failed (HTTP ${response.status}).`;
+        } else if (!result.data.every(isStoredClientRow)) {
+          clientsLoadError = t("The database returned invalid client records.");
+        } else {
+          clientRows = result.data;
+        }
+      }
+      if (disposed) return;
+      if (clientsLoadError) {
         setClientsLoading(false);
         setClientsLoadFailed(true);
-        setClientNotice(`Could not load client records. ${clientsError.message}`);
-        setNotificationError(`Could not load notifications because client records failed to load. ${clientsError.message}`);
+        setClientNotice(`${t("Could not load client records.")} ${clientsLoadError}`);
+        setNotificationError(`${t("Could not load notifications because client records failed to load.")} ${clientsLoadError}`);
         setNotificationsLoading(false);
-        setMessagesError(`Could not load messages because client records failed to load. ${clientsError.message}`);
+        setMessagesError(`${t("Could not load messages because client records failed to load.")} ${clientsLoadError}`);
         setMessagesLoading(false);
         return;
       }
 
-      const loadedClients: Client[] = (clientRows ?? []).map((client, index) => ({
+      const loadedClients: Client[] = clientRows.map((client, index) => ({
         id: String(client.id),
         name: client.name,
         company: client.company_name,
@@ -2141,7 +2219,7 @@ export default function Home() {
       disposed = true;
       if (channel) void activeSupabase.removeChannel(channel);
     };
-  }, [authUser, workspaceLoadAttempt]);
+  }, [authUser, t, workspaceLoadAttempt]);
 
   const formatPrice = (amount: number) => new Intl.NumberFormat(
     locale === "fr" ? "fr-DZ" : locale === "ar" ? "ar-DZ" : "en-DZ",
@@ -2172,49 +2250,52 @@ export default function Home() {
       setAuthNotice(t("Please enter user@domain.com"));
       return;
     }
-    setAuthBusy(true);
-    try {
-      const response = await fetch("/api/auth/request-code", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email }),
-      });
-      const result = await response.json() as { message?: unknown; error?: unknown };
-      if (!response.ok) {
-        if (response.status === 429) {
-          const retryAfterSeconds = Number(response.headers.get("Retry-After"));
-          if (Number.isSafeInteger(retryAfterSeconds) && retryAfterSeconds > 0) {
-            setOtpCooldown(retryAfterSeconds);
+    const requestSequence = ++otpRequestSequenceRef.current;
+    setOtpSent(true);
+    setOtpCode("");
+    setOtpCooldown(0);
+    setOtpRequestPending(true);
+    const pendingTimeout = window.setTimeout(() => {
+      if (requestSequence === otpRequestSequenceRef.current) setOtpRequestPending(false);
+    }, 15_000);
+
+    void (async () => {
+      try {
+        const response = await fetch("/api/auth/request-code", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ email }),
+        });
+        const result = await response.json() as { message?: unknown; error?: unknown };
+        if (requestSequence !== otpRequestSequenceRef.current) return;
+        if (!response.ok) {
+          if (response.status === 429) {
+            const retryAfterSeconds = Number(response.headers.get("Retry-After"));
+            if (Number.isSafeInteger(retryAfterSeconds) && retryAfterSeconds > 0) {
+              setOtpCooldown(retryAfterSeconds);
+            }
+            setAuthNotice(t("Please wait a moment before requesting another code."));
+          } else {
+            setAuthNotice(typeof result.error === "string"
+              ? result.error
+              : t("Could not send the verification code. Please try again later."));
           }
-          setAuthNotice(t("Please wait a moment before requesting another code."));
-        } else {
-          setAuthNotice(typeof result.error === "string"
-            ? result.error
-            : t("Could not send the verification code. Please try again later."));
+          return;
         }
-        return;
+        setAuthNotice(t("A six-digit code has been requested. Check your inbox and spam folder."));
+      } catch (error: unknown) {
+        if (requestSequence !== otpRequestSequenceRef.current) return;
+        setAuthNotice(error instanceof Error ? error.message : t("Authentication request failed. Please try again."));
+      } finally {
+        window.clearTimeout(pendingTimeout);
+        if (requestSequence === otpRequestSequenceRef.current) setOtpRequestPending(false);
       }
-      setOtpSent(true);
-      setOtpCode("");
-      setOtpCooldown(60);
-      setAuthNotice(t("If this email is authorized, a six-digit code will be sent."));
-    } catch (error: unknown) {
-      setAuthNotice(error instanceof Error ? error.message : t("Authentication request failed. Please try again."));
-    } finally {
-      setAuthBusy(false);
-    }
+    })();
   }
 
-  async function submitSupabaseAuth(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!otpSent) {
-      await sendEmailOtpCode();
-      return;
-    }
-
+  async function verifySupabaseOtp(email: string, token: string) {
+    if (otpVerificationInFlightRef.current) return;
     setAuthNotice("");
-    const email = authIdentifier.trim();
-    const token = otpCode.trim();
     if (!isValidAuthEmail(email)) {
       setAuthNotice(t("Please enter user@domain.com"));
       return;
@@ -2230,12 +2311,14 @@ export default function Home() {
       return;
     }
 
+    otpVerificationInFlightRef.current = true;
     setAuthBusy(true);
     try {
       const response = await fetch("/api/auth/verify-code", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email, token }),
+        signal: AbortSignal.timeout(15_000),
       });
       const result = await response.json() as {
         error?: unknown;
@@ -2250,13 +2333,28 @@ export default function Home() {
       setOtpCode("");
       setOtpCooldown(0);
     } catch (error: unknown) {
-      setAuthNotice(error instanceof Error ? error.message : t("Authentication request failed. Please try again."));
+      setAuthNotice(error instanceof DOMException && error.name === "TimeoutError"
+        ? t("Code verification timed out. Try again.")
+        : error instanceof Error ? error.message : t("Authentication request failed. Please try again."));
     } finally {
+      otpVerificationInFlightRef.current = false;
       setAuthBusy(false);
     }
   }
 
+  async function submitSupabaseAuth(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!otpSent) {
+      await sendEmailOtpCode();
+      return;
+    }
+
+    await verifySupabaseOtp(authIdentifier.trim(), otpCode.trim());
+  }
+
   function resetOtpStep() {
+    otpRequestSequenceRef.current += 1;
+    setOtpRequestPending(false);
     setOtpSent(false);
     setOtpCode("");
     setOtpCooldown(0);
@@ -2760,6 +2858,9 @@ export default function Home() {
     setDeletingClient(true);
     setDocumentsError("");
     try {
+      const accessToken = await getServerManagedAccessToken(supabase);
+      if (!accessToken) throw new Error(t("Sign in again to delete this client."));
+
       const storagePaths: string[] = [];
       const pageSize = 1000;
       for (let from = 0; ; from += pageSize) {
@@ -2777,9 +2878,19 @@ export default function Home() {
         if (error) throw new Error(error.message);
       }
 
-      const { error: deleteError } = await supabase.from("clients").delete().eq("id", client.id);
-      if (deleteError) {
-        throw new Error(`Could not delete the client record after removing its files. ${deleteError.message}`);
+      const response = await fetch("/api/clients", {
+        method: "DELETE",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${accessToken}`,
+        },
+        body: JSON.stringify({ id: client.id }),
+        signal: AbortSignal.timeout(12_000),
+      });
+      const result: unknown = await response.json();
+      if (!response.ok) {
+        throw new Error(getApiErrorMessage(result)
+          ?? `Client deletion failed (HTTP ${response.status}).`);
       }
 
       setClients((current) => current.filter((item) => item.id !== client.id));
@@ -2839,7 +2950,6 @@ export default function Home() {
     const clientName = newClient.trim();
     const companyName = newCompany.trim();
     const phoneNumber = parsedPhone.number;
-    const requestId = Date.now();
     const supabase = getSupabaseClient();
     if (!supabase || !authUser) {
       setFormError(t("Sign in again to add a client."));
@@ -2848,28 +2958,50 @@ export default function Home() {
 
     setSavingClient(true);
     try {
+      const accessToken = await getServerManagedAccessToken(supabase);
+      if (!accessToken) throw new Error(t("Sign in again to add a client."));
+
+      const saveClient = async (method: "POST" | "PATCH", payload: Record<string, string>) => {
+        const response = await fetch("/api/clients", {
+          method,
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${accessToken}`,
+          },
+          body: JSON.stringify(payload),
+          signal: AbortSignal.timeout(12_000),
+        });
+        const result: unknown = await response.json();
+        const savedClientId = result && typeof result === "object" && !Array.isArray(result)
+          ? (result as Record<string, unknown>).data
+          : undefined;
+        const savedId = savedClientId && typeof savedClientId === "object" && !Array.isArray(savedClientId)
+          ? (savedClientId as Record<string, unknown>).id
+          : undefined;
+        const normalizedSavedId = typeof savedId === "string" && savedId
+          ? savedId
+          : typeof savedId === "number" && Number.isSafeInteger(savedId)
+            ? String(savedId)
+            : null;
+        if (!response.ok || !normalizedSavedId) {
+          throw new Error(getApiErrorMessage(result)
+            ?? `Client save request returned no saved ID (HTTP ${response.status}).`);
+        }
+        return normalizedSavedId;
+      };
+
       if (editingClient) {
         if (!editingClient.id) {
-          setFormError(t("Could not save the client record."));
-          return;
+          throw new Error(t("Could not save the client record."));
         }
-        const { error } = await supabase
-          .from("clients")
-          .update({
-            name: clientName,
-            company_name: companyName,
-            email: newEmail.trim(),
-            phone: phoneNumber,
-            document_set: newService,
-          })
-          .eq("id", editingClient.id)
-          .eq("manager_id", authUser.id)
-          .select("id")
-          .single();
-        if (error) {
-          setFormError(error.message);
-          return;
-        }
+        await saveClient("PATCH", {
+          id: editingClient.id,
+          name: clientName,
+          company_name: companyName,
+          email: newEmail.trim(),
+          phone: phoneNumber,
+          document_set: newService,
+        });
         setClients((current) => current.map((client) => client.id === editingClient.id
           ? {
             ...client,
@@ -2882,31 +3014,16 @@ export default function Home() {
           : client));
         setClientNotice(t("Client details saved."));
       } else {
-        const { data: savedClient, error } = await supabase
-          .from("clients")
-          .insert({
-            manager_id: authUser.id,
-            name: clientName,
-            company_name: companyName,
-            email: newEmail.trim(),
-            phone: phoneNumber,
-            document_set: newService,
-            requests: 1,
-          })
-          .select("id")
-          .single();
-        if (error) {
-          setFormError(
-            error.code === "PGRST205" || error.message.includes("public.clients")
-              ? t("The client database has not been set up yet. In Supabase SQL Editor, run the client notifications migration, then reload this page.")
-              : error.message,
-          );
-          return;
-        }
-
+        const savedClientId = await saveClient("POST", {
+          name: clientName,
+          company_name: companyName,
+          email: newEmail.trim(),
+          phone: phoneNumber,
+          document_set: newService,
+        });
         setClients((current) => [
           {
-            id: String(savedClient.id),
+            id: savedClientId,
             name: clientName,
             company: companyName,
             email: newEmail.trim(),
@@ -2919,7 +3036,9 @@ export default function Home() {
         ]);
       }
     } catch (error: unknown) {
-      setFormError(error instanceof Error ? error.message : "Could not save the client record.");
+      setFormError(error instanceof DOMException && error.name === "TimeoutError"
+        ? t("Saving the client timed out. Check the client list before retrying.")
+        : error instanceof Error ? error.message : t("Could not save the client record."));
       return;
     } finally {
       setSavingClient(false);
@@ -3969,7 +4088,7 @@ export default function Home() {
                   <span>{t("Email address")}</span>
                   {otpSent && (
                     <button
-                      disabled={authBusy}
+                      disabled={authBusy || otpRequestPending}
                       onClick={resetOtpStep}
                       style={{ padding: 0, border: 0, background: "transparent", color: "#2E8B57", cursor: "pointer", fontSize: "9px", fontWeight: 600 }}
                       type="button"
@@ -4032,7 +4151,7 @@ export default function Home() {
                     <span className="auth-help">{t("Check your inbox or spam folder.")}</span>
                     <button
                       className="auth-forgot"
-                      disabled={authBusy || otpCooldown > 0}
+                      disabled={authBusy || otpRequestPending || otpCooldown > 0}
                       onClick={() => void sendEmailOtpCode()}
                       style={{ marginTop: 0 }}
                       type="button"
@@ -4045,7 +4164,7 @@ export default function Home() {
 
               {authNotice && (
                 <p
-                  className={`auth-notice${otpSent && authNotice === t("If this email is authorized, a six-digit code will be sent.") ? " success" : ""}`}
+                  className={`auth-notice${otpSent && authNotice === t("A six-digit code has been requested. Check your inbox and spam folder.") ? " success" : ""}`}
                   role="status"
                 >
                   {authNotice}
@@ -4057,10 +4176,10 @@ export default function Home() {
                 type="submit"
               >
                 {t(
-                  authBusy
-                    ? "Please wait…"
-                    : otpSent
-                      ? "Verify and continue"
+                  otpSent
+                    ? "Verify and continue"
+                    : authBusy
+                      ? "Please wait…"
                       : otpCooldown > 0
                         ? "Resend in"
                         : "Send 6-digit code"
@@ -5336,7 +5455,7 @@ export default function Home() {
               </div>
               {formError && <p className="form-error" role="alert">{formError}</p>}
               <div className="modal-actions"><button className="cancel-button" onClick={closeClientForm} type="button">{t("Cancel")}</button><button className="primary-button" disabled={savingClient} type="submit"><Icon name={editingClient ? "check" : "plus"} size={16} /> {savingClient ? t("Please wait…") : t(editingClient ? "Save client details" : "Register client & create request")}</button></div>
-              <p className="demo-disclaimer">{t("Demo workspace · client records and requests stay in this page only.")}</p>
+              <p className="demo-disclaimer">{t("Client records are saved to your workspace account.")}</p>
             </form>
           </section>
         </div>

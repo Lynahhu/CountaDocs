@@ -55,7 +55,7 @@ export async function POST(request: Request) {
     return Response.json({ error: "Could not verify manager access." }, { status: 500 });
   }
   if (role !== "manager") {
-    return Response.json({ error: "That email is not an authorized manager account." }, { status: 404 });
+    return Response.json({ error: "That manager account is not recorded." }, { status: 404 });
   }
 
   const { userId: managerUserId, error: lookupError } = await findAuthUserIdByEmail(
