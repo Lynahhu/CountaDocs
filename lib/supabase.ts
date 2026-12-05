@@ -39,7 +39,7 @@ export async function setServerManagedSession(client: SupabaseClient, accessToke
   if (error) throw error;
 }
 
-export async function restoreServerManagedSession(client: SupabaseClient) {
+async function restoreServerManagedSessionUnlocked(client: SupabaseClient) {
   const response = await fetch("/api/auth/session", {
     method: "POST",
     cache: "no-store",
@@ -62,6 +62,16 @@ export async function restoreServerManagedSession(client: SupabaseClient) {
     authenticated: true,
     expiresAt: typeof result.expiresAt === "number" ? result.expiresAt : null,
   };
+}
+
+export async function restoreServerManagedSession(client: SupabaseClient) {
+  if (typeof navigator !== "undefined" && navigator.locks) {
+    return navigator.locks.request(
+      "countadocs-auth-session-restore",
+      () => restoreServerManagedSessionUnlocked(client),
+    );
+  }
+  return restoreServerManagedSessionUnlocked(client);
 }
 
 export async function getServerManagedAccessToken(client: SupabaseClient) {

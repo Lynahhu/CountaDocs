@@ -476,6 +476,9 @@ h1, h2, h3, p { margin-top: 0; }
 .client-messages-button { display: inline-flex; min-height: 32px; flex: 0 0 auto; align-items: center; gap: 6px; padding: 0 9px; border: 1px solid #e0e7f1; border-radius: 6px; color: #58718e; background: #f7f9fc; cursor: pointer; font-size: 9px; font-weight: 650; }
 .client-messages-button:hover { border-color: #c8d6e7; background: #eef3f9; }
 .client-messages-button:disabled { cursor: not-allowed; opacity: .5; }
+.client-reminder-button { display: inline-flex; min-height: 32px; flex: 0 0 auto; align-items: center; gap: 6px; padding: 0 9px; border: 1px solid #f2d1cd; border-radius: 6px; color: #b42318; background: #fff5f4; cursor: pointer; font-size: 9px; font-weight: 650; }
+.client-reminder-button:hover { border-color: #f1b5b0; background: #fee4e2; }
+.client-reminder-button:disabled { cursor: not-allowed; opacity: .5; }
 .edit-client-button { position: absolute; top: 9px; right: 30px; display: grid; width: 27px; height: 27px; flex: 0 0 auto; place-items: center; border: 1px solid transparent; border-radius: 50%; color: #638174; background: transparent; cursor: pointer; }
 .edit-client-button:hover { border-color: #d7e8df; color: #287450; background: #f0f8f3; }
 .edit-client-button:disabled { cursor: not-allowed; opacity: .45; }
@@ -487,6 +490,8 @@ h1, h2, h3, p { margin-top: 0; }
 .settings-fields { display: grid; gap: 16px; padding: 4px 20px 22px; }
 .settings-fields label, .form-label { display: grid; gap: 7px; color: #596661; font-size: 10px; font-weight: 600; }
 .settings-fields input, .form-label input, .form-label select { width: 100%; height: 39px; padding: 0 11px; border: 1px solid #e2e9e6; border-radius: 6px; color: #25312d; background: #fff; font-size: 11px; }
+.form-label textarea { width: 100%; min-height: 100px; padding: 10px 11px; border: 1px solid #e2e9e6; border-radius: 6px; color: #25312d; background: #fff; font: inherit; font-size: 11px; font-weight: 400; line-height: 1.5; resize: vertical; }
+.client-reminder-modal .reminder-save-note { margin: 0; padding: 10px; border-radius: 6px; color: #47715a; background: #f1f8f3; font-size: 10px; line-height: 1.5; text-align: left; }
 .phone-field { display: flex; width: 100%; align-items: stretch; gap: 8px; }
 .form-label .phone-field input { min-width: 0; }
 .form-label .phone-field input { flex: 1 1 0; }
@@ -627,14 +632,14 @@ h1, h2, h3, p { margin-top: 0; }
   .directory-copy { flex-basis: calc(100% - 46px); }
   .directory-copy span { overflow: hidden; max-width: 100%; text-overflow: ellipsis; white-space: nowrap; }
   .directory-requests { display: none; }
-  .uploads-button, .nudge-button { min-height: 30px; }
+  .uploads-button, .client-reminder-button, .nudge-button { min-height: 30px; }
   .messages-workspace { min-height: 620px; grid-template-columns: minmax(0, 1fr); grid-template-rows: 215px minmax(390px, 1fr); }
   .messages-sidebar { border-right: 0; border-bottom: 1px solid #e9efec; }
   .messages-conversation-list { display: flex; gap: 4px; overflow-x: auto; overflow-y: hidden; padding: 0 7px 8px; }
   .messages-conversation { width: 225px; min-width: 225px; min-height: 58px; }
   .messages-chat-history { min-height: 220px; padding: 12px; }
   .messages-composer { padding: 9px; }
-  .client-messages-button, .uploads-button, .nudge-button { padding-right: 7px; padding-left: 7px; font-size: 8px; }
+  .client-messages-button, .uploads-button, .client-reminder-button, .nudge-button { padding-right: 7px; padding-left: 7px; font-size: 8px; }
   .page-footer { flex-wrap: wrap; gap: 7px 12px; font-size: 8px; }
   .page-footer span:nth-child(2) { flex-basis: 100%; order: 2; }
 }

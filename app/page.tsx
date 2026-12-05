@@ -497,7 +497,15 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
     "Enter the client’s name, company, a valid email, phone, and document set.": "Saisissez le nom du client, son entreprise, un e-mail valide, un téléphone et un ensemble de documents.",
     "A client with this email is already registered.": "Un client avec cette adresse e-mail est déjà enregistré.",
     "The client database has not been set up yet. In Supabase SQL Editor, run the client notifications migration, then reload this page.": "La base de données clients n’est pas encore configurée. Dans l’éditeur SQL Supabase, exécutez la migration des notifications client, puis rechargez cette page.",
-    Nudge: "Relancer", "Nudge queued": "Relance mise en attente",
+    Nudge: "Relancer", "Nudge queued": "Relance mise en attente", Reminder: "Rappel",
+    "Schedule reminder": "Planifier un rappel", Date: "Date", Time: "Heure",
+    "Reminder message": "Message du rappel", "Schedule Reminder": "Planifier le rappel",
+    "Scheduling…": "Planification…", "Reminder scheduled.": "Rappel planifié.",
+    "This reminder will be saved to your workspace. No alert will be sent yet.": "Ce rappel sera enregistré dans votre espace. Aucune alerte ne sera envoyée pour le moment.",
+    "Choose a future date and time.": "Choisissez une date et une heure futures.",
+    "Enter a reminder message (up to 2,000 characters).": "Saisissez un message de rappel (2 000 caractères maximum).",
+    "Sign in again to schedule a reminder.": "Reconnectez-vous pour planifier un rappel.",
+    "Could not save this reminder.": "Impossible d’enregistrer ce rappel.",
     "This sample client is not connected to notifications. Add a real client record first.": "Ce client de démonstration n’est pas connecté aux notifications. Ajoutez d’abord un vrai client.",
     "Push alerts go to clients who sign in to the CountaDocs phone app with this verified email.": "Les notifications push sont envoyées aux clients qui se connectent à l’application mobile CountaDocs avec cette adresse e-mail vérifiée.",
     "Messages and push alerts are available in the website and client app.": "Les messages et notifications sont disponibles sur le site et dans l’application client.",
@@ -830,7 +838,15 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
     "Enter the client’s name, company, a valid email, phone, and document set.": "أدخل اسم العميل والشركة وبريداً إلكترونياً صحيحاً ورقم الهاتف ومجموعة المستندات.",
     "A client with this email is already registered.": "يوجد عميل مسجل بالفعل بهذا البريد الإلكتروني.",
     "The client database has not been set up yet. In Supabase SQL Editor, run the client notifications migration, then reload this page.": "لم يتم إعداد قاعدة بيانات العملاء بعد. شغّل ترحيل إشعارات العملاء في محرر SQL لدى Supabase، ثم أعد تحميل الصفحة.",
-    Nudge: "تذكير", "Nudge queued": "التذكير قيد الانتظار",
+    Nudge: "تذكير", "Nudge queued": "التذكير قيد الانتظار", Reminder: "تذكير",
+    "Schedule reminder": "جدولة تذكير", Date: "التاريخ", Time: "الوقت",
+    "Reminder message": "رسالة التذكير", "Schedule Reminder": "جدولة التذكير",
+    "Scheduling…": "جارٍ الجدولة…", "Reminder scheduled.": "تمت جدولة التذكير.",
+    "This reminder will be saved to your workspace. No alert will be sent yet.": "سيتم حفظ هذا التذكير في مساحة العمل. لن يتم إرسال تنبيه حالياً.",
+    "Choose a future date and time.": "اختر تاريخاً ووقتاً في المستقبل.",
+    "Enter a reminder message (up to 2,000 characters).": "أدخل رسالة تذكير (بحد أقصى 2000 حرف).",
+    "Sign in again to schedule a reminder.": "سجّل الدخول مجدداً لجدولة تذكير.",
+    "Could not save this reminder.": "تعذر حفظ هذا التذكير.",
     "This sample client is not connected to notifications. Add a real client record first.": "هذا العميل التجريبي غير متصل بالإشعارات. أضف سجلاً حقيقياً للعميل أولاً.",
     "Push alerts go to clients who sign in to the CountaDocs phone app with this verified email.": "تصل إشعارات الدفع إلى العملاء الذين يسجلون الدخول إلى تطبيق CountaDocs بهذا البريد الإلكتروني المؤكد.",
     "Messages and push alerts are available in the website and client app.": "تتوفر الرسائل والإشعارات في الموقع وتطبيق العميل.",
@@ -1176,6 +1192,16 @@ function isValidAuthEmail(email: string) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email);
 }
 
+function toLocalDateTimeInputValue(date: Date) {
+  return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+}
+
+function getNextHourDateTimeInputValue() {
+  const date = new Date();
+  date.setHours(date.getHours() + 1, 0, 0, 0);
+  return toLocalDateTimeInputValue(date);
+}
+
 function ProfileAvatar({ name, imageUrl, className }: { name: string; imageUrl: string; className: string }) {
   const [imageFailed, setImageFailed] = useState(false);
   return (
@@ -1283,6 +1309,12 @@ export default function Home() {
   const [nudgedClients, setNudgedClients] = useState<Set<string>>(() => new Set());
   const [sendingNudgeTo, setSendingNudgeTo] = useState<string | null>(null);
   const [clientNotice, setClientNotice] = useState("");
+  const [reminderClient, setReminderClient] = useState<Client | null>(null);
+  const [reminderDate, setReminderDate] = useState("");
+  const [reminderTime, setReminderTime] = useState("");
+  const [reminderMessage, setReminderMessage] = useState("");
+  const [reminderError, setReminderError] = useState("");
+  const [savingReminder, setSavingReminder] = useState(false);
   const [clientEditMode, setClientEditMode] = useState(false);
   const [clientFilter, setClientFilter] = useState("all");
   const [showClientFilters, setShowClientFilters] = useState(false);
@@ -1508,7 +1540,8 @@ export default function Home() {
     let validationSequence = 0;
     const acceptSession = async (session: Session, event: string) => {
       const currentValidation = ++validationSequence;
-      if (event === "SIGNED_IN") {
+      if (event === "SIGNED_IN" || event === "INITIAL_SESSION") {
+        // The session endpoint already revalidates the cookie-backed session on page load.
         syncAuthUser(session.user);
         setOtpSent(false);
         setOtpCode("");
@@ -1552,12 +1585,6 @@ export default function Home() {
         }
 
         syncAuthUser(session.user);
-        if (event === "INITIAL_SESSION") {
-          setOtpSent(false);
-          setOtpCode("");
-          setOtpCooldown(0);
-          setScreen("app");
-        }
       } catch (error: unknown) {
         if (!disposed && currentValidation === validationSequence) {
           setAuthNotice(error instanceof Error ? error.message : t("Could not verify manager access. Please try again."));
@@ -3090,6 +3117,83 @@ export default function Home() {
       setClientNotice(error instanceof Error ? error.message : "Could not send the client reminder.");
     } finally {
       setSendingNudgeTo(null);
+    }
+  }
+
+  function openReminderModal(client: Client) {
+    if (!client.id) return;
+    setClientNotice("");
+    const dateTime = getNextHourDateTimeInputValue();
+    const separator = dateTime.indexOf("T");
+    setReminderDate(dateTime.slice(0, separator));
+    setReminderTime(dateTime.slice(separator + 1));
+    setReminderMessage("");
+    setReminderError("");
+    setReminderClient(client);
+  }
+
+  function closeReminderModal() {
+    if (savingReminder) return;
+    setReminderClient(null);
+    setReminderError("");
+  }
+
+  async function scheduleClientReminder(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (savingReminder) return;
+    if (!reminderClient?.id) {
+      setReminderError(t("Could not save this reminder."));
+      return;
+    }
+
+    const scheduledAt = new Date(`${reminderDate}T${reminderTime}`);
+    if (!Number.isFinite(scheduledAt.getTime()) || scheduledAt.getTime() <= Date.now()) {
+      setReminderError(t("Choose a future date and time."));
+      return;
+    }
+    if (!reminderMessage.trim() || reminderMessage.trim().length > 2000) {
+      setReminderError(t("Enter a reminder message (up to 2,000 characters)."));
+      return;
+    }
+
+    const supabase = getSupabaseClient();
+    if (!supabase || !authUser) {
+      setReminderError(t("Sign in again to schedule a reminder."));
+      return;
+    }
+
+    setSavingReminder(true);
+    setReminderError("");
+    try {
+      const accessToken = await getServerManagedAccessToken(supabase);
+      if (!accessToken) throw new Error(t("Sign in again to schedule a reminder."));
+
+      const response = await fetch("/api/client-reminders", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${accessToken}`,
+        },
+        body: JSON.stringify({
+          clientId: reminderClient.id,
+          scheduledAt: scheduledAt.toISOString(),
+          message: reminderMessage.trim(),
+        }),
+        signal: AbortSignal.timeout(12_000),
+      });
+      const result: unknown = await response.json();
+      if (!response.ok) {
+        throw new Error(getApiErrorMessage(result) ?? t("Could not save this reminder."));
+      }
+
+      setClientNotice(t("Reminder scheduled."));
+      setReminderClient(null);
+      setReminderMessage("");
+      setReminderError("");
+    } catch (error: unknown) {
+      setReminderError(error instanceof Error ? error.message : t("Could not save this reminder."));
+    } finally {
+      setSavingReminder(false);
     }
   }
 
@@ -5062,6 +5166,17 @@ export default function Home() {
                           <span>{t("Messages")}</span>
                         </button>
                         <button
+                          aria-label={`${t("Reminder")} ${client.name} ${client.company}`}
+                          className="client-reminder-button"
+                          disabled={!client.id}
+                          onClick={() => openReminderModal(client)}
+                          title={t("Schedule reminder")}
+                          type="button"
+                        >
+                          <Icon name="clock" size={15} />
+                          <span>{t("Reminder")}</span>
+                        </button>
+                        <button
                           aria-label={`${t("Nudge")} ${client.name} ${client.company}`}
                           aria-pressed={nudgedClients.has(client.email)}
                           className={`nudge-button${nudgedClients.has(client.email) ? " nudged" : ""}`}
@@ -5456,6 +5571,86 @@ export default function Home() {
               {formError && <p className="form-error" role="alert">{formError}</p>}
               <div className="modal-actions"><button className="cancel-button" onClick={closeClientForm} type="button">{t("Cancel")}</button><button className="primary-button" disabled={savingClient} type="submit"><Icon name={editingClient ? "check" : "plus"} size={16} /> {savingClient ? t("Please wait…") : t(editingClient ? "Save client details" : "Register client & create request")}</button></div>
               <p className="demo-disclaimer">{t("Client records are saved to your workspace account.")}</p>
+            </form>
+          </section>
+        </div>
+      )}
+
+      {reminderClient && (
+        <div
+          className="modal-backdrop"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) closeReminderModal();
+          }}
+        >
+          <section
+            aria-labelledby="client-reminder-modal-title"
+            aria-modal="true"
+            className="request-modal client-reminder-modal"
+            role="dialog"
+          >
+            <div className="modal-heading">
+              <div>
+                <span className="modal-icon"><Icon name="clock" size={19} /></span>
+                <h2 id="client-reminder-modal-title">{t("Schedule reminder")}</h2>
+                <p>{reminderClient.name}</p>
+              </div>
+              <button
+                aria-label={t("Close dialog")}
+                className="icon-button"
+                disabled={savingReminder}
+                onClick={closeReminderModal}
+                type="button"
+              >
+                <Icon name="close" />
+              </button>
+            </div>
+            <form onSubmit={scheduleClientReminder}>
+              <p className="demo-disclaimer reminder-save-note">
+                {t("This reminder will be saved to your workspace. No alert will be sent yet.")}
+              </p>
+              <label className="form-label" htmlFor="client-reminder-date">
+                {t("Date")}
+                <input
+                  id="client-reminder-date"
+                  min={toLocalDateTimeInputValue(new Date()).slice(0, 10)}
+                  onChange={(event) => setReminderDate(event.target.value)}
+                  required
+                  type="date"
+                  value={reminderDate}
+                />
+              </label>
+              <label className="form-label" htmlFor="client-reminder-time">
+                {t("Time")}
+                <input
+                  id="client-reminder-time"
+                  onChange={(event) => setReminderTime(event.target.value)}
+                  required
+                  type="time"
+                  value={reminderTime}
+                />
+              </label>
+              <label className="form-label" htmlFor="client-reminder-message">
+                {t("Reminder message")}
+                <textarea
+                  id="client-reminder-message"
+                  maxLength={2000}
+                  onChange={(event) => setReminderMessage(event.target.value)}
+                  required
+                  rows={4}
+                  value={reminderMessage}
+                />
+              </label>
+              {reminderError && <p className="form-error" role="alert">{reminderError}</p>}
+              <div className="modal-actions">
+                <button className="cancel-button" disabled={savingReminder} onClick={closeReminderModal} type="button">
+                  {t("Cancel")}
+                </button>
+                <button className="primary-button" disabled={savingReminder} type="submit">
+                  <Icon name="clock" size={15} />
+                  {savingReminder ? t("Scheduling…") : t("Schedule Reminder")}
+                </button>
+              </div>
             </form>
           </section>
         </div>

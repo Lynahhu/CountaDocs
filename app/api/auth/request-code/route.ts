@@ -69,6 +69,13 @@ export async function POST(request: Request) {
       );
     }
 
+    if (error.status === 0 || error.name === "AuthRetryableFetchError") {
+      return Response.json(
+        { error: "Could not reach Supabase Auth, so the email request did not complete. Check the connection and try again." },
+        { status: 503 },
+      );
+    }
+
     return Response.json({
       error: "Could not send the verification code. Check the Supabase Auth email delivery logs.",
     }, { status: 502 });
