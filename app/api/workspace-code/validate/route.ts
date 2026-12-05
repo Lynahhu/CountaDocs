@@ -50,7 +50,7 @@ export async function POST(request: Request) {
       }, { status: 400 });
     }
 
-    const cleaned = rawInput.replace(/-/g, "");
+    const cleaned = rawInput.replace(/[^A-Z0-9]/g, "");
     const formatted = cleaned.length === 8 ? `${cleaned.slice(0, 4)}-${cleaned.slice(4)}` : rawInput;
     const candidates = Array.from(new Set([rawInput, formatted]));
 

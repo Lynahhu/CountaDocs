@@ -6,7 +6,7 @@ function genericResponse() {
 }
 
 export async function POST(request: Request) {
-  const ipLimit = checkRateLimit("manager-otp-ip", getClientIp(request), 8, 15 * 60 * 1000);
+  const ipLimit = checkRateLimit("manager-otp-ip", getClientIp(request), 12, 15 * 60 * 1000);
   if (!ipLimit.allowed) {
     return Response.json(
       { error: "Too many code requests. Please try again later." },
@@ -29,7 +29,7 @@ export async function POST(request: Request) {
   }
 
   const email = normalizeEmail(emailValue);
-  const emailLimit = checkRateLimit("manager-otp-email", email, 5, 15 * 60 * 1000);
+  const emailLimit = checkRateLimit("manager-otp-email", email, 8, 15 * 60 * 1000);
   if (!emailLimit.allowed) {
     return Response.json(
       { error: "Too many code requests. Please try again later." },
@@ -63,7 +63,23 @@ export async function POST(request: Request) {
   });
   if (error) {
     console.error("Supabase could not send a manager email code:", error);
-    return Response.json({ error: "Could not send the verification code. Please try again later." }, { status: 502 });
+    if (error.status === 429 || error.code === "over_email_send_rate_limit") {
+      const waitMatch = error.message.match(/after\s+(\d+)\s+seconds?/i);
+      const retryAfterSeconds = waitMatch ? Number(waitMatch[1]) : null;
+      return Response.json(
+        { error: "Too many code requests. Please wait before trying again." },
+        {
+          status: 429,
+          headers: retryAfterSeconds && Number.isSafeInteger(retryAfterSeconds)
+            ? { "Retry-After": String(retryAfterSeconds) }
+            : undefined,
+        },
+      );
+    }
+
+    return Response.json({
+      error: "Could not send the verification code. Check the Supabase Auth email delivery logs.",
+    }, { status: 502 });
   }
 
   return genericResponse();

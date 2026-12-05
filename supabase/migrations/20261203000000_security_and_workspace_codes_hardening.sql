@@ -159,7 +159,9 @@ begin
   return query
   select wc.manager_id, wc.public_workspace_id, wc.is_active
   from public.workspace_codes as wc
-  where wc.code = normalized or wc.code = formatted
+  where wc.is_active = true
+  and (wc.code = normalized or wc.code = formatted)
+  order by wc.created_at desc
   limit 1;
 end;
 $$;

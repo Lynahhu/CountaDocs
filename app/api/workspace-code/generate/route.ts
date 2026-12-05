@@ -62,29 +62,31 @@ export async function POST(request: Request) {
     if ("response" in authResult) return authResult.response;
     const user = authResult.context.user;
     if (!user.email) {
-      return NextResponse.json({ error: "A verified manager email is required" }, { status: 401 });
+      return NextResponse.json({ error: "A verified account email is required" }, { status: 401 });
     }
 
     const { role, error: roleError } = await getManagerAccountRole(authResult.context.adminClient, user.email);
     if (roleError) {
-      console.error("Could not verify manager access before generating a workspace code:", roleError);
-      return NextResponse.json({ error: "Could not verify manager access" }, { status: 500 });
+      console.error("Could not verify workspace access before generating a workspace code:", roleError);
+      return NextResponse.json({ error: "Could not verify workspace access" }, { status: 500 });
     }
-    if (role !== "manager") {
-      return NextResponse.json({ error: "Manager access is required" }, { status: 403 });
+    if (role !== "manager" && role !== "platform_admin") {
+      return NextResponse.json({ error: "An authorized workspace account is required" }, { status: 403 });
     }
 
-    const managerSession = await getManagerSessionState(
-      authResult.context.adminClient,
-      user.id,
-      authResult.context.sessionId,
-    );
-    if (managerSession.error) {
-      console.error("Could not verify the manager session before generating a workspace code:", managerSession.error);
-      return NextResponse.json({ error: "Could not verify the manager session" }, { status: 500 });
-    }
-    if (!managerSession.active) {
-      return NextResponse.json({ error: "This manager session was revoked. Verify your email again." }, { status: 401 });
+    if (role === "manager") {
+      const managerSession = await getManagerSessionState(
+        authResult.context.adminClient,
+        user.id,
+        authResult.context.sessionId,
+      );
+      if (managerSession.error) {
+        console.error("Could not verify the manager session before generating a workspace code:", managerSession.error);
+        return NextResponse.json({ error: "Could not verify the manager session" }, { status: 500 });
+      }
+      if (!managerSession.active) {
+        return NextResponse.json({ error: "This manager session was revoked. Verify your email again." }, { status: 401 });
+      }
     }
 
     const supabase = createClient(supabaseUrl, supabaseAnonKey, {
@@ -128,8 +130,11 @@ export async function POST(request: Request) {
 
     if (!fullError && fullRow) {
       latestRecord = fullRow;
-    } else if (fullError && /qr_code/i.test(fullError.message)) {
-      hasQrColumn = false;
+    } else if (fullError) {
+      if (/qr_code/i.test(fullError.message)) {
+        hasQrColumn = false;
+      }
+
       const fallback = await supabase
         .from("workspace_codes")
         .select("id, code, public_workspace_id, created_at")
@@ -138,7 +143,20 @@ export async function POST(request: Request) {
         .order("created_at", { ascending: false })
         .limit(1)
         .maybeSingle();
-      if (fallback.data) latestRecord = fallback.data;
+
+      if (!fallback.error && fallback.data) {
+        latestRecord = fallback.data;
+      } else {
+        const minimalFallback = await supabase
+          .from("workspace_codes")
+          .select("id, code, created_at")
+          .eq("manager_id", user.id)
+          .eq("is_active", true)
+          .order("created_at", { ascending: false })
+          .limit(1)
+          .maybeSingle();
+        if (!minimalFallback.error && minimalFallback.data) latestRecord = minimalFallback.data;
+      }
     }
 
     // 2. If not regenerating and a valid code already exists, return the latest active one

@@ -5,7 +5,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { getCountries, getCountryCallingCode, parsePhoneNumberFromString, type CountryCode } from "libphonenumber-js";
 import type { Session, User } from "@supabase/supabase-js";
-import QRCode from "qrcode";
 import { getSupabaseClient, restoreServerManagedSession, setServerManagedSession } from "@/lib/supabase";
 import {
   getSubscriptionAmountEur,
@@ -1241,27 +1240,10 @@ export default function Home() {
   const [workspaceCode, setWorkspaceCode] = useState("");
   const [workspaceCodeLoading, setWorkspaceCodeLoading] = useState(false);
   const [qrDataUrl, setQrDataUrl] = useState("");
+  const [workspaceCodeError, setWorkspaceCodeError] = useState("");
   const [publicWorkspaceId, setPublicWorkspaceId] = useState("WS-00001");
   const [showConnectClientsModal, setShowConnectClientsModal] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
-
-  useEffect(() => {
-    if (!workspaceCode) {
-      setQrDataUrl("");
-      return;
-    }
-    let cancelled = false;
-    void QRCode.toDataURL(workspaceCode, {
-      width: 360,
-      margin: 2,
-      color: { dark: "#163826", light: "#FFFFFF" },
-    }).then((url) => {
-      if (!cancelled) setQrDataUrl(url);
-    }).catch(() => {
-      if (!cancelled) setQrDataUrl("");
-    });
-    return () => { cancelled = true; };
-  }, [workspaceCode]);
 
   useEffect(() => {
     if (otpCooldown <= 0) return;
@@ -1467,6 +1449,15 @@ export default function Home() {
     let validationSequence = 0;
     const acceptSession = async (session: Session, event: string) => {
       const currentValidation = ++validationSequence;
+      if (event === "SIGNED_IN") {
+        syncAuthUser(session.user);
+        setOtpSent(false);
+        setOtpCode("");
+        setOtpCooldown(0);
+        setScreen("app");
+        return;
+      }
+
       try {
         const accessResponse = await fetch("/api/auth/manager-access", {
           cache: "no-store",
@@ -1502,7 +1493,7 @@ export default function Home() {
         }
 
         syncAuthUser(session.user);
-        if (event === "SIGNED_IN" || event === "INITIAL_SESSION") {
+        if (event === "INITIAL_SESSION") {
           setOtpSent(false);
           setOtpCode("");
           setOtpCooldown(0);
@@ -2190,11 +2181,17 @@ export default function Home() {
       });
       const result = await response.json() as { message?: unknown; error?: unknown };
       if (!response.ok) {
-        setAuthNotice(response.status === 429
-          ? t("Please wait a moment before requesting another code.")
-          : typeof result.error === "string"
+        if (response.status === 429) {
+          const retryAfterSeconds = Number(response.headers.get("Retry-After"));
+          if (Number.isSafeInteger(retryAfterSeconds) && retryAfterSeconds > 0) {
+            setOtpCooldown(retryAfterSeconds);
+          }
+          setAuthNotice(t("Please wait a moment before requesting another code."));
+        } else {
+          setAuthNotice(typeof result.error === "string"
             ? result.error
             : t("Could not send the verification code. Please try again later."));
+        }
         return;
       }
       setOtpSent(true);
@@ -2978,13 +2975,17 @@ export default function Home() {
   }
 
   // Fetch or generate permanent workspace code for the current manager (never expires, stays identical across sessions)
-  async function fetchWorkspaceCode(regenerate = false) {
+  const fetchWorkspaceCode = useCallback(async (regenerate = false) => {
     const supabase = getSupabaseClient();
     if (!supabase || !authUser) return;
     setWorkspaceCodeLoading(true);
+    setWorkspaceCodeError("");
     try {
       const { data: { session } } = await supabase.auth.getSession();
-      if (!session?.access_token) return;
+      if (!session?.access_token) {
+        setWorkspaceCodeError("Your session expired. Please sign in again.");
+        return;
+      }
       const res = await fetch("/api/workspace-code/generate", {
         method: "POST",
         headers: {
@@ -2994,34 +2995,50 @@ export default function Home() {
         body: JSON.stringify({ regenerate }),
       });
       const data = await res.json();
-      if (data.code) setWorkspaceCode(data.code);
-      if (data.qrCode) setQrDataUrl(data.qrCode);
+      if (!res.ok) {
+        setWorkspaceCodeError(data.error || "Could not load the access code.");
+        return;
+      }
+      if (data.code) setWorkspaceCode(String(data.code).trim().toUpperCase());
+      if (data.qrCode) setQrDataUrl(String(data.qrCode));
+      else setQrDataUrl("");
       if (data.workspaceId) setPublicWorkspaceId(data.workspaceId);
     } catch (err) {
       console.error("Failed to fetch workspace code:", err);
+      setWorkspaceCodeError("Could not reach the workspace code service.");
     } finally {
       setWorkspaceCodeLoading(false);
     }
-  }
+  }, [authUser]);
 
   useEffect(() => {
     if (authUser && !workspaceCode) {
-      void fetchWorkspaceCode(false);
+      const timer = window.setTimeout(() => {
+        void fetchWorkspaceCode(false);
+      }, 0);
+      return () => window.clearTimeout(timer);
     }
-  }, [authUser]);
+  }, [authUser, workspaceCode, fetchWorkspaceCode]);
 
   function renderWorkspaceAccessBody(qrSize: number) {
     if (!workspaceCode) {
       return (
-        <button
-          type="button"
-          className="primary-button"
-          disabled={workspaceCodeLoading}
-          onClick={() => void fetchWorkspaceCode(false)}
-          style={{ margin: "14px auto" }}
-        >
-          {workspaceCodeLoading ? t("Generating...") : t("Generate Access Code")}
-        </button>
+        <>
+          <button
+            type="button"
+            className="primary-button"
+            disabled={workspaceCodeLoading}
+            onClick={() => void fetchWorkspaceCode(false)}
+            style={{ margin: "14px auto" }}
+          >
+            {workspaceCodeLoading ? t("Generating...") : t("Generate Access Code")}
+          </button>
+          {workspaceCodeError && (
+            <p role="alert" style={{ margin: "8px 0 0", fontSize: "12px", color: "#B91C1C" }}>
+              {workspaceCodeError}
+            </p>
+          )}
+        </>
       );
     }
 
@@ -3030,11 +3047,12 @@ export default function Home() {
         <div style={{ marginBottom: "12px", display: "flex", justifyContent: "center" }}>
           <div style={{ position: "relative", display: "inline-block" }}>
             {qrDataUrl && (
-              <img
+              <Image
                 src={qrDataUrl}
                 alt={`QR code for ${workspaceCode}`}
                 width={qrSize}
                 height={qrSize}
+                unoptimized
                 style={{ borderRadius: "10px", border: "1.5px solid #E5E7EB", padding: "6px", background: "#fff", display: "block" }}
               />
             )}
@@ -3145,6 +3163,12 @@ export default function Home() {
             </a>
           )}
         </div>
+
+        {workspaceCodeError && (
+          <p role="alert" style={{ margin: "8px 0 0", fontSize: "12px", color: "#B91C1C" }}>
+            {workspaceCodeError}
+          </p>
+        )}
 
         <p style={{ fontSize: "11px", color: "#6B7280", margin: "8px 0 0", lineHeight: 1.4 }}>
           {t("Previous codes remain active forever.")}
@@ -3941,7 +3965,19 @@ export default function Home() {
             </div>
             <form className="auth-form" onSubmit={submitSupabaseAuth}>
               <label>
-                {t("Email address")}
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", direction: "ltr" }}>
+                  <span>{t("Email address")}</span>
+                  {otpSent && (
+                    <button
+                      disabled={authBusy}
+                      onClick={resetOtpStep}
+                      style={{ padding: 0, border: 0, background: "transparent", color: "#2E8B57", cursor: "pointer", fontSize: "9px", fontWeight: 600 }}
+                      type="button"
+                    >
+                      {t("Change email")}
+                    </button>
+                  )}
+                </div>
                 <input
                   aria-invalid={authIdentifier.length > 0 && !authEmailValid}
                   autoComplete="email"
@@ -3963,17 +3999,7 @@ export default function Home() {
 
               {otpSent && (
                 <label>
-                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px" }}>
-                    <span>{t("6-digit verification code")}</span>
-                    <button
-                      disabled={authBusy}
-                      onClick={resetOtpStep}
-                      style={{ padding: 0, border: 0, background: "transparent", color: "#2E8B57", cursor: "pointer", fontSize: "9px", fontWeight: 600 }}
-                      type="button"
-                    >
-                      {t("Change email")}
-                    </button>
-                  </div>
+                  {t("6-digit verification code")}
                   <input
                     aria-invalid={otpCode.length > 0 && !otpCodeValid}
                     autoComplete="one-time-code"
@@ -4021,14 +4047,21 @@ export default function Home() {
                   {authNotice}
                 </p>
               )}
-              <button className="auth-submit" disabled={authBusy || !authFormValid} type="submit">
+              <button
+                className="auth-submit"
+                disabled={authBusy || !authFormValid || (!otpSent && otpCooldown > 0)}
+                type="submit"
+              >
                 {t(
                   authBusy
                     ? "Please wait…"
                     : otpSent
                       ? "Verify and continue"
-                      : "Send 6-digit code"
+                      : otpCooldown > 0
+                        ? "Resend in"
+                        : "Send 6-digit code"
                 )}
+                {!otpSent && otpCooldown > 0 ? ` ${otpCooldown}s` : ""}
               </button>
             </form>
           </section>
