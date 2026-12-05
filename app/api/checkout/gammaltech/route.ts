@@ -10,7 +10,12 @@ import {
   CHECKOUT_CLAIM_COOKIE_NAME,
   CHECKOUT_CLAIM_COOKIE_PATH,
 } from "@/lib/checkout-claim";
-import { getSubscriptionAmountUsd, type SubscriptionBillingCycle, type SubscriptionPlanId } from "@/lib/subscription-plans";
+import {
+  getSubscriptionAmountEur,
+  getSubscriptionAmountUsd,
+  type SubscriptionBillingCycle,
+  type SubscriptionPlanId,
+} from "@/lib/subscription-plans";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -52,7 +57,11 @@ export async function POST(request: Request) {
 
   const plan: SubscriptionPlanId = planValue;
   const billingCycle: SubscriptionBillingCycle = billingCycleValue;
-  const amount = getSubscriptionAmountUsd(plan, billingCycle);
+  const currencyValue = payload.currency;
+  const currency = currencyValue === "EUR" ? "EUR" : "USD";
+  const amount = currency === "EUR"
+    ? getSubscriptionAmountEur(plan, billingCycle)
+    : getSubscriptionAmountUsd(plan, billingCycle);
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
   if (!supabaseUrl || !serviceRoleKey) {
@@ -70,7 +79,7 @@ export async function POST(request: Request) {
   checkoutUrl.search = new URLSearchParams({
     pid: String(projectId),
     amount: amount.toFixed(2),
-    currency: "USD",
+    currency,
     desc: description,
     callback: callbackUrl.toString(),
   }).toString();

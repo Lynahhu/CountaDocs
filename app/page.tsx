@@ -8,6 +8,7 @@ import type { Session, User } from "@supabase/supabase-js";
 import QRCode from "qrcode";
 import { getSupabaseClient, restoreServerManagedSession, setServerManagedSession } from "@/lib/supabase";
 import {
+  getSubscriptionAmountEur,
   getSubscriptionAmountUsd,
   SUBSCRIPTION_PLAN_PRICES_DZD,
   type SubscriptionBillingCycle,
@@ -18,6 +19,7 @@ type RequestStatus = "Awaiting client action" | "Reminder sent";
 type Locale = "en" | "fr" | "ar";
 type Screen = "landing" | "plans" | "checkout" | "auth" | "app";
 type BillingCycle = SubscriptionBillingCycle;
+type DisplayCurrency = "DZD" | "USD" | "EUR";
 type Greeting = "Good morning" | "Good afternoon" | "Good evening";
 type PlanId = SubscriptionPlanId;
 type DocumentRequest = {
@@ -1133,6 +1135,7 @@ function ProfileAvatar({ name, imageUrl, className }: { name: string; imageUrl: 
 export default function Home() {
   const [screen, setScreen] = useState<Screen>("landing");
   const [billingCycle, setBillingCycle] = useState<BillingCycle>("monthly");
+  const [displayCurrency, setDisplayCurrency] = useState<DisplayCurrency>("DZD");
   const [selectedPlan, setSelectedPlan] = useState<PlanId>("starter");
   const [authIdentifier, setAuthIdentifier] = useState("");
   const [otpCode, setOtpCode] = useState("");
@@ -2153,13 +2156,23 @@ export default function Home() {
     locale === "fr" ? "fr-DZ" : locale === "ar" ? "ar-DZ" : "en-DZ",
     { style: "currency", currency: "DZD", maximumFractionDigits: 0 },
   ).format(amount);
+  const formatDisplayPrice = (plan: SubscriptionPlanId, cycle: SubscriptionBillingCycle) => {
+    if (displayCurrency === "USD") {
+      return `$${getSubscriptionAmountUsd(plan, cycle).toFixed(2)}`;
+    }
+    if (displayCurrency === "EUR") {
+      return `€${getSubscriptionAmountEur(plan, cycle).toFixed(2)}`;
+    }
+    return formatPrice(SUBSCRIPTION_PLAN_PRICES_DZD[plan][cycle]);
+  };
   const activePlan = subscriptionPlans.find((plan) => plan.id === selectedPlan) ?? subscriptionPlans[0];
   const activePrice = billingCycle === "monthly" ? activePlan.monthlyPrice : activePlan.yearlyPrice;
 
-  const intlAmount = getSubscriptionAmountUsd(selectedPlan, billingCycle).toFixed(2);
-  const displayPrice = paymentCategory === "national"
+  const displayPrice = paymentCategory === "national" || displayCurrency === "DZD"
     ? formatPrice(activePrice)
-    : `$${intlAmount}`;
+    : displayCurrency === "EUR"
+      ? `€${getSubscriptionAmountEur(selectedPlan, billingCycle).toFixed(2)}`
+      : `$${getSubscriptionAmountUsd(selectedPlan, billingCycle).toFixed(2)}`;
 
   async function sendEmailOtpCode() {
     setAuthNotice("");
@@ -3167,6 +3180,7 @@ export default function Home() {
         body: JSON.stringify(isInternational ? {
           plan: selectedPlan,
           billingCycle,
+          currency: displayCurrency === "EUR" ? "EUR" : "USD",
         } : {
           plan: selectedPlan,
           billingCycle,
@@ -3240,16 +3254,28 @@ export default function Home() {
                   <button aria-pressed={billingCycle === "monthly"} className={billingCycle === "monthly" ? "selected" : ""} onClick={() => setBillingCycle("monthly")} type="button">{t("MONTHLY")}</button>
                   <button aria-pressed={billingCycle === "yearly"} className={billingCycle === "yearly" ? "selected" : ""} onClick={() => setBillingCycle("yearly")} type="button">{t("YEARLY")} <span>{t("Save 17%")}</span></button>
                 </div>
+                <div aria-label={t("Currency")} className="currency-switcher" style={{ marginLeft: "10px" }}>
+                  {(["DZD", "USD", "EUR"] as DisplayCurrency[]).map((currency) => (
+                    <button
+                      aria-pressed={displayCurrency === currency}
+                      className={`currency-pill${displayCurrency === currency ? " active" : ""}`}
+                      key={currency}
+                      onClick={() => setDisplayCurrency(currency)}
+                      type="button"
+                    >
+                      {currency}
+                    </button>
+                  ))}
+                </div>
               </div>
               <div className="plan-grid">
                 {subscriptionPlans.map((plan) => {
-                  const price = billingCycle === "monthly" ? plan.monthlyPrice : plan.yearlyPrice;
                   const isPro = plan.id === "pro";
                   return (
                     <article className={`plan-card${isPro ? " plan-card-featured" : ""}`} key={plan.id}>
                       {isPro && <div className="plan-ribbon">{t("Best value")}</div>}
                       <div className="plan-card-title"><div><span className="plan-tier">{t(plan.id === "pro" ? "Pro" : "Starter")}</span><h2>{t(isPro ? "For growing practices" : "For independent practices")}</h2></div>{!isPro && <span className="trial-tag">{t("7-day free trial")}</span>}</div>
-                      <div className="plan-price"><strong>{formatPrice(price)}</strong><span>/{t(billingCycle === "monthly" ? "per month" : "per year")}</span></div>
+                      <div className="plan-price"><strong>{formatDisplayPrice(plan.id, billingCycle)}</strong><span>/{t(billingCycle === "monthly" ? "per month" : "per year")}</span></div>
                       {billingCycle === "yearly" && <p className="plan-saving">{t("Save 17%")} · {t("Billed annually")}</p>}
                       <ul className="plan-features">{plan.features.map((feature) => <li key={feature}><Icon name="check" size={16} />{t(feature)}</li>)}</ul>
                       <button className={isPro ? "plan-secondary-cta" : "plan-primary-cta"} onClick={() => { setSelectedPlan(plan.id); setScreen("checkout"); }} type="button">{t(isPro ? "Choose Pro" : "Start free trial")}<Icon name="chevron" size={15} /></button>
@@ -3265,6 +3291,19 @@ export default function Home() {
                 <span className="subscription-eyebrow">{t("Payment method")}</span>
                 <h1>{t("Confirm & Pay")}</h1>
                 <p>{t("Review your plan and proceed to secure payment.")}</p>
+                <div aria-label={t("Currency")} className="currency-switcher" style={{ marginTop: "14px" }}>
+                  {(["USD", "EUR"] as DisplayCurrency[]).map((currency) => (
+                    <button
+                      aria-pressed={displayCurrency === currency}
+                      className={`currency-pill${displayCurrency === currency ? " active" : ""}`}
+                      key={currency}
+                      onClick={() => setDisplayCurrency(currency)}
+                      type="button"
+                    >
+                      {currency}
+                    </button>
+                  ))}
+                </div>
               </div>
               <div className="checkout-grid">
                 <section className="checkout-card-preview">
@@ -3314,6 +3353,7 @@ export default function Home() {
                       }}
                       onClick={() => {
                         setPaymentCategory("national");
+                        setDisplayCurrency("DZD");
                         setCheckoutError("");
                       }}
                     >
@@ -3344,6 +3384,7 @@ export default function Home() {
                       }}
                       onClick={() => {
                         setPaymentCategory("international");
+                        setDisplayCurrency((current) => current === "EUR" ? "EUR" : "USD");
                         setCheckoutError("");
                       }}
                     >
@@ -3551,7 +3592,19 @@ export default function Home() {
                         <p style={{ fontSize: "13px", fontWeight: 600, color: "#1C3326", margin: 0 }}>
                           {t("Select your international payment method:")}
                         </p>
-                        <span style={{ fontSize: "12px", fontWeight: 700, color: "#4B6358" }}>USD</span>
+                        <div aria-label={t("Currency")} className="currency-switcher" role="group">
+                          {(["USD", "EUR"] as DisplayCurrency[]).map((currency) => (
+                            <button
+                              aria-pressed={displayCurrency === currency}
+                              className={`currency-pill${displayCurrency === currency ? " active" : ""}`}
+                              key={currency}
+                              onClick={() => setDisplayCurrency(currency)}
+                              type="button"
+                            >
+                              {currency}
+                            </button>
+                          ))}
+                        </div>
                       </div>
 
                       <div

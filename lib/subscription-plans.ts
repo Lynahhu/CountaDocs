@@ -5,17 +5,25 @@ export const SUBSCRIPTION_PLAN_PRICES_DZD: Record<
   SubscriptionPlanId,
   Record<SubscriptionBillingCycle, number>
 > = {
-  starter: { monthly: 1500, yearly: 15000 },
-  pro: { monthly: 3500, yearly: 35000 },
+  starter: { monthly: 2000, yearly: 20000 },
+  pro: { monthly: 4500, yearly: 45000 },
 };
 
-const DZD_PER_USD = 137.17;
+const DZD_PER_USD = 138.6313;
+const DZD_PER_EUR = 150.27;
 
 export function getSubscriptionAmountUsd(
   plan: SubscriptionPlanId,
   billingCycle: SubscriptionBillingCycle,
 ) {
   return Number((SUBSCRIPTION_PLAN_PRICES_DZD[plan][billingCycle] / DZD_PER_USD).toFixed(2));
+}
+
+export function getSubscriptionAmountEur(
+  plan: SubscriptionPlanId,
+  billingCycle: SubscriptionBillingCycle,
+) {
+  return Number((SUBSCRIPTION_PLAN_PRICES_DZD[plan][billingCycle] / DZD_PER_EUR).toFixed(2));
 }
 
 export function getSubscriptionExpiryDate(start: Date, billingCycle: SubscriptionBillingCycle) {
