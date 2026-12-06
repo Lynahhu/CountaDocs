@@ -376,7 +376,7 @@ h1, h2, h3, p { margin-top: 0; }
 .messages-conversation-title strong { overflow: hidden; color: #34413b; font-size: 10px; font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
 .messages-conversation-title time { flex: 0 0 auto; color: #96a19c; font-size: 8px; }
 .messages-conversation-preview { overflow: hidden; color: #84908a; font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }
-.messages-unread-dot { width: 8px; height: 8px; flex: 0 0 auto; border-radius: 50%; background: #289568; }
+.messages-unread-count { display: grid; min-width: 18px; height: 18px; flex: 0 0 auto; place-items: center; padding: 0 5px; border-radius: 10px; color: #fff; background: #289568; font-size: 9px; font-weight: 700; }
 .messages-list-empty { margin: 12px 8px; color: #87938d; font-size: 9px; line-height: 1.5; text-align: center; }
 .messages-list-skeleton { padding: 3px 4px; }
 .messages-skeleton-row { display: flex; min-height: 65px; align-items: center; gap: 10px; padding: 9px; }
@@ -403,9 +403,8 @@ h1, h2, h3, p { margin-top: 0; }
 .message-bubble-footer { position: relative; top: 3px; display: inline-flex; align-items: center; gap: 1px; margin-inline-start: 6px; line-height: 1; white-space: nowrap; vertical-align: baseline; }
 .message-bubble.editing .message-bubble-footer { position: static; display: flex; margin-inline-start: 0; margin-top: 6px; justify-content: flex-end; }
 .message-bubble time { color: currentColor; font-size: 10px; line-height: 1; opacity: .72; }
-.message-actions-trigger { position: absolute; z-index: 2; top: 3px; right: -28px; display: grid; width: 23px; height: 23px; place-items: center; padding: 0; border: 0; border-radius: 50%; color: #52635a; background: transparent; cursor: pointer; opacity: 0; pointer-events: none; transition: opacity .16s ease, background-color .16s ease, transform .16s ease; }
-.message-bubble-wrap.sent .message-actions-trigger { right: auto; left: -28px; color: #d6f1e4; }
-.message-bubble-wrap:hover .message-actions-trigger, .message-bubble-wrap:focus-within .message-actions-trigger, .message-bubble-wrap.menu-open .message-actions-trigger { opacity: 1; pointer-events: auto; }
+.message-actions-trigger { position: static; z-index: 2; display: grid; width: 22px; height: 22px; flex: 0 0 22px; place-items: center; margin-left: 2px; padding: 0; border: 0; border-radius: 50%; color: #7a8580; background: transparent; cursor: pointer; opacity: 1; pointer-events: auto; transition: background-color .16s ease, transform .16s ease; }
+.message-bubble-wrap.sent .message-actions-trigger { color: #d0d4d2; }
 .message-actions-trigger:hover { background: #0000000d; transform: scale(1.05); }
 .message-bubble-wrap.sent .message-actions-trigger:hover { background: #ffffff24; }
 .message-read-receipt { display: inline-flex; align-items: center; color: rgba(255, 255, 255, 0.72); line-height: 1; }
@@ -415,24 +414,23 @@ h1, h2, h3, p { margin-top: 0; }
 .message-reply-quote { display: grid; gap: 3px; margin-bottom: 4px; padding: 5px 8px; border-left: 2px solid #70a989; border-radius: 3px; color: inherit; background: #0000000a; }
 .message-reply-quote strong { font-size: 10px; }
 .message-reply-quote span { max-width: 36ch; overflow: hidden; font-size: 11px; opacity: .78; text-overflow: ellipsis; white-space: nowrap; }
-.message-actions-menu { position: absolute; z-index: 5; top: calc(100% + 6px); right: 0; display: grid; width: max-content; min-width: 148px; max-width: min(220px, calc(100vw - 32px)); gap: 3px; padding: 5px; border: 1px solid #e2e8e4; border-radius: 9px; background: #fff; box-shadow: 0 8px 24px #172b221f; }
-.message-row.received .message-actions-menu { right: auto; left: 0; }
-.message-actions-menu > button, .message-delete-confirm > button { display: flex; width: 100%; min-height: 34px; align-items: center; gap: 9px; padding: 0 9px; border: 0; border-radius: 6px; color: #36443c; background: transparent; cursor: pointer; font-size: 12px; font-weight: 550; text-align: left; }
+.message-actions-menu { position: fixed; z-index: 10000; display: grid; width: max-content; min-width: 148px; max-width: min(220px, calc(100vw - 24px)); gap: 3px; padding: 5px; border: 1px solid #e2e8e4; border-radius: 9px; color: #36443c; background: #fff; box-shadow: 0 8px 24px #172b221f; font-size: 12px; font-weight: 550; line-height: 1.35; }
+.message-actions-menu > button, .message-delete-confirm > button { display: flex; width: 100%; min-height: 34px; align-items: center; gap: 9px; padding: 0 9px; border: 0; border-radius: 6px; color: inherit; background: transparent; cursor: pointer; font-family: inherit; font-size: inherit; font-weight: inherit; line-height: inherit; text-align: left; }
 .message-actions-menu > button:hover, .message-delete-confirm > button:hover { background: #f3f6f4; }
 .message-actions-menu > .message-action-delete, .message-delete-confirm > .message-action-delete { color: #dc2626; }
 .message-actions-menu > .message-action-delete:hover, .message-delete-confirm > .message-action-delete:hover { background: #fef2f2; }
 .message-actions-menu button:disabled { cursor: not-allowed; opacity: .5; }
-.message-info-details { display: grid; gap: 8px; margin: 0 5px 3px; padding: 8px; border-radius: 6px; color: #758179; background: #f5f8f6; font-size: 10px; }
+.message-info-details { display: grid; gap: 8px; margin: 0 5px 3px; padding: 8px; border-radius: 6px; color: #758179; background: #f5f8f6; font-size: inherit; }
 .message-info-details > span { display: grid; gap: 3px; }
-.message-info-details time { color: #34443b; font-size: 10px; }
+.message-info-details time { color: #34443b; font-size: inherit; }
 .message-forward-picker { display: grid; max-height: 190px; gap: 3px; overflow-y: auto; padding: 4px; border-radius: 6px; background: #f5f8f6; }
-.message-forward-picker > strong { padding: 4px 5px; color: #758179; font-size: 10px; }
-.message-forward-picker > button { display: flex; min-height: 34px; align-items: center; gap: 7px; padding: 3px 5px; border: 0; border-radius: 5px; color: #36443c; background: transparent; cursor: pointer; font-size: 10px; text-align: left; }
+.message-forward-picker > strong { padding: 4px 5px; color: #758179; font-size: inherit; }
+.message-forward-picker > button { display: flex; min-height: 34px; align-items: center; gap: 7px; padding: 3px 5px; border: 0; border-radius: 5px; color: #36443c; background: transparent; cursor: pointer; font-family: inherit; font-size: inherit; font-weight: inherit; line-height: inherit; text-align: left; }
 .message-forward-picker > button:hover { background: #e9f1ec; }
 .message-forward-picker > button:disabled { cursor: wait; opacity: .6; }
 .message-forward-picker .messages-avatar { width: 25px; height: 25px; font-size: 8px; }
 .message-delete-confirm { display: grid; gap: 4px; padding: 4px; }
-.message-delete-confirm > span { padding: 3px 6px 5px; color: #68776f; font-size: 11px; }
+.message-delete-confirm > span { padding: 3px 6px 5px; color: #68776f; font-size: inherit; }
 .message-edit-actions { display: flex; align-items: center; gap: 8px; }
 .message-edit-actions button { display: inline-flex; align-items: center; gap: 4px; padding: 3px 4px; border: 0; border-radius: 4px; color: #68776f; background: transparent; cursor: pointer; font-size: 11px; font-weight: 500; transition: color .14s, background-color .14s; }
 .message-edit-actions button:hover { color: #147852; background: #e5f1e9; }
@@ -514,6 +512,23 @@ h1, h2, h3, p { margin-top: 0; }
 .form-label textarea { width: 100%; min-height: 100px; padding: 10px 11px; border: 1px solid #e2e9e6; border-radius: 6px; color: #25312d; background: #fff; font: inherit; font-size: 11px; font-weight: 400; line-height: 1.5; resize: vertical; }
 .deadline-current { margin: 0; color: #596661; font-size: 10px; }
 .deadline-current strong { color: #27654e; }
+.deadline-date-input {
+  border-color: #c5dfcf !important;
+  background: #edf8f1 !important;
+  color-scheme: light;
+  accent-color: #2a9d6f;
+}
+.deadline-date-input:focus {
+  border-color: #76b894 !important;
+  background: #e7f5ec !important;
+  box-shadow: 0 0 0 3px rgba(42, 157, 111, 0.12);
+  outline: none;
+}
+.deadline-date-input::-webkit-calendar-picker-indicator {
+  cursor: pointer;
+  opacity: 0.72;
+  filter: invert(38%) sepia(18%) saturate(1110%) hue-rotate(102deg) brightness(88%);
+}
 .deadline-clear-button { min-height: 30px; margin-right: auto; padding: 0 9px; border: 1px solid #f0d7d4; border-radius: 5px; color: #a63a31; background: #fff; cursor: pointer; font-size: 9px; font-weight: 600; }
 .deadline-clear-button:hover { background: #fff5f4; }
 .deadline-clear-button:disabled { cursor: wait; opacity: .5; }

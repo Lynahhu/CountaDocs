@@ -50,6 +50,8 @@ The deadline status becomes **Overdue** when the deadline passes without an uplo
    12. `supabase/migrations/20261206000000_client_reminders.sql` is a legacy scheduled-reminder migration.
    13. `supabase/migrations/20261207000000_scheduled_client_reminder_delivery.sql` adds the legacy reminder dispatcher. Existing projects that applied these migrations should run the deadline migration next.
    14. `supabase/migrations/20261208000000_client_submission_deadlines.sql` adds request deadlines and replaces any legacy reminder cron with a deadline notification dispatcher. For a fresh project, apply this after the client and document migrations; the legacy reminder migrations are not required.
+   15. `supabase/migrations/20261209000000_client_deadline_push_reminders.sql` adds the optional 24-hour client deadline reminder.
+   16. `supabase/migrations/20261210000000_complete_multitenant_messaging.sql` creates manager records and one conversation per client, backfills existing messages, and enforces manager/client membership isolation. Apply it after the existing client, membership, and messaging migrations and before deploying the matching website and mobile-app changes. Website and mobile message sends now require a successful Supabase insert response before they are shown as sent.
 
    If the website reports that `public.clients` cannot be found, the migrations were run in a different Supabase project from the one configured in `.env.local`. Use the same project everywhere.
 

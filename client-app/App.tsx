@@ -699,10 +699,20 @@ export default function App() {
     try {
       const { data, error } = await supabase
         .from("client_messages")
-        .insert({ client_id: clientId, sender_id: user.id, sender_role: "client", body })
-        .select("id, client_id, sender_id, body, created_at, manager_read_at, client_read_at")
+        .insert({
+          client_id: clientId,
+          sender_id: user.id,
+          sender_role: "client",
+          sender_type: "client",
+          body,
+          content: body,
+        })
+        .select("id, conversation_id, client_id, sender_id, sender_role, sender_type, body, content, created_at, manager_read_at, client_read_at, is_read")
         .single();
       if (error) throw new Error(error.message);
+      if (typeof data.conversation_id !== "string" || data.content !== body) {
+        throw new Error("Supabase did not confirm the message was saved to its conversation.");
+      }
       setClientMessages((current) => [
         ...current.filter((message) => message.id !== data.id),
         data as ClientMessage,

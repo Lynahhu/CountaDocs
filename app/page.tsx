@@ -1,8 +1,9 @@
 "use client";
 
 import Image from "next/image";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { getCountries, getCountryCallingCode, parsePhoneNumberFromString, type CountryCode } from "libphonenumber-js";
 import type { Session, User } from "@supabase/supabase-js";
 import {
@@ -148,10 +149,12 @@ type ClientMessage = {
 };
 type StoredClientMessage = {
   id: string;
+  conversation_id?: string;
   client_id: string | number;
   sender_id: string;
   sender_role: "manager" | "accountant" | "client";
   body: string;
+  content?: string;
   created_at: string;
   manager_read_at: string | null;
   client_read_at: string | null;
@@ -260,11 +263,6 @@ function messageFromRecord(record: StoredClientMessage): ClientMessage {
     forwardedFromMessageId: record.forwarded_from_message_id ?? null,
     pinnedAt: record.pinned_at ?? null,
   };
-}
-
-function isMissingInteractiveMessageColumns(error: { message: string }) {
-  return /reply_to_message_id|forwarded_from_message_id|pinned_at/i.test(error.message)
-    && /column|schema cache|does not exist|not found/i.test(error.message);
 }
 
 function documentCategoryFromDatabase(category: string): DocumentCategory {
@@ -1275,6 +1273,9 @@ export default function Home() {
   const [deletingMessageId, setDeletingMessageId] = useState<string | null>(null);
   const [confirmingDeleteMessageId, setConfirmingDeleteMessageId] = useState<string | null>(null);
   const [openMessageActionsId, setOpenMessageActionsId] = useState<string | null>(null);
+  const [messageActionsMenuPosition, setMessageActionsMenuPosition] = useState<{ top: number; left: number } | null>(null);
+  const messageActionsMenuRef = useRef<HTMLDivElement>(null);
+  const messageActionTriggerRefs = useRef(new Map<string, HTMLButtonElement>());
   const [messageInfoId, setMessageInfoId] = useState<string | null>(null);
   const [replyingToMessageId, setReplyingToMessageId] = useState<string | null>(null);
   const [forwardingMessageId, setForwardingMessageId] = useState<string | null>(null);
@@ -1346,6 +1347,52 @@ export default function Home() {
   const [showConnectClientsModal, setShowConnectClientsModal] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
 
+  useLayoutEffect(() => {
+    if (!openMessageActionsId) return;
+
+    const updatePosition = () => {
+      const trigger = messageActionTriggerRefs.current.get(openMessageActionsId);
+      const menu = messageActionsMenuRef.current;
+      const bubble = trigger?.closest<HTMLElement>("[data-message-action-container]");
+      if (!trigger || !menu || !bubble) return;
+
+      const bubbleRect = bubble.getBoundingClientRect();
+      const menuRect = menu.getBoundingClientRect();
+      const edge = 12;
+      const gap = 0;
+      const row = bubble.closest(".message-row");
+      const isSentMessage = row?.classList.contains("sent") ?? false;
+      const preferredLeft = isSentMessage
+        ? bubbleRect.right - menuRect.width
+        : bubbleRect.left;
+      const left = Math.max(edge, Math.min(preferredLeft, window.innerWidth - menuRect.width - edge));
+      const top = Math.max(
+        0,
+        Math.min(bubbleRect.top - menuRect.height - gap, window.innerHeight - menuRect.height),
+      );
+
+      setMessageActionsMenuPosition((current) => (
+        current?.top === top && current.left === left
+          ? current
+          : { top, left }
+      ));
+    };
+
+    updatePosition();
+    window.addEventListener("resize", updatePosition);
+    document.addEventListener("scroll", updatePosition, true);
+    return () => {
+      window.removeEventListener("resize", updatePosition);
+      document.removeEventListener("scroll", updatePosition, true);
+    };
+  }, [
+    clients.length,
+    confirmingDeleteMessageId,
+    forwardingMessageId,
+    messageInfoId,
+    openMessageActionsId,
+  ]);
+
   useEffect(() => {
     const initialTimer = window.setTimeout(() => setCurrentTime(Date.now()), 0);
     const timer = window.setInterval(() => setCurrentTime(Date.now()), 60_000);
@@ -1404,6 +1451,7 @@ export default function Home() {
     };
     const handlePointerDown = (event: PointerEvent) => {
       if (!(event.target instanceof Element)) return;
+      if (messageActionsMenuRef.current?.contains(event.target)) return;
       const container = event.target.closest<HTMLElement>("[data-message-action-container]");
       if (container?.dataset.messageActionContainer !== openMessageActionsId) closeMenu();
     };
@@ -2136,38 +2184,41 @@ export default function Home() {
         });
 
       const messagesLoad = (async () => {
-        const initialMessages = await activeSupabase
-          .from("client_messages")
-          .select(clientMessageColumns)
-          .in("client_id", clientIds)
-          .order("created_at", { ascending: true })
-          .abortSignal(AbortSignal.timeout(10000));
-        let messageRows: unknown[] | null = initialMessages.data;
-        let messageError = initialMessages.error;
-        let supportsInteractiveActions = !messageError;
+        let messageRows: unknown[] = [];
+        let messageError = "";
+        let supportsInteractiveActions = false;
 
-        if (messageError && isMissingInteractiveMessageColumns(messageError)) {
-          setMessageSchemaNotice("Reply, forward, and pin require the latest Supabase Messages migration.");
-          const fallback = await activeSupabase
-            .from("client_messages")
-            .select(baseClientMessageColumns)
-            .in("client_id", clientIds)
-            .order("created_at", { ascending: true })
-            .abortSignal(AbortSignal.timeout(10000));
-          messageRows = fallback.data;
-          messageError = fallback.error;
-          supportsInteractiveActions = false;
-        } else if (!messageError) {
-          setMessageSchemaNotice("");
+        try {
+          if (!accessToken) throw new Error(t("Sign in again to load your clients."));
+          const response = await fetch("/api/messages", {
+            headers: { Authorization: `Bearer ${accessToken}` },
+            cache: "no-store",
+            signal: AbortSignal.timeout(10_000),
+          });
+          const result = await response.json() as {
+            data?: unknown;
+            error?: unknown;
+            interactiveActionsAvailable?: unknown;
+          };
+          if (!response.ok || !Array.isArray(result.data)) {
+            throw new Error(getApiErrorMessage(result) ?? `Message history request failed (HTTP ${response.status}).`);
+          }
+          messageRows = result.data;
+          supportsInteractiveActions = result.interactiveActionsAvailable !== false;
+          setMessageSchemaNotice(supportsInteractiveActions
+            ? ""
+            : "Reply, forward, and pin require the latest Supabase Messages migration.");
+        } catch (error: unknown) {
+          messageError = error instanceof Error ? error.message : "Unexpected error.";
         }
 
         if (disposed) return;
         setInteractiveMessageSchemaAvailable(supportsInteractiveActions);
         if (messageError) {
-          setMessagesError(`Could not load messages. ${messageError.message}`);
+          setMessagesError(`Could not load messages. ${messageError}`);
           setMessages([]);
         } else {
-          setMessages((messageRows ?? []).filter(isStoredClientMessage).map(messageFromRecord));
+          setMessages(messageRows.filter(isStoredClientMessage).map(messageFromRecord));
           setMessagesError("");
         }
         setMessagesLoading(false);
@@ -2523,8 +2574,8 @@ export default function Home() {
     return {
       id: clientId,
       clientId,
-      client: client.company,
-      detail: client.name,
+      client: client.name,
+      detail: client.company,
       service: client.documentSet,
       progress: uploadedCount > 0 ? 100 : 0,
       status,
@@ -2864,24 +2915,41 @@ export default function Home() {
 
     setDeletingMessageId(message.id);
     setMessagesError("");
+    setMessages((current) => current.filter((item) => item.id !== message.id));
+    setConfirmingDeleteMessageId(null);
+    setOpenMessageActionsId(null);
     try {
-      const { error } = await supabase
-        .from("client_messages")
-        .delete()
-        .eq("id", message.id)
-        .eq("sender_id", authUser.id)
-        .eq("sender_role", "manager")
-        .select("id")
-        .single();
-      if (error) throw new Error(error.message);
-      setMessages((current) => current.filter((item) => item.id !== message.id));
+      const accessToken = await getServerManagedAccessToken(supabase);
+      if (!accessToken) throw new Error(t("Sign in again to manage your messages."));
+      const response = await fetch("/api/messages", {
+        method: "DELETE",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${accessToken}`,
+        },
+        body: JSON.stringify({ message_id: message.id }),
+        signal: AbortSignal.timeout(8_000),
+      });
+      const result = await response.json() as { data?: unknown; error?: unknown };
+      if (!response.ok) {
+        throw new Error(getApiErrorMessage(result) ?? t("Could not delete this message."));
+      }
+      const deletedRecord = result.data && typeof result.data === "object"
+        ? result.data as Record<string, unknown>
+        : null;
+      if (!deletedRecord || deletedRecord.id !== message.id) {
+        throw new Error(t("The database did not confirm the message was deleted."));
+      }
       if (editingMessageId === message.id) {
         setEditingMessageId(null);
         setEditMessageDraft("");
       }
-      setConfirmingDeleteMessageId(null);
-      setOpenMessageActionsId(null);
     } catch (error: unknown) {
+      setMessages((current) => (
+        current.some((item) => item.id === message.id)
+          ? current
+          : [...current, message].sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))
+      ));
       setMessagesError(error instanceof Error ? error.message : t("Could not delete this message."));
     } finally {
       setDeletingMessageId(null);
@@ -2947,8 +3015,18 @@ export default function Home() {
       if (!response.ok) {
         throw new Error(getApiErrorMessage(result) ?? t("Could not send this message."));
       }
-      if (!isStoredClientMessage(result.data)) throw new Error("The message service returned an invalid response.");
-      const savedMessage = messageFromRecord(result.data);
+      const savedRecord = result.data && typeof result.data === "object"
+        ? result.data as Record<string, unknown>
+        : null;
+      if (
+        !savedRecord
+        || !isStoredClientMessage(savedRecord)
+        || typeof savedRecord.conversation_id !== "string"
+        || savedRecord.content !== messageText
+      ) {
+        throw new Error(t("Supabase did not confirm the message was saved to its conversation."));
+      }
+      const savedMessage = messageFromRecord(savedRecord);
       setMessages((current) => [...current.filter((item) => item.id !== optimisticId && item.id !== savedMessage.id), savedMessage]
         .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt)));
       setReplyingToMessageId(null);
@@ -4761,7 +4839,11 @@ export default function Home() {
                             </span>
                             <span className="messages-conversation-preview">{lastMessage?.body ?? t("No messages yet. Send the first message.")}</span>
                           </span>
-                          {unread > 0 && <span aria-label={`${unread} unread`} className="messages-unread-dot" />}
+                          {unread > 0 && (
+                            <span aria-label={`${unread} unread`} className="messages-unread-count">
+                              {unread > 99 ? "99+" : unread}
+                            </span>
+                          )}
                         </button>
                       );
                     })}
@@ -4832,23 +4914,6 @@ export default function Home() {
                                   ) : (
                                     <p>{message.body}</p>
                                   )}
-                                  {!isEditingMessage && (
-                                    <button
-                                      aria-expanded={openMessageActionsId === message.id}
-                                      aria-haspopup="menu"
-                                      aria-label={t("Message actions")}
-                                      className="message-actions-trigger"
-                                      onClick={() => {
-                                        setConfirmingDeleteMessageId(null);
-                                        setMessageInfoId(null);
-                                        setForwardingMessageId(null);
-                                        setOpenMessageActionsId((current) => current === message.id ? null : message.id);
-                                      }}
-                                      type="button"
-                                    >
-                                      <Icon name="chevronDown" size={16} />
-                                    </button>
-                                  )}
                                   <span className="message-bubble-footer">
                                     <time dateTime={message.createdAt}>{messageTimeLabel}</time>
                                     {isManagerMessage && (
@@ -4859,10 +4924,42 @@ export default function Home() {
                                         </svg>
                                       </span>
                                     )}
+                                    {!isEditingMessage && (
+                                      <button
+                                        aria-expanded={openMessageActionsId === message.id}
+                                        aria-haspopup="menu"
+                                        aria-label={t("Message actions")}
+                                        className="message-actions-trigger"
+                                        ref={(element) => {
+                                          if (element) messageActionTriggerRefs.current.set(message.id, element);
+                                          else messageActionTriggerRefs.current.delete(message.id);
+                                        }}
+                                        onClick={() => {
+                                          setConfirmingDeleteMessageId(null);
+                                          setMessageInfoId(null);
+                                          setForwardingMessageId(null);
+                                          setMessageActionsMenuPosition(null);
+                                          setOpenMessageActionsId((current) => current === message.id ? null : message.id);
+                                        }}
+                                        type="button"
+                                      >
+                                        <Icon name="chevronDown" size={18} />
+                                      </button>
+                                    )}
                                   </span>
                                 </div>
-                                {openMessageActionsId === message.id && editingMessageId !== message.id && (
-                                  <div aria-label={t("Message actions")} className="message-actions-menu" role="menu">
+                                {openMessageActionsId === message.id && editingMessageId !== message.id && typeof document !== "undefined" && createPortal(
+                                  <div
+                                    aria-label={t("Message actions")}
+                                    className="message-actions-menu"
+                                    ref={messageActionsMenuRef}
+                                    role="menu"
+                                    style={{
+                                      top: messageActionsMenuPosition?.top ?? 0,
+                                      left: messageActionsMenuPosition?.left ?? 0,
+                                      visibility: messageActionsMenuPosition ? "visible" : "hidden",
+                                    }}
+                                  >
                                     <button onClick={() => setMessageInfoId((current) => current === message.id ? null : message.id)} role="menuitem" type="button">
                                       <Icon name="info" size={15} />{t("Message info")}
                                     </button>
@@ -4885,6 +4982,11 @@ export default function Home() {
                                         type="button"
                                       >
                                         <Icon name="reply" size={15} />{t("Reply")}
+                                      </button>
+                                    )}
+                                    {canManageMessage && (
+                                      <button className="message-action-edit" onClick={() => editMessage(message)} role="menuitem" type="button">
+                                        <Icon name="pencil" size={15} />{t("Edit")}
                                       </button>
                                     )}
                                     <button onClick={() => void copyMessage(message)} role="menuitem" type="button">
@@ -4925,11 +5027,6 @@ export default function Home() {
                                       </button>
                                     )}
                                     {canManageMessage && (
-                                      <button className="message-action-edit" onClick={() => editMessage(message)} role="menuitem" type="button">
-                                        <Icon name="pencil" size={15} />{t("Edit")}
-                                      </button>
-                                    )}
-                                    {canManageMessage && (
                                       confirmingDeleteMessageId === message.id ? (
                                         <div className="message-delete-confirm">
                                           <span>{t("Confirm delete?")}</span>
@@ -4957,7 +5054,8 @@ export default function Home() {
                                         </button>
                                       )
                                     )}
-                                  </div>
+                                  </div>,
+                                  document.body,
                                 )}
                               </div>
                             </article>
@@ -5757,6 +5855,7 @@ export default function Home() {
               <label className="form-label" htmlFor="client-deadline-date">
                 {t("Due date")}
                 <input
+                  className="deadline-date-input"
                   id="client-deadline-date"
                   min={toLocalDateTimeInputValue(new Date()).slice(0, 10)}
                   onChange={(event) => {
