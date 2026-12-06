@@ -133,14 +133,6 @@ type NotificationItem = {
   createdAt: string;
   read: boolean;
 };
-type StoredNotification = {
-  id: string;
-  client_id: string | number;
-  related_document_id: string | null;
-  title: string;
-  body: string;
-  created_at: string;
-};
 type ClientMessage = {
   id: string;
   clientId: string;
@@ -233,37 +225,6 @@ function readDocumentTypes(userId: string): DocumentTypeOption[] {
 
 function flagForCountry(country: CountryCode) {
   return String.fromCodePoint(...Array.from(country, (letter) => 127397 + letter.charCodeAt(0)));
-}
-
-function isStoredNotification(value: unknown): value is StoredNotification {
-  if (!value || typeof value !== "object") return false;
-  const record = value as Record<string, unknown>;
-  return typeof record.id === "string"
-    && (typeof record.client_id === "string" || typeof record.client_id === "number")
-    && (typeof record.related_document_id === "string" || record.related_document_id === null)
-    && typeof record.title === "string"
-    && typeof record.body === "string"
-    && typeof record.created_at === "string";
-}
-
-function notificationFromRecord(
-  record: StoredNotification,
-  clientsById: Map<string, Client>,
-  readIds: Set<string>,
-): NotificationItem | null {
-  const client = clientsById.get(String(record.client_id));
-  if (!client) return null;
-  return {
-    id: record.id,
-    clientId: String(record.client_id),
-    documentId: record.related_document_id,
-    clientName: client.name,
-    clientCompany: client.company,
-    title: record.title,
-    body: record.body,
-    createdAt: record.created_at,
-    read: readIds.has(record.id),
-  };
 }
 
 const clientMessageColumns = "id, client_id, sender_id, sender_role, body, created_at, manager_read_at, client_read_at, reply_to_message_id, forwarded_from_message_id, pinned_at";
@@ -1505,19 +1466,22 @@ export default function Home() {
     const status = params.get("payment");
     if (!status) return;
     window.history.replaceState({}, "", window.location.pathname);
-    if (status === "success" || status === "paid") {
-      setAwaitingPlanVerification(true);
-      if (authUser) {
-        setScreen("app");
-      } else {
-        setAuthNotice(t("After payment, create an account or sign in with the email you want to use. Your plan links automatically once Chargily verifies payment."));
-        setScreen("auth");
+    const timer = window.setTimeout(() => {
+      if (status === "success" || status === "paid") {
+        setAwaitingPlanVerification(true);
+        if (authUser) {
+          setScreen("app");
+        } else {
+          setAuthNotice(t("After payment, create an account or sign in with the email you want to use. Your plan links automatically once Chargily verifies payment."));
+          setScreen("auth");
+        }
+      } else if (status === "failed" || status === "canceled" || status === "cancelled") {
+        setAwaitingPlanVerification(false);
+        setCheckoutError(t("Payment failed or was cancelled. Please try again."));
+        setScreen("checkout");
       }
-    } else if (status === "failed" || status === "canceled" || status === "cancelled") {
-      setAwaitingPlanVerification(false);
-      setCheckoutError(t("Payment failed or was cancelled. Please try again."));
-      setScreen("checkout");
-    }
+    }, 0);
+    return () => window.clearTimeout(timer);
   }, [authUser, t]);
   const localizedPhoneCountries = useMemo(() => {
     const countryNames = new Intl.DisplayNames([locale], { type: "region" });
@@ -3825,7 +3789,6 @@ export default function Home() {
                         className="payment-methods-grid national-grid"
                         style={{
                           display: "grid",
-                          gridTemplateColumns: "repeat(2, minmax(0, 1fr))",
                           gap: "12px",
                           marginBottom: "16px",
                         }}
@@ -4006,6 +3969,7 @@ export default function Home() {
                       <div
                         style={{
                           display: "flex",
+                          flexWrap: "wrap",
                           alignItems: "center",
                           justifyContent: "space-between",
                           gap: "12px",
@@ -4034,7 +3998,6 @@ export default function Home() {
                         className="payment-methods-grid international-grid"
                         style={{
                           display: "grid",
-                          gridTemplateColumns: "repeat(3, minmax(0, 1fr))",
                           gap: "10px",
                           marginBottom: "16px",
                         }}
@@ -4625,6 +4588,7 @@ export default function Home() {
               )}
             </div>
             <button
+              className="connect-clients-button"
               type="button"
               onClick={() => {
                 setShowConnectClientsModal(true);
@@ -5524,7 +5488,7 @@ export default function Home() {
             {/* Header: Title + Subtitle + Close button without crowded grid */}
             <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", marginBottom: "16px", gap: "16px" }}>
               <div style={{ textAlign: "left", flex: 1 }}>
-                <h2 id="connect-clients-title" style={{ margin: "0 0 3px", fontSize: "19px", fontWeight: 700, color: "#163826", whiteSpace: "nowrap" }}>
+                <h2 id="connect-clients-title" style={{ margin: "0 0 3px", fontSize: "19px", fontWeight: 700, color: "#163826" }}>
                   {t("Connect Clients")}
                 </h2>
                 <div style={{ margin: "0 0 6px" }}><span style={{ display: "inline-block", background: "#F2F8F4", border: "1px solid #1E6543", color: "#166534", padding: "1px 7px", borderRadius: "4px", fontSize: "11px", fontWeight: 700 }}>Workspace: {publicWorkspaceId}</span></div>
