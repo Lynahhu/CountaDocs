@@ -52,6 +52,10 @@ The deadline status becomes **Overdue** when the deadline passes without an uplo
    14. `supabase/migrations/20261208000000_client_submission_deadlines.sql` adds request deadlines and replaces any legacy reminder cron with a deadline notification dispatcher. For a fresh project, apply this after the client and document migrations; the legacy reminder migrations are not required.
    15. `supabase/migrations/20261209000000_client_deadline_push_reminders.sql` adds the optional 24-hour client deadline reminder.
    16. `supabase/migrations/20261210000000_complete_multitenant_messaging.sql` creates manager records and one conversation per client, backfills existing messages, and enforces manager/client membership isolation. Apply it after the existing client, membership, and messaging migrations and before deploying the matching website and mobile-app changes. Website and mobile message sends now require a successful Supabase insert response before they are shown as sent.
+   17. `supabase/migrations/20261211000000_limit_pinned_messages.sql` enforces a maximum of three pinned messages per conversation. Apply it after the multi-tenant messaging migration.
+   18. `supabase/migrations/20261211000001_replace_oldest_pinned_message.sql` adds the atomic operation used to confirm and replace the oldest pin when all three slots are occupied.
+   19. `supabase/migrations/20261212000000_pinned_message_system_events.sql` adds durable conversation events and records them atomically with pin changes.
+   20. `supabase/migrations/20261213000000_pin_only_system_events.sql` stops creating unpin events; the website displays only pin notifications.
 
    If the website reports that `public.clients` cannot be found, the migrations were run in a different Supabase project from the one configured in `.env.local`. Use the same project everywhere.
 

@@ -13,6 +13,7 @@ type MessageError = {
 
 const interactiveMessageColumns = "id, conversation_id, client_id, sender_id, sender_role, body, created_at, manager_read_at, client_read_at, reply_to_message_id, forwarded_from_message_id, pinned_at";
 const baseMessageColumns = "id, conversation_id, client_id, sender_id, sender_role, body, created_at, manager_read_at, client_read_at";
+const systemEventColumns = "id, conversation_id, client_id, message_id, event_type, actor_id, actor_role, actor_name, created_at";
 
 function errorResponse(message: string, status: number, error?: MessageError) {
   return Response.json(
@@ -24,6 +25,14 @@ function errorResponse(message: string, status: number, error?: MessageError) {
 function isMissingInteractiveMessageColumns(error: { message: string }) {
   return /reply_to_message_id|forwarded_from_message_id|pinned_at/i.test(error.message)
     && /column|schema cache|does not exist|not found/i.test(error.message);
+}
+
+function isMissingSystemEventSchema(error: { code?: string; message: string }) {
+  return error.code === "42P01"
+    || error.code === "PGRST202"
+    || error.code === "PGRST205"
+    || /conversation_system_events|set_client_message_pinned_with_event/i.test(error.message)
+      && /schema cache|does not exist|not found|could not find/i.test(error.message);
 }
 
 export async function GET(request: Request) {
@@ -50,7 +59,7 @@ export async function GET(request: Request) {
   const conversationIds = (conversations ?? []).map((conversation) => conversation.id);
   if (conversationIds.length === 0) {
     return Response.json(
-      { data: [], error: null, interactiveActionsAvailable: true },
+      { data: [], events: [], error: null, interactiveActionsAvailable: true, systemEventsAvailable: true },
       { headers: { "Cache-Control": "no-store" } },
     );
   }
@@ -84,8 +93,29 @@ export async function GET(request: Request) {
     });
   }
 
+  const { data: eventRows, error: eventError } = await adminClient
+    .from("conversation_system_events")
+    .select(systemEventColumns)
+    .in("conversation_id", conversationIds)
+    .eq("event_type", "message_pinned")
+    .order("created_at", { ascending: true })
+    .abortSignal(AbortSignal.timeout(10_000));
+  const systemEventsAvailable = !eventError || !isMissingSystemEventSchema(eventError);
+  if (eventError && systemEventsAvailable) {
+    return errorResponse("Could not load conversation system events.", 500, {
+      message: eventError.message,
+      ...(eventError.code ? { code: eventError.code } : {}),
+    });
+  }
+
   return Response.json(
-    { data: messageRows ?? [], error: null, interactiveActionsAvailable },
+    {
+      data: messageRows ?? [],
+      events: eventRows ?? [],
+      error: null,
+      interactiveActionsAvailable,
+      systemEventsAvailable,
+    },
     { headers: { "Cache-Control": "no-store" } },
   );
 }
@@ -163,6 +193,127 @@ export async function DELETE(request: Request) {
   if (!deletedMessage) return errorResponse("The message was already removed or is no longer available.", 409);
 
   return Response.json({ data: deletedMessage, error: null });
+}
+
+export async function PATCH(request: Request) {
+  const authResult = await getRequestAuthContext(request);
+  if ("response" in authResult) return authResult.response;
+
+  const { adminClient, user, role } = authResult.context;
+  if (role !== "manager" && role !== "platform_admin") {
+    return errorResponse("An authorized workspace account is required.", 403);
+  }
+
+  let payload: unknown;
+  try {
+    payload = await request.json();
+  } catch {
+    return errorResponse("Request body must be valid JSON.", 400);
+  }
+
+  const requestData = payload && typeof payload === "object"
+    ? payload as Record<string, unknown>
+    : null;
+  const messageId = requestData?.message_id;
+  const pinned = requestData?.pinned;
+  const replaceOldest = requestData?.replace_oldest;
+  if (
+    typeof messageId !== "string"
+    || !messageIdPattern.test(messageId)
+    || typeof pinned !== "boolean"
+    || (replaceOldest !== undefined && typeof replaceOldest !== "boolean")
+    || (replaceOldest === true && !pinned)
+  ) {
+    return errorResponse("A valid message_id and pinned value are required.", 400);
+  }
+
+  const { data: message, error: messageError } = await adminClient
+    .from("client_messages")
+    .select("id, conversation_id")
+    .eq("id", messageId)
+    .abortSignal(AbortSignal.timeout(8_000))
+    .maybeSingle();
+  if (messageError) {
+    return errorResponse("Could not verify message ownership.", 500, {
+      message: messageError.message,
+      ...(messageError.code ? { code: messageError.code } : {}),
+    });
+  }
+  if (!message) return errorResponse("That message is not available.", 404);
+
+  const { data: conversation, error: conversationError } = await adminClient
+    .from("conversations")
+    .select("id")
+    .eq("id", message.conversation_id)
+    .eq("manager_id", user.id)
+    .abortSignal(AbortSignal.timeout(8_000))
+    .maybeSingle();
+  if (conversationError) {
+    return errorResponse("Could not verify conversation ownership.", 500, {
+      message: conversationError.message,
+      ...(conversationError.code ? { code: conversationError.code } : {}),
+    });
+  }
+  if (!conversation) return errorResponse("That conversation does not belong to your workspace.", 404);
+
+  const metadata = user.user_metadata;
+  const actorName = [
+    metadata.full_name,
+    metadata.name,
+    metadata.display_name,
+    user.email?.split("@")[0],
+  ].find((value): value is string => typeof value === "string" && value.trim().length > 0)?.trim()
+    ?? "A participant";
+  const { data: pinRows, error: pinError } = await adminClient
+    .rpc("set_client_message_pinned_with_event", {
+      p_conversation_id: conversation.id,
+      p_message_id: message.id,
+      p_pinned: pinned,
+      p_replace_oldest: replaceOldest === true,
+      p_actor_id: user.id,
+      p_actor_name: actorName,
+    })
+    .abortSignal(AbortSignal.timeout(8_000));
+  if (pinError) {
+    if (pinError.code === "23514") {
+      return errorResponse(pinError.message, 409);
+    }
+    if (pinError.code === "P0002") {
+      return errorResponse("That message is not available in this conversation.", 404);
+    }
+    if (isMissingSystemEventSchema(pinError)) {
+      return errorResponse(
+        "Persistent pin notifications are not installed. Apply Supabase migration 20261212000000_pinned_message_system_events.sql.",
+        503,
+        { message: pinError.message, ...(pinError.code ? { code: pinError.code } : {}) },
+      );
+    }
+    return errorResponse("Could not update the message pin and conversation event.", 500, {
+      message: pinError.message,
+      ...(pinError.code ? { code: pinError.code } : {}),
+    });
+  }
+
+  const pinRow = Array.isArray(pinRows) ? pinRows[0] : null;
+  const pinRecord = pinRow && typeof pinRow === "object"
+    ? pinRow as Record<string, unknown>
+    : null;
+  if (
+    !pinRecord
+    || pinRecord.message_id !== message.id
+    || (typeof pinRecord.pinned_at !== "string" && pinRecord.pinned_at !== null)
+  ) {
+    return errorResponse("The database did not confirm the message pin update.", 500);
+  }
+
+  return Response.json({
+    data: { id: message.id, pinned_at: pinRecord.pinned_at },
+    replaced_message_id: typeof pinRecord.replaced_message_id === "string"
+      ? pinRecord.replaced_message_id
+      : null,
+    system_event: pinRecord.system_event ?? null,
+    error: null,
+  });
 }
 
 export async function POST(request: Request) {

@@ -147,6 +147,31 @@ type ClientMessage = {
   forwardedFromMessageId: string | null;
   pinnedAt: string | null;
 };
+type ConversationSystemEvent = {
+  id: string;
+  conversationId: string;
+  clientId: string;
+  messageId: string;
+  eventType: "message_pinned";
+  actorId: string;
+  actorRole: "manager" | "client";
+  actorName: string;
+  createdAt: string;
+};
+type StoredConversationSystemEvent = {
+  id: string;
+  conversation_id: string;
+  client_id: string | number;
+  message_id: string;
+  event_type: "message_pinned";
+  actor_id: string;
+  actor_role: "manager" | "client";
+  actor_name: string;
+  created_at: string;
+};
+type ConversationTimelineEntry =
+  | { kind: "message"; id: string; createdAt: string; message: ClientMessage }
+  | { kind: "system-event"; id: string; createdAt: string; event: ConversationSystemEvent };
 type StoredClientMessage = {
   id: string;
   conversation_id?: string;
@@ -262,6 +287,34 @@ function messageFromRecord(record: StoredClientMessage): ClientMessage {
     replyToMessageId: record.reply_to_message_id ?? null,
     forwardedFromMessageId: record.forwarded_from_message_id ?? null,
     pinnedAt: record.pinned_at ?? null,
+  };
+}
+
+function isStoredConversationSystemEvent(value: unknown): value is StoredConversationSystemEvent {
+  if (!value || typeof value !== "object") return false;
+  const record = value as Record<string, unknown>;
+  return typeof record.id === "string"
+    && typeof record.conversation_id === "string"
+    && (typeof record.client_id === "string" || typeof record.client_id === "number")
+    && typeof record.message_id === "string"
+    && record.event_type === "message_pinned"
+    && typeof record.actor_id === "string"
+    && (record.actor_role === "manager" || record.actor_role === "client")
+    && typeof record.actor_name === "string"
+    && typeof record.created_at === "string";
+}
+
+function systemEventFromRecord(record: StoredConversationSystemEvent): ConversationSystemEvent {
+  return {
+    id: record.id,
+    conversationId: record.conversation_id,
+    clientId: String(record.client_id),
+    messageId: record.message_id,
+    eventType: record.event_type,
+    actorId: record.actor_id,
+    actorRole: record.actor_role,
+    actorName: record.actor_name,
+    createdAt: record.created_at,
   };
 }
 
@@ -385,6 +438,9 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
     Retry: "Réessayer",
     "Could not send this message.": "Impossible d’envoyer ce message.", "Could not mark messages as read.": "Impossible de marquer les messages comme lus.",
     "Could not update this message.": "Impossible de modifier ce message.", "Could not delete this message.": "Impossible de supprimer ce message.",
+    "Pinned messages": "Messages épinglés", "Replace oldest pin?": "Remplacer le message épinglé le plus ancien ?", "Your pin will replace the oldest one.": "Le nouvel épinglage remplacera le plus ancien.", "Next pinned message": "Message épinglé suivant", "Jump to pinned message": "Aller au message épinglé",
+    "You pinned a message.": "Vous avez épinglé un message.", "pinned a message.": "a épinglé un message.", "A participant": "Un participant",
+    "Persistent pin notifications require Supabase migration 20261212000000_pinned_message_system_events.sql.": "Les notifications d’épinglage persistantes nécessitent la migration Supabase 20261212000000_pinned_message_system_events.sql.",
     "Delete this message?": "Supprimer ce message ?", "Confirm delete?": "Confirmer la suppression ?", "Confirm delete message": "Confirmer la suppression du message",
     "Message actions": "Actions du message", "Reply, forward, and pin require the latest Supabase Messages migration.": "Répondre, transférer et épingler nécessitent la dernière migration Supabase des messages.", "Message info": "Infos du message", Reply: "Répondre", Copy: "Copier", Forward: "Transférer", Pin: "Épingler", Unpin: "Désépingler", Pinned: "Épinglé", "Forwarded message": "Message transféré", "Replying to": "En réponse à", "Read by client": "Lu par le client", "Read by you": "Lu par vous", "Not read yet": "Pas encore lu", "Forward to": "Transférer à", "Choose a client": "Choisir un client", Copied: "Copié", Forwarded: "Transféré", "Sent at": "Envoyé le", "Read at": "Lu le", "Original message unavailable": "Message d’origine indisponible",
     "Edit message": "Modifier le message", "Delete message": "Supprimer le message",
@@ -454,7 +510,7 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
     "Client name": "Nom du client", "e.g. Acme Accounting": "Ex. Cabinet ABC", "Request template": "Modèle de demande",
     "Choose a template...": "Choisir un modèle...", "Custom document request": "Demande de documents personnalisée",
     "Enter a client name and choose a request type.": "Saisissez le nom du client et choisissez un type de demande.",
-    Cancel: "Annuler", "Create request": "Créer la demande",
+    Cancel: "Annuler", Continue: "Continuer", "Create request": "Créer la demande",
     "Client records are saved to your workspace account.": "Les fiches clients sont enregistrées dans votre espace de travail.",
     "Close dialog": "Fermer", "View": "Voir",
     "Open profile settings": "Ouvrir les paramètres du profil", active: "en cours",
@@ -734,6 +790,9 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
     Retry: "إعادة المحاولة",
     "Could not send this message.": "تعذر إرسال الرسالة.", "Could not mark messages as read.": "تعذر تحديد الرسائل كمقروءة.",
     "Could not update this message.": "تعذر تعديل هذه الرسالة.", "Could not delete this message.": "تعذر حذف هذه الرسالة.",
+    "Pinned messages": "الرسائل المثبتة", "Replace oldest pin?": "استبدال أقدم رسالة مثبتة؟", "Your pin will replace the oldest one.": "سيحل التثبيت الجديد محل أقدم رسالة مثبتة.", "Next pinned message": "الرسالة المثبتة التالية", "Jump to pinned message": "الانتقال إلى الرسالة المثبتة",
+    "You pinned a message.": "لقد ثبّت رسالة.", "pinned a message.": "ثبّت رسالة.", "A participant": "أحد المشاركين",
+    "Persistent pin notifications require Supabase migration 20261212000000_pinned_message_system_events.sql.": "تتطلب إشعارات التثبيت الدائمة ترحيل Supabase 20261212000000_pinned_message_system_events.sql.",
     "Delete this message?": "هل تريد حذف هذه الرسالة؟", "Confirm delete?": "تأكيد الحذف؟", "Confirm delete message": "تأكيد حذف الرسالة",
     "Message actions": "إجراءات الرسالة", "Reply, forward, and pin require the latest Supabase Messages migration.": "تتطلب ميزات الرد وإعادة التوجيه والتثبيت أحدث ترحيل لرسائل Supabase.", "Message info": "معلومات الرسالة", Reply: "رد", Copy: "نسخ", Forward: "إعادة توجيه", Pin: "تثبيت", Unpin: "إلغاء التثبيت", Pinned: "مثبتة", "Forwarded message": "رسالة معاد توجيهها", "Replying to": "رد على", "Read by client": "قرأها العميل", "Read by you": "قرأتها", "Not read yet": "لم تُقرأ بعد", "Forward to": "إعادة التوجيه إلى", "Choose a client": "اختر عميلاً", Copied: "تم النسخ", Forwarded: "تمت إعادة التوجيه", "Sent at": "أُرسلت في", "Read at": "قُرئت في", "Original message unavailable": "الرسالة الأصلية غير متاحة",
     "Edit message": "تعديل الرسالة", "Delete message": "حذف الرسالة",
@@ -803,7 +862,7 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
     "Client name": "اسم العميل", "e.g. Acme Accounting": "مثال: شركة المحاسبة", "Request template": "قالب الطلب",
     "Choose a template...": "اختر قالباً...", "Custom document request": "طلب مستندات مخصص",
     "Enter a client name and choose a request type.": "أدخل اسم العميل واختر نوع الطلب.",
-    Cancel: "إلغاء", "Create request": "إنشاء الطلب",
+    Cancel: "إلغاء", Continue: "متابعة", "Create request": "إنشاء الطلب",
     "Client records are saved to your workspace account.": "تُحفظ سجلات العملاء في مساحة العمل الخاصة بك.",
     "Close dialog": "إغلاق", "View": "عرض",
     "Open profile settings": "فتح إعدادات الملف الشخصي", active: "نشط",
@@ -1256,11 +1315,15 @@ export default function Home() {
   // never hide real notifications or replace the "all caught up" empty state.
   const [realtimeError, setRealtimeError] = useState("");
   const [messages, setMessages] = useState<ClientMessage[]>([]);
+  const [conversationSystemEvents, setConversationSystemEvents] = useState<ConversationSystemEvent[]>([]);
   const [messagesLoading, setMessagesLoading] = useState(false);
   const [messagesError, setMessagesError] = useState("");
+  const messagesChatHistoryRef = useRef<HTMLDivElement>(null);
+  const pendingMessageScrollRef = useRef<{ clientId: string; messageId: string } | null>(null);
   const [messageSchemaNotice, setMessageSchemaNotice] = useState("");
   const [deadlineSchemaMissing, setDeadlineSchemaMissing] = useState(false);
   const [interactiveMessageSchemaAvailable, setInteractiveMessageSchemaAvailable] = useState(false);
+  const [pinSystemEventsAvailable, setPinSystemEventsAvailable] = useState(false);
   const [workspaceLoadAttempt, setWorkspaceLoadAttempt] = useState(0);
   const [messageSearch, setMessageSearch] = useState("");
   const [selectedMessageClientId, setSelectedMessageClientId] = useState<string | null>(null);
@@ -1273,6 +1336,8 @@ export default function Home() {
   const [deletingMessageId, setDeletingMessageId] = useState<string | null>(null);
   const [confirmingDeleteMessageId, setConfirmingDeleteMessageId] = useState<string | null>(null);
   const [openMessageActionsId, setOpenMessageActionsId] = useState<string | null>(null);
+  const [touchRevealedMessageActionsId, setTouchRevealedMessageActionsId] = useState<string | null>(null);
+  const messageActionsRevealTimeoutRef = useRef<number | null>(null);
   const [messageActionsMenuPosition, setMessageActionsMenuPosition] = useState<{ top: number; left: number } | null>(null);
   const messageActionsMenuRef = useRef<HTMLDivElement>(null);
   const messageActionTriggerRefs = useRef(new Map<string, HTMLButtonElement>());
@@ -1281,7 +1346,44 @@ export default function Home() {
   const [forwardingMessageId, setForwardingMessageId] = useState<string | null>(null);
   const [forwardingToClientId, setForwardingToClientId] = useState<string | null>(null);
   const [pinningMessageId, setPinningMessageId] = useState<string | null>(null);
+  const [selectedPinnedMessage, setSelectedPinnedMessage] = useState<{ clientId: string; messageId: string } | null>(null);
+  const [pinReplacementMessage, setPinReplacementMessage] = useState<ClientMessage | null>(null);
+  const [highlightedPinnedMessageId, setHighlightedPinnedMessageId] = useState<string | null>(null);
+  const pinnedMessageHighlightTimeoutRef = useRef<number | null>(null);
   const [messagesToast, setMessagesToast] = useState("");
+  useEffect(() => () => {
+    if (pinnedMessageHighlightTimeoutRef.current !== null) {
+      window.clearTimeout(pinnedMessageHighlightTimeoutRef.current);
+    }
+    if (messageActionsRevealTimeoutRef.current !== null) {
+      window.clearTimeout(messageActionsRevealTimeoutRef.current);
+    }
+  }, []);
+  useEffect(() => {
+    const pendingScroll = pendingMessageScrollRef.current;
+    if (
+      !pendingScroll
+      || selectedMessageClientId !== pendingScroll.clientId
+      || !messages.some((message) => message.clientId === pendingScroll.clientId && message.id === pendingScroll.messageId)
+    ) {
+      return;
+    }
+
+    const history = messagesChatHistoryRef.current;
+    if (!history) return;
+
+    const animationFrame = window.requestAnimationFrame(() => {
+      if (
+        pendingMessageScrollRef.current?.clientId !== pendingScroll.clientId
+        || pendingMessageScrollRef.current.messageId !== pendingScroll.messageId
+      ) {
+        return;
+      }
+      history.scrollTop = history.scrollHeight;
+      pendingMessageScrollRef.current = null;
+    });
+    return () => window.cancelAnimationFrame(animationFrame);
+  }, [messages, selectedMessageClientId, view]);
   const unreadCount = notifications.filter((notification) => !notification.read).length;
   const [search, setSearch] = useState("");
   const [selectedClientId, setSelectedClientId] = useState<string | null>(null);
@@ -1708,10 +1810,12 @@ export default function Home() {
         setNotificationError("");
         setRealtimeError("");
         setMessages([]);
+        setConversationSystemEvents([]);
         setMessagesLoading(false);
         setMessagesError("");
         setMessageSchemaNotice("");
         setInteractiveMessageSchemaAvailable(false);
+        setPinSystemEventsAvailable(false);
         setSelectedMessageClientId(null);
         setDocumentTypes(defaultDocumentTypes);
         setDocumentCategory("all");
@@ -2107,11 +2211,13 @@ export default function Home() {
         setDocuments([]);
         setNotifications([]);
         setMessages([]);
+        setConversationSystemEvents([]);
         setDocumentsLoading(false);
         setNotificationsLoading(false);
         setMessagesLoading(false);
         setMessageSchemaNotice("");
         setInteractiveMessageSchemaAvailable(false);
+        setPinSystemEventsAvailable(false);
         return;
       }
 
@@ -2183,8 +2289,10 @@ export default function Home() {
           setNotificationsLoading(false);
         });
 
+      let supportsSystemEvents = false;
       const messagesLoad = (async () => {
         let messageRows: unknown[] = [];
+        let systemEventRows: unknown[] = [];
         let messageError = "";
         let supportsInteractiveActions = false;
 
@@ -2197,28 +2305,43 @@ export default function Home() {
           });
           const result = await response.json() as {
             data?: unknown;
+            events?: unknown;
             error?: unknown;
             interactiveActionsAvailable?: unknown;
+            systemEventsAvailable?: unknown;
           };
           if (!response.ok || !Array.isArray(result.data)) {
             throw new Error(getApiErrorMessage(result) ?? `Message history request failed (HTTP ${response.status}).`);
           }
           messageRows = result.data;
+          systemEventRows = Array.isArray(result.events) ? result.events : [];
           supportsInteractiveActions = result.interactiveActionsAvailable !== false;
-          setMessageSchemaNotice(supportsInteractiveActions
-            ? ""
-            : "Reply, forward, and pin require the latest Supabase Messages migration.");
+          supportsSystemEvents = result.systemEventsAvailable === true;
+          const schemaNotices = [
+            !supportsInteractiveActions
+              ? "Reply, forward, and pin require the latest Supabase Messages migration."
+              : "",
+            !supportsSystemEvents
+              ? "Persistent pin notifications require Supabase migration 20261212000000_pinned_message_system_events.sql."
+              : "",
+          ].filter(Boolean);
+          setMessageSchemaNotice(schemaNotices.map((notice) => t(notice)).join(" "));
         } catch (error: unknown) {
           messageError = error instanceof Error ? error.message : "Unexpected error.";
         }
 
         if (disposed) return;
         setInteractiveMessageSchemaAvailable(supportsInteractiveActions);
+        setPinSystemEventsAvailable(supportsSystemEvents);
         if (messageError) {
           setMessagesError(`Could not load messages. ${messageError}`);
           setMessages([]);
+          setConversationSystemEvents([]);
         } else {
           setMessages(messageRows.filter(isStoredClientMessage).map(messageFromRecord));
+          setConversationSystemEvents(systemEventRows
+            .filter(isStoredConversationSystemEvent)
+            .map(systemEventFromRecord));
           setMessagesError("");
         }
         setMessagesLoading(false);
@@ -2232,7 +2355,7 @@ export default function Home() {
       await Promise.all([documentsLoad, messagesLoad, notificationsLoad]);
       if (disposed) return;
 
-      channel = activeSupabase
+      const realtimeChannel = activeSupabase
         .channel(`manager-notifications-${activeUser.id}`)
         .on("postgres_changes", {
           event: "*",
@@ -2310,8 +2433,31 @@ export default function Home() {
             next.push(incoming);
             return next.sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
           });
-        })
-        .subscribe((status, error) => {
+        });
+
+      if (supportsSystemEvents) {
+        realtimeChannel.on("postgres_changes", {
+          event: "*",
+          schema: "public",
+          table: "conversation_system_events",
+        }, (payload) => {
+          if (payload.eventType === "DELETE") {
+            if (typeof payload.old.id === "string") {
+              setConversationSystemEvents((current) => current.filter((event) => event.id !== payload.old.id));
+            }
+            return;
+          }
+          if (!isStoredConversationSystemEvent(payload.new) || !clientsById.has(String(payload.new.client_id))) return;
+          const incoming = systemEventFromRecord(payload.new);
+          setConversationSystemEvents((current) => {
+            const next = current.filter((event) => event.id !== incoming.id);
+            next.push(incoming);
+            return next.sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
+          });
+        });
+      }
+
+      channel = realtimeChannel.subscribe((status, error) => {
           if (disposed) return;
           if (status === "SUBSCRIBED") setRealtimeError("");
           if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
@@ -2329,6 +2475,7 @@ export default function Home() {
       setDocumentsLoading(true);
       setMessagesLoading(true);
       setInteractiveMessageSchemaAvailable(false);
+      setPinSystemEventsAvailable(false);
       setMessageSchemaNotice("");
       setClientsLoading(true);
       setDocumentsError("");
@@ -2612,14 +2759,37 @@ export default function Home() {
       };
     });
   const selectedMessageClient = clients.find((client) => client.id === selectedMessageClientId);
+  const pinnedMessagesForSelectedClient = messages
+    .filter((message): message is ClientMessage & { pinnedAt: string } => (
+      message.clientId === selectedMessageClientId && message.pinnedAt !== null
+    ))
+    .sort((a, b) => Date.parse(b.pinnedAt) - Date.parse(a.pinnedAt));
+  const selectedPinnedMessageIndex = pinnedMessagesForSelectedClient.findIndex(
+    (message) => selectedPinnedMessage !== null
+      && message.id === selectedPinnedMessage.messageId
+      && message.clientId === selectedPinnedMessage.clientId,
+  );
+  const activePinnedMessageIndex = selectedPinnedMessageIndex >= 0 ? selectedPinnedMessageIndex : 0;
+  const pinnedMessageForSelectedClient = pinnedMessagesForSelectedClient[activePinnedMessageIndex] ?? null;
   const messagesForSelectedClient = messages
     .filter((message) => message.clientId === selectedMessageClientId)
-    .sort((a, b) => {
-      if (a.pinnedAt && !b.pinnedAt) return -1;
-      if (!a.pinnedAt && b.pinnedAt) return 1;
-      if (a.pinnedAt && b.pinnedAt) return Date.parse(b.pinnedAt) - Date.parse(a.pinnedAt);
-      return Date.parse(a.createdAt) - Date.parse(b.createdAt);
-    });
+    .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
+  const systemEventsForSelectedClient = conversationSystemEvents
+    .filter((event) => event.clientId === selectedMessageClientId);
+  const conversationTimeline: ConversationTimelineEntry[] = [
+    ...messagesForSelectedClient.map((message) => ({
+      kind: "message" as const,
+      id: message.id,
+      createdAt: message.createdAt,
+      message,
+    })),
+    ...systemEventsForSelectedClient.map((event) => ({
+      kind: "system-event" as const,
+      id: event.id,
+      createdAt: event.createdAt,
+      event,
+    })),
+  ].sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
   const replyingToMessage = messages.find((message) => message.id === replyingToMessageId);
   const unreadMessagesByClient = new Map<string, number>();
   const latestMessageByClient = new Map<string, ClientMessage>();
@@ -2774,7 +2944,12 @@ export default function Home() {
     }
   }
 
-  async function toggleMessagePin(message: ClientMessage) {
+  async function toggleMessagePin(message: ClientMessage, confirmReplacement = false) {
+    if (!pinSystemEventsAvailable) {
+      setMessagesError(t("Persistent pin notifications require Supabase migration 20261212000000_pinned_message_system_events.sql."));
+      return;
+    }
+
     const supabase = getSupabaseClient();
     if (!supabase) {
       setMessagesError(t("Supabase isn’t configured. Add the project URL and publishable key to .env.local, then restart the app."));
@@ -2782,24 +2957,143 @@ export default function Home() {
     }
     if (pinningMessageId) return;
 
+    const shouldPin = !message.pinnedAt;
+    const pinnedMessagesInConversation = messages
+      .filter((item): item is ClientMessage & { pinnedAt: string } => (
+        item.clientId === message.clientId && item.pinnedAt !== null
+      ))
+      .sort((a, b) => Date.parse(a.pinnedAt) - Date.parse(b.pinnedAt));
+    if (shouldPin && pinnedMessagesInConversation.length >= 3 && !confirmReplacement) {
+      setPinReplacementMessage(message);
+      setOpenMessageActionsId(null);
+      setMessagesError("");
+      return;
+    }
+
+    const oldestPinnedMessage = shouldPin && confirmReplacement && pinnedMessagesInConversation.length >= 3
+      ? pinnedMessagesInConversation[0]
+      : null;
+    const previousSelectedPinnedMessage = selectedPinnedMessage;
+    const optimisticPinnedAt = shouldPin ? new Date().toISOString() : null;
     setPinningMessageId(message.id);
     setMessagesError("");
+    setPinReplacementMessage(null);
+    if (shouldPin) setSelectedPinnedMessage({ clientId: message.clientId, messageId: message.id });
+    setMessages((current) => current.map((item) => {
+      if (item.id === oldestPinnedMessage?.id) return { ...item, pinnedAt: null };
+      if (item.id === message.id) return { ...item, pinnedAt: optimisticPinnedAt };
+      return item;
+    }));
+    setOpenMessageActionsId(null);
     try {
-      const { data, error } = await supabase.rpc("set_client_message_pinned", {
-        p_message_id: message.id,
-        p_pinned: !message.pinnedAt,
+      const accessToken = await getServerManagedAccessToken(supabase);
+      if (!accessToken) throw new Error(t("Sign in again to manage your messages."));
+      const response = await fetch("/api/messages", {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${accessToken}`,
+        },
+        body: JSON.stringify({
+          message_id: message.id,
+          pinned: shouldPin,
+          ...(shouldPin && confirmReplacement ? { replace_oldest: true } : {}),
+        }),
+        signal: AbortSignal.timeout(8_000),
       });
-      if (error) throw new Error(error.message);
-      const pinnedAt = typeof data === "string" ? data : null;
-      setMessages((current) => current.map((item) => item.id === message.id ? { ...item, pinnedAt } : item));
-      setOpenMessageActionsId(null);
+      const result = await response.json() as {
+        data?: unknown;
+        error?: unknown;
+        replaced_message_id?: unknown;
+        system_event?: unknown;
+      };
+      if (!response.ok) {
+        if (response.status === 409 && shouldPin && !confirmReplacement) {
+          setMessages((current) => current.map((item) => item.id === message.id
+            ? { ...item, pinnedAt: message.pinnedAt }
+            : item));
+          setSelectedPinnedMessage(previousSelectedPinnedMessage);
+          setPinReplacementMessage(message);
+          return;
+        }
+        throw new Error(getApiErrorMessage(result) ?? "Could not update the message pin.");
+      }
+      const updatedRecord = result.data && typeof result.data === "object"
+        ? result.data as Record<string, unknown>
+        : null;
+      if (
+        !updatedRecord
+        || updatedRecord.id !== message.id
+        || (typeof updatedRecord.pinned_at !== "string" && updatedRecord.pinned_at !== null)
+      ) {
+        throw new Error("The database did not confirm the message pin was updated.");
+      }
+      const pinnedAt = updatedRecord.pinned_at;
+      const replacedMessageId = typeof result.replaced_message_id === "string"
+        ? result.replaced_message_id
+        : null;
+      if (isStoredConversationSystemEvent(result.system_event)) {
+        const incomingEvent = systemEventFromRecord(result.system_event);
+        setConversationSystemEvents((current) => [
+          ...current.filter((event) => event.id !== incomingEvent.id),
+          incomingEvent,
+        ].sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt)));
+      }
+      setMessages((current) => current.map((item) => {
+        if (item.id === message.id) return { ...item, pinnedAt };
+        if (item.id === replacedMessageId) return { ...item, pinnedAt: null };
+        if (item.id === oldestPinnedMessage?.id && oldestPinnedMessage.id !== replacedMessageId) {
+          return { ...item, pinnedAt: oldestPinnedMessage.pinnedAt };
+        }
+        return item;
+      }));
       setMessagesToast(t(pinnedAt ? "Pinned" : "Unpin"));
       window.setTimeout(() => setMessagesToast(""), 1800);
     } catch (error: unknown) {
+      setMessages((current) => current.map((item) => {
+        if (item.id === message.id) return { ...item, pinnedAt: message.pinnedAt };
+        if (item.id === oldestPinnedMessage?.id) {
+          return { ...item, pinnedAt: oldestPinnedMessage.pinnedAt };
+        }
+        return item;
+      }));
+      setSelectedPinnedMessage(previousSelectedPinnedMessage);
       setMessagesError(error instanceof Error ? error.message : "Could not update the pinned message.");
     } finally {
       setPinningMessageId(null);
     }
+  }
+
+  function jumpToMessage(messageId: string) {
+    const history = messagesChatHistoryRef.current;
+    const target = document.getElementById(`message-${messageId}`);
+    if (!history || !target) return;
+
+    const historyBounds = history.getBoundingClientRect();
+    const targetBounds = target.getBoundingClientRect();
+    const targetTop = history.scrollTop
+      + targetBounds.top
+      - historyBounds.top
+      - (history.clientHeight - targetBounds.height) / 2;
+    history.scrollTo({ top: targetTop, behavior: "smooth" });
+    if (pinnedMessageHighlightTimeoutRef.current !== null) {
+      window.clearTimeout(pinnedMessageHighlightTimeoutRef.current);
+    }
+    setHighlightedPinnedMessageId(messageId);
+    pinnedMessageHighlightTimeoutRef.current = window.setTimeout(() => {
+      setHighlightedPinnedMessageId(null);
+      pinnedMessageHighlightTimeoutRef.current = null;
+    }, 1800);
+  }
+
+  function advancePinnedMessage() {
+    if (pinnedMessagesForSelectedClient.length === 0) return;
+    const nextIndex = pinnedMessagesForSelectedClient.length === 1
+      ? activePinnedMessageIndex
+      : (activePinnedMessageIndex + 1) % pinnedMessagesForSelectedClient.length;
+    const nextMessage = pinnedMessagesForSelectedClient[nextIndex];
+    setSelectedPinnedMessage({ clientId: nextMessage.clientId, messageId: nextMessage.id });
+    jumpToMessage(nextMessage.id);
   }
 
   async function forwardMessageToClient(message: ClientMessage, client: Client) {
@@ -2827,6 +3121,7 @@ export default function Home() {
       forwardedFromMessageId: message.id,
       pinnedAt: null,
     };
+    pendingMessageScrollRef.current = { clientId: client.id, messageId: optimisticId };
     setMessages((current) => [...current, optimisticMessage]);
     try {
       const { data, error } = await supabase
@@ -2843,6 +3138,9 @@ export default function Home() {
       if (error) throw new Error(error.message);
       if (!isStoredClientMessage(data)) throw new Error("The forwarded message response was invalid.");
       const savedMessage = messageFromRecord(data);
+      if (pendingMessageScrollRef.current?.messageId === optimisticId) {
+        pendingMessageScrollRef.current = { clientId: client.id, messageId: savedMessage.id };
+      }
       setMessages((current) => [...current.filter((item) => item.id !== optimisticId && item.id !== savedMessage.id), savedMessage]
         .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt)));
       setSelectedMessageClientId(client.id);
@@ -2851,6 +3149,9 @@ export default function Home() {
       setMessagesToast(t("Forwarded"));
       window.setTimeout(() => setMessagesToast(""), 1800);
     } catch (error: unknown) {
+      if (pendingMessageScrollRef.current?.messageId === optimisticId) {
+        pendingMessageScrollRef.current = null;
+      }
       setMessages((current) => current.filter((item) => item.id !== optimisticId));
       setMessagesError(error instanceof Error ? error.message : "Could not forward this message.");
     } finally {
@@ -2989,6 +3290,7 @@ export default function Home() {
       forwardedFromMessageId: null,
       pinnedAt: null,
     };
+    pendingMessageScrollRef.current = { clientId: selectedClient.id, messageId: optimisticId };
     setMessages((current) => [...current, optimisticMessage]
       .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt)));
     setMessageDraft("");
@@ -3027,10 +3329,16 @@ export default function Home() {
         throw new Error(t("Supabase did not confirm the message was saved to its conversation."));
       }
       const savedMessage = messageFromRecord(savedRecord);
+      if (pendingMessageScrollRef.current?.messageId === optimisticId) {
+        pendingMessageScrollRef.current = { clientId: selectedClient.id, messageId: savedMessage.id };
+      }
       setMessages((current) => [...current.filter((item) => item.id !== optimisticId && item.id !== savedMessage.id), savedMessage]
         .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt)));
       setReplyingToMessageId(null);
     } catch (error: unknown) {
+      if (pendingMessageScrollRef.current?.messageId === optimisticId) {
+        pendingMessageScrollRef.current = null;
+      }
       setMessages((current) => current.filter((item) => item.id !== optimisticId));
       setMessageDraft((current) => current || messageText);
       setMessagesError(error instanceof Error ? error.message : t("Could not send this message."));
@@ -3106,6 +3414,7 @@ export default function Home() {
       setDocuments((current) => current.filter((document) => document.clientId !== client.id));
       setNotifications((current) => current.filter((notification) => notification.clientId !== client.id));
       setMessages((current) => current.filter((message) => message.clientId !== client.id));
+      setConversationSystemEvents((current) => current.filter((event) => event.clientId !== client.id));
       setSelectedDocumentId(null);
       if (documentClientId === client.id) setDocumentClientId(null);
       if (selectedClientId === client.id) setSelectedClientId(null);
@@ -4859,10 +5168,55 @@ export default function Home() {
                         <span className={`messages-avatar avatar-${selectedMessageClient.color}`}>{profileInitials(selectedMessageClient.name)}</span>
                         <div><strong>{selectedMessageClient.name}</strong><span>{selectedMessageClient.company}</span></div>
                       </header>
-                      <div aria-live="polite" className="messages-chat-history">
+                      {pinnedMessageForSelectedClient && !messagesLoading && (
+                        <button
+                          aria-label={`${pinnedMessagesForSelectedClient.length > 1 ? t("Next pinned message") : t("Jump to pinned message")}: ${pinnedMessageForSelectedClient.body}`}
+                          className="messages-pinned-banner"
+                          onClick={advancePinnedMessage}
+                          title={pinnedMessageForSelectedClient.body}
+                          type="button"
+                        >
+                          <span aria-hidden="true" className="messages-pinned-indicator">
+                            {[0, 1, 2].map((index) => (
+                              <i
+                                className={`${index < pinnedMessagesForSelectedClient.length ? "available" : ""}${index === activePinnedMessageIndex ? " current" : ""}`}
+                                key={index}
+                              />
+                            ))}
+                          </span>
+                              <span aria-hidden="true" className="messages-pinned-pin">
+                                <Icon name="pin" size={18} />
+                              </span>
+                          <span className="messages-pinned-preview-text">{pinnedMessageForSelectedClient.body}</span>
+                          <span aria-hidden="true" className="messages-pinned-arrow">
+                            <Icon name="chevronDown" size={16} />
+                          </span>
+                        </button>
+                      )}
+                      <div aria-live="polite" className="messages-chat-history" ref={messagesChatHistoryRef}>
                         {messagesLoading ? (
                           <p className="messages-chat-empty">{t("Loading messages…")}</p>
-                        ) : messagesForSelectedClient.length ? messagesForSelectedClient.map((message) => {
+                        ) : conversationTimeline.length ? conversationTimeline.map((entry) => {
+                          if (entry.kind === "system-event") {
+                            const event = entry.event;
+                            const isOwnEvent = event.actorId === authUser?.id;
+                            const eventText = isOwnEvent
+                              ? t("You pinned a message.")
+                              : `${event.actorName || (event.actorRole === "client" ? selectedMessageClient.name : t("A participant"))} ${t("pinned a message.")}`;
+                            return (
+                              <div
+                                aria-label={eventText}
+                                className="conversation-system-event"
+                                id={`conversation-event-${event.id}`}
+                                key={`system-event-${event.id}`}
+                                role="note"
+                                title={new Intl.DateTimeFormat(locale === "fr" ? "fr-DZ" : locale === "ar" ? "ar-DZ" : "en", { dateStyle: "medium", timeStyle: "short", hourCycle: "h23" }).format(new Date(event.createdAt))}
+                              >
+                                {eventText}
+                              </div>
+                            );
+                          }
+                          const message = entry.message;
                           const isManagerMessage = message.senderRole === "manager" || message.senderRole === "accountant";
                           const canManageMessage = isManagerMessage && message.senderId === authUser?.id;
                           const replyTarget = messages.find((candidate) => candidate.id === message.replyToMessageId);
@@ -4871,50 +5225,91 @@ export default function Home() {
                           const messageReadAt = isManagerMessage ? message.clientReadAt : message.managerReadAt;
                           const isEditingMessage = editingMessageId === message.id;
                           return (
-                            <article className={`message-row group${isManagerMessage ? " sent" : " received"}${message.pinnedAt ? " pinned" : ""}`} key={message.id}>
+                            <article className={`message-row group${isManagerMessage ? " sent" : " received"}${message.pinnedAt ? " pinned" : ""}${highlightedPinnedMessageId === message.id ? " message-pin-highlighted" : ""}`} id={`message-${message.id}`} key={message.id}>
                               <div className={`message-bubble-wrap${isManagerMessage ? " sent" : ""}${openMessageActionsId === message.id ? " menu-open" : ""}`} data-message-action-container={message.id}>
-                                <div className={`message-bubble${isManagerMessage ? " sent" : " received"}${isEditingMessage ? " editing" : ""}`}>
-                                  {message.pinnedAt && <span className="message-pinned-label"><Icon name="pin" size={12} />{t("Pinned")}</span>}
-                                  {message.replyToMessageId && (
-                                    <div className="message-reply-quote">
-                                      <strong>{t("Reply")}</strong>
-                                      <span>{replyTarget?.body ?? t("Original message unavailable")}</span>
-                                    </div>
+                                <div
+                                  className={`message-bubble${isManagerMessage ? " sent" : " received"}${isEditingMessage ? " editing" : ""}${message.pinnedAt ? " pinned" : ""}${touchRevealedMessageActionsId === message.id || openMessageActionsId === message.id ? " actions-visible" : ""}`}
+                                  onPointerDown={(event) => {
+                                    if (event.pointerType === "mouse") return;
+                                    setTouchRevealedMessageActionsId(message.id);
+                                    if (messageActionsRevealTimeoutRef.current !== null) {
+                                      window.clearTimeout(messageActionsRevealTimeoutRef.current);
+                                    }
+                                    messageActionsRevealTimeoutRef.current = window.setTimeout(() => {
+                                      setTouchRevealedMessageActionsId((current) => current === message.id ? null : current);
+                                      messageActionsRevealTimeoutRef.current = null;
+                                    }, 2400);
+                                  }}
+                                >
+                                  {!isEditingMessage && (
+                                    <button
+                                      aria-expanded={openMessageActionsId === message.id}
+                                      aria-haspopup="menu"
+                                      aria-label={t("Message actions")}
+                                      className="message-actions-trigger"
+                                      ref={(element) => {
+                                        if (element) messageActionTriggerRefs.current.set(message.id, element);
+                                        else messageActionTriggerRefs.current.delete(message.id);
+                                      }}
+                                      onClick={() => {
+                                        setConfirmingDeleteMessageId(null);
+                                        setMessageInfoId(null);
+                                        setForwardingMessageId(null);
+                                        setMessageActionsMenuPosition(null);
+                                        setOpenMessageActionsId((current) => current === message.id ? null : message.id);
+                                      }}
+                                      type="button"
+                                    >
+                                      <Icon name="chevronDown" size={18} />
+                                    </button>
                                   )}
-                                  {message.forwardedFromMessageId && <span className="message-forwarded-label"><Icon name="forward" size={12} />{t("Forwarded message")}</span>}
-                                  {isEditingMessage ? (
-                                    <div className="message-edit-form">
-                                      <textarea
-                                        aria-label={t("Edit message")}
-                                        autoFocus
-                                        maxLength={4000}
-                                        onChange={(event) => setEditMessageDraft(event.target.value)}
-                                        value={editMessageDraft}
-                                      />
-                                      <div className="message-edit-actions">
-                                        <button
-                                          disabled={savingMessageEdit || !editMessageDraft.trim()}
-                                          onClick={() => void saveMessageEdit(message)}
-                                          type="button"
-                                        >
-                                          {savingMessageEdit ? t("Saving…") : t("Save")}
-                                        </button>
-                                        <button
-                                          disabled={savingMessageEdit}
-                                          onClick={() => {
-                                            setEditingMessageId(null);
-                                            setEditMessageDraft("");
-                                          }}
-                                          type="button"
-                                        >
-                                          {t("Cancel")}
-                                        </button>
+                                  <div className="message-bubble-content">
+                                    {message.replyToMessageId && (
+                                      <div className="message-reply-quote">
+                                        <strong>{t("Reply")}</strong>
+                                        <span>{replyTarget?.body ?? t("Original message unavailable")}</span>
                                       </div>
-                                    </div>
-                                  ) : (
-                                    <p>{message.body}</p>
-                                  )}
+                                    )}
+                                    {message.forwardedFromMessageId && <span className="message-forwarded-label"><Icon name="forward" size={12} />{t("Forwarded message")}</span>}
+                                    {isEditingMessage ? (
+                                      <div className="message-edit-form">
+                                        <textarea
+                                          aria-label={t("Edit message")}
+                                          autoFocus
+                                          maxLength={4000}
+                                          onChange={(event) => setEditMessageDraft(event.target.value)}
+                                          value={editMessageDraft}
+                                        />
+                                        <div className="message-edit-actions">
+                                          <button
+                                            disabled={savingMessageEdit || !editMessageDraft.trim()}
+                                            onClick={() => void saveMessageEdit(message)}
+                                            type="button"
+                                          >
+                                            {savingMessageEdit ? t("Saving…") : t("Save")}
+                                          </button>
+                                          <button
+                                            disabled={savingMessageEdit}
+                                            onClick={() => {
+                                              setEditingMessageId(null);
+                                              setEditMessageDraft("");
+                                            }}
+                                            type="button"
+                                          >
+                                            {t("Cancel")}
+                                          </button>
+                                        </div>
+                                      </div>
+                                    ) : (
+                                      <p>{message.body}</p>
+                                    )}
+                                  </div>
                                   <span className="message-bubble-footer">
+                                    {message.pinnedAt && (
+                                      <span aria-hidden="true" className="message-pinned-indicator">
+                                        <Icon name="pin" size={11} />
+                                      </span>
+                                    )}
                                     <time dateTime={message.createdAt}>{messageTimeLabel}</time>
                                     {isManagerMessage && (
                                       <span aria-label={message.clientReadAt ? t("Read by client") : t("Not read yet")} className={`message-read-receipt${message.clientReadAt ? " read" : ""}`}>
@@ -4923,28 +5318,6 @@ export default function Home() {
                                           <path d="M6.2 7.5 7.8 9 14.5 2" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.6" />
                                         </svg>
                                       </span>
-                                    )}
-                                    {!isEditingMessage && (
-                                      <button
-                                        aria-expanded={openMessageActionsId === message.id}
-                                        aria-haspopup="menu"
-                                        aria-label={t("Message actions")}
-                                        className="message-actions-trigger"
-                                        ref={(element) => {
-                                          if (element) messageActionTriggerRefs.current.set(message.id, element);
-                                          else messageActionTriggerRefs.current.delete(message.id);
-                                        }}
-                                        onClick={() => {
-                                          setConfirmingDeleteMessageId(null);
-                                          setMessageInfoId(null);
-                                          setForwardingMessageId(null);
-                                          setMessageActionsMenuPosition(null);
-                                          setOpenMessageActionsId((current) => current === message.id ? null : message.id);
-                                        }}
-                                        type="button"
-                                      >
-                                        <Icon name="chevronDown" size={18} />
-                                      </button>
                                     )}
                                   </span>
                                 </div>
@@ -5021,7 +5394,7 @@ export default function Home() {
                                         ))}
                                       </div>
                                     )}
-                                    {interactiveMessageSchemaAvailable && (
+                                    {interactiveMessageSchemaAvailable && pinSystemEventsAvailable && (
                                       <button disabled={pinningMessageId === message.id} onClick={() => void toggleMessagePin(message)} role="menuitem" type="button">
                                         <Icon name="pin" size={15} />{t(message.pinnedAt ? "Unpin" : "Pin")}
                                       </button>
@@ -5560,6 +5933,43 @@ export default function Home() {
           <footer className="page-footer"><span>© 2026 CountaDocs</span><span>{t("Simple, secure client document collection.")}</span></footer>
         </div>
       </main>
+
+      {pinReplacementMessage && (
+        <div
+          className="modal-backdrop"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) setPinReplacementMessage(null);
+          }}
+        >
+          <section
+            aria-describedby="replace-oldest-pin-description"
+            aria-labelledby="replace-oldest-pin-title"
+            aria-modal="true"
+            className="request-modal pin-replacement-modal"
+            role="alertdialog"
+          >
+            <div className="modal-heading">
+              <div>
+                <span className="modal-icon"><Icon name="pin" size={18} /></span>
+                <h2 id="replace-oldest-pin-title">{t("Replace oldest pin?")}</h2>
+                <p id="replace-oldest-pin-description">{t("Your pin will replace the oldest one.")}</p>
+              </div>
+            </div>
+            <div className="modal-actions">
+              <button className="cancel-button" onClick={() => setPinReplacementMessage(null)} type="button">
+                {t("Cancel")}
+              </button>
+              <button
+                className="primary-button"
+                onClick={() => void toggleMessagePin(pinReplacementMessage, true)}
+                type="button"
+              >
+                {t("Continue")}
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
 
       {showConnectClientsModal && (
         <div
