@@ -1486,3 +1486,123 @@ h1, h2, h3, p { margin-top: 0; }
     grid-template-columns: 1fr;
   }
 }
+
+@media (max-width: 640px) {
+  .sidebar {
+    height: calc(60px + env(safe-area-inset-bottom, 0px));
+    padding-bottom: calc(6px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .main-area {
+    padding-bottom: calc(76px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .public-shell .public-header,
+  .subscription-shell > .subscription-header,
+  .auth-shell .auth-header,
+  .app-shell .topbar {
+    height: auto;
+    min-height: calc(68px + env(safe-area-inset-top, 0px));
+    padding-top: calc(8px + env(safe-area-inset-top, 0px));
+  }
+
+  .modal-backdrop {
+    padding: max(12px, env(safe-area-inset-top, 0px))
+      max(12px, env(safe-area-inset-right, 0px))
+      max(12px, env(safe-area-inset-bottom, 0px))
+      max(12px, env(safe-area-inset-left, 0px));
+  }
+}
+
+@media (max-width: 480px) {
+  .public-header {
+    gap: 4px;
+  }
+
+  .public-brand {
+    gap: 3px;
+  }
+
+  .public-actions {
+    gap: 3px;
+  }
+
+  .public-actions .public-signin {
+    display: inline-flex;
+    min-height: 34px;
+    padding: 0 5px;
+    font-size: 10px;
+    white-space: nowrap;
+  }
+}
+
+@media (max-width: 400px) {
+  .public-shell .public-header,
+  .subscription-shell > .subscription-header,
+  .auth-shell .auth-header {
+    width: calc(100% - 24px);
+  }
+
+  .public-header .public-brand > span:last-child {
+    display: none;
+  }
+}
+
+@media (max-width: 300px) {
+  .public-shell .public-header,
+  .subscription-shell > .subscription-header,
+  .auth-shell .auth-header {
+    width: 100%;
+  }
+
+  .public-actions {
+    gap: 2px;
+  }
+
+  .public-actions .language-picker {
+    gap: 1px;
+    padding: 0 3px;
+  }
+
+  .public-actions .language-picker select {
+    max-width: 34px;
+  }
+
+  .public-actions .public-signin,
+  .public-actions .back-home {
+    padding: 0 2px;
+    font-size: 9px;
+  }
+
+  .public-actions .primary-button {
+    gap: 2px;
+    padding: 0 5px;
+    font-size: 8px;
+  }
+}
+
+@media (max-width: 250px) {
+  .public-shell .public-header,
+  .subscription-shell > .subscription-header,
+  .auth-shell .auth-header {
+    height: auto;
+    min-height: 100px;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 8px;
+    padding: 8px 0;
+  }
+
+  .public-shell .public-header .public-brand,
+  .subscription-shell > .subscription-header .public-brand,
+  .auth-shell .auth-header .public-brand {
+    flex-basis: 100%;
+    justify-content: center;
+  }
+
+  .public-actions {
+    width: 100%;
+    flex: 0 0 100%;
+    justify-content: center;
+  }
+}
