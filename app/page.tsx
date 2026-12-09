@@ -1,7 +1,7 @@
 "use client";
 
 import Image from "next/image";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { getCountries, getCountryCallingCode, parsePhoneNumberFromString, type CountryCode } from "libphonenumber-js";
@@ -22,11 +22,13 @@ import {
 
 type RequestStatus = "Awaiting client action" | "Nudge sent" | "Documents submitted" | "Deadline set" | "Overdue";
 type Locale = "en" | "fr" | "ar";
-type Screen = "landing" | "plans" | "checkout" | "auth" | "app";
+type Screen = "landing" | "plans" | "checkout" | "auth" | "restoring" | "app";
+type PersistedScreen = Exclude<Screen, "restoring">;
 type BillingCycle = SubscriptionBillingCycle;
 type DisplayCurrency = "DZD" | "USD" | "EUR";
 type Greeting = "Good morning" | "Good afternoon" | "Good evening";
 type PlanId = SubscriptionPlanId;
+const otpResendCooldownSeconds = 60;
 type DocumentRequest = {
   id: string;
   clientId: string;
@@ -188,6 +190,137 @@ type StoredClientMessage = {
   pinned_at: string | null;
 };
 type View = "Dashboard" | "Clients" | "Messages" | "Documents" | "Document Types" | "Settings";
+type WorkspaceUiState = {
+  view: View;
+  search: string;
+  selectedClientId: string | null;
+  messageSearch: string;
+  selectedMessageClientId: string | null;
+  documentSearch: string;
+  documentCategory: string;
+  documentClientId: string | null;
+  selectedDocumentId: string | null;
+  clientFilter: string;
+  scrollY: number;
+  messageScrollTop: number;
+};
+
+const workspaceUiStateStorageKey = "countadocs-workspace-ui-state";
+const pageScreenStorageKey = "countadocs-page-screen";
+const workspaceViews = new Set<string>([
+  "Dashboard",
+  "Clients",
+  "Messages",
+  "Documents",
+  "Document Types",
+  "Settings",
+]);
+const persistedScreens = new Set<string>(["landing", "plans", "checkout", "auth", "app"]);
+const messageRequestTimeoutMs = 60_000;
+
+function isWorkspaceView(value: unknown): value is View {
+  return typeof value === "string" && workspaceViews.has(value);
+}
+
+function isPersistedScreen(value: unknown): value is PersistedScreen {
+  return typeof value === "string" && persistedScreens.has(value);
+}
+
+function readPersistedScreen(): PersistedScreen | null {
+  if (typeof window === "undefined") return null;
+
+  try {
+    const screen = window.sessionStorage.getItem(pageScreenStorageKey);
+    return isPersistedScreen(screen) ? screen : null;
+  } catch (error) {
+    console.warn("Could not restore the last page.", error);
+    return null;
+  }
+}
+
+function savePersistedScreen(screen: Screen) {
+  if (screen === "restoring") return;
+
+  try {
+    window.sessionStorage.setItem(pageScreenStorageKey, screen);
+  } catch (error) {
+    console.warn("Could not save the current page.", error);
+  }
+}
+
+const pageScreenListeners = new Set<() => void>();
+let transientPageScreen: Screen | null = null;
+
+function getPageScreenSnapshot(): Screen {
+  if (typeof window === "undefined") return "landing";
+  if (transientPageScreen) return transientPageScreen;
+  return readPersistedScreen() ?? (readWorkspaceUiState() ? "app" : "landing");
+}
+
+function subscribeToPageScreen(listener: () => void) {
+  pageScreenListeners.add(listener);
+  return () => pageScreenListeners.delete(listener);
+}
+
+function setPageScreen(screen: Screen) {
+  transientPageScreen = screen === "restoring" ? "restoring" : null;
+  savePersistedScreen(screen);
+  pageScreenListeners.forEach((listener) => listener());
+}
+
+function readWorkspaceUiState(): WorkspaceUiState | null {
+  if (typeof window === "undefined") return null;
+
+  try {
+    const serialized = window.sessionStorage.getItem(workspaceUiStateStorageKey);
+    if (!serialized) return null;
+    const value: unknown = JSON.parse(serialized);
+    if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+
+    const state = value as Record<string, unknown>;
+    if (!isWorkspaceView(state.view)) return null;
+    const validText = (input: unknown, maximumLength = 500): input is string =>
+      typeof input === "string" && input.length <= maximumLength;
+    const validId = (input: unknown): input is string | null =>
+      input === null || validText(input, 256);
+    const validPosition = (input: unknown): input is number =>
+      typeof input === "number" && Number.isFinite(input) && input >= 0;
+
+    return {
+      view: state.view,
+      search: validText(state.search) ? state.search : "",
+      selectedClientId: validId(state.selectedClientId) ? state.selectedClientId : null,
+      messageSearch: validText(state.messageSearch) ? state.messageSearch : "",
+      selectedMessageClientId: validId(state.selectedMessageClientId) ? state.selectedMessageClientId : null,
+      documentSearch: validText(state.documentSearch) ? state.documentSearch : "",
+      documentCategory: validText(state.documentCategory, 100) ? state.documentCategory : "all",
+      documentClientId: validId(state.documentClientId) ? state.documentClientId : null,
+      selectedDocumentId: validId(state.selectedDocumentId) ? state.selectedDocumentId : null,
+      clientFilter: validText(state.clientFilter, 100) ? state.clientFilter : "all",
+      scrollY: validPosition(state.scrollY) ? state.scrollY : 0,
+      messageScrollTop: validPosition(state.messageScrollTop) ? state.messageScrollTop : 0,
+    };
+  } catch (error) {
+    console.warn("Could not restore the last workspace view.", error);
+    return null;
+  }
+}
+
+function saveWorkspaceUiState(state: WorkspaceUiState) {
+  try {
+    window.sessionStorage.setItem(workspaceUiStateStorageKey, JSON.stringify(state));
+  } catch (error) {
+    console.warn("Could not save the current workspace view.", error);
+  }
+}
+
+function clearWorkspaceUiState() {
+  try {
+    window.sessionStorage.removeItem(workspaceUiStateStorageKey);
+  } catch (error) {
+    console.warn("Could not clear the saved workspace view.", error);
+  }
+}
 
 const phoneCountries = getCountries()
   .map((country) => ({ country, callingCode: getCountryCallingCode(country) }))
@@ -599,7 +732,7 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
     "Invalid or expired 6-digit code. Please check and try again.": "Code à 6 chiffres invalide ou expiré. Vérifiez et réessayez.",
     "6-digit verification code": "Code de vérification à 6 chiffres",
     "Change email": "Changer d’e-mail",
-    "Check your inbox or spam folder.": "Vérifiez votre boîte de réception ou vos spams.",
+    "Check your inbox or spam folder. Only the newest code works.": "Vérifiez votre boîte de réception ou vos spams. Seul le code le plus récent fonctionne.",
     "Resend code": "Renvoyer le code",
     "Resend in": "Renvoyer dans",
     "Send 6-digit code": "Envoyer le code à 6 chiffres",
@@ -951,7 +1084,7 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
     "Invalid or expired 6-digit code. Please check and try again.": "رمز التحقق المكون من 6 أرقام غير صحيح أو منتهي الصلاحية. حاول مرة أخرى.",
     "6-digit verification code": "رمز التحقق (6 أرقام)",
     "Change email": "تغيير البريد الإلكتروني",
-    "Check your inbox or spam folder.": "تحقق من صندوق الوارد أو الرسائل غير المرغوب فيها.",
+    "Check your inbox or spam folder. Only the newest code works.": "تحقق من صندوق الوارد أو الرسائل غير المرغوب فيها. الرمز الأحدث فقط هو الصالح.",
     "Resend code": "إعادة إرسال الرمز",
     "Resend in": "إعادة الإرسال خلال",
     "Send 6-digit code": "إرسال رمز من 6 أرقام",
@@ -1279,7 +1412,12 @@ function ProfileAvatar({ name, imageUrl, className }: { name: string; imageUrl: 
 }
 
 export default function Home() {
-  const [screen, setScreen] = useState<Screen>("landing");
+  const [restoredWorkspaceUiState] = useState(readWorkspaceUiState);
+  const workspaceUiStateRef = useRef<WorkspaceUiState | null>(restoredWorkspaceUiState);
+  const scrollRestorePendingRef = useRef(restoredWorkspaceUiState !== null);
+  const messageScrollRestorePendingRef = useRef(restoredWorkspaceUiState !== null);
+  const screen = useSyncExternalStore(subscribeToPageScreen, getPageScreenSnapshot, () => "landing");
+  const setScreen = setPageScreen;
   const [billingCycle, setBillingCycle] = useState<BillingCycle>("monthly");
   const [displayCurrency, setDisplayCurrency] = useState<DisplayCurrency>("DZD");
   const [selectedPlan, setSelectedPlan] = useState<PlanId>("starter");
@@ -1289,6 +1427,7 @@ export default function Home() {
   const [otpCooldown, setOtpCooldown] = useState(0);
   const [otpRequestPending, setOtpRequestPending] = useState(false);
   const [authNotice, setAuthNotice] = useState("");
+  const [authRestoreAttempt, setAuthRestoreAttempt] = useState(0);
   const [authBusy, setAuthBusy] = useState(false);
   const otpRequestSequenceRef = useRef(0);
   const otpVerificationInFlightRef = useRef(false);
@@ -1300,7 +1439,7 @@ export default function Home() {
   const authUserIdRef = useRef<string | null>(null);
   const [locale, setLocale] = useState<Locale>("en");
   const [greeting, setGreeting] = useState<Greeting>("Good morning");
-  const [view, setView] = useState<View>("Dashboard");
+  const [view, setView] = useState<View>(restoredWorkspaceUiState?.view ?? "Dashboard");
   const [clients, setClients] = useState<Client[]>([]);
   const [currentTime, setCurrentTime] = useState<number | null>(null);
   const [clientsLoading, setClientsLoading] = useState(true);
@@ -1325,8 +1464,10 @@ export default function Home() {
   const [interactiveMessageSchemaAvailable, setInteractiveMessageSchemaAvailable] = useState(false);
   const [pinSystemEventsAvailable, setPinSystemEventsAvailable] = useState(false);
   const [workspaceLoadAttempt, setWorkspaceLoadAttempt] = useState(0);
-  const [messageSearch, setMessageSearch] = useState("");
-  const [selectedMessageClientId, setSelectedMessageClientId] = useState<string | null>(null);
+  const [messageSearch, setMessageSearch] = useState(restoredWorkspaceUiState?.messageSearch ?? "");
+  const [selectedMessageClientId, setSelectedMessageClientId] = useState<string | null>(
+    restoredWorkspaceUiState?.selectedMessageClientId ?? null,
+  );
   const requestedMessageClientIdRef = useRef<string | null>(null);
   const [messageDraft, setMessageDraft] = useState("");
   const [sendingMessage, setSendingMessage] = useState(false);
@@ -1385,18 +1526,24 @@ export default function Home() {
     return () => window.cancelAnimationFrame(animationFrame);
   }, [messages, selectedMessageClientId, view]);
   const unreadCount = notifications.filter((notification) => !notification.read).length;
-  const [search, setSearch] = useState("");
-  const [selectedClientId, setSelectedClientId] = useState<string | null>(null);
-  const [documentSearch, setDocumentSearch] = useState("");
+  const [search, setSearch] = useState(restoredWorkspaceUiState?.search ?? "");
+  const [selectedClientId, setSelectedClientId] = useState<string | null>(
+    restoredWorkspaceUiState?.selectedClientId ?? null,
+  );
+  const [documentSearch, setDocumentSearch] = useState(restoredWorkspaceUiState?.documentSearch ?? "");
   const [documentTypes, setDocumentTypes] = useState<DocumentTypeOption[]>(defaultDocumentTypes);
   const [showAddTypeModal, setShowAddTypeModal] = useState(false);
   const [newDocumentTypeName, setNewDocumentTypeName] = useState("");
   const [newDocumentTypeDescription, setNewDocumentTypeDescription] = useState("");
   const [documentTypeFormError, setDocumentTypeFormError] = useState("");
   const [documentTypeToDelete, setDocumentTypeToDelete] = useState<DocumentTypeOption | null>(null);
-  const [documentCategory, setDocumentCategory] = useState<string>("all");
-  const [documentClientId, setDocumentClientId] = useState<string | null>(null);
-  const [selectedDocumentId, setSelectedDocumentId] = useState<string | null>(null);
+  const [documentCategory, setDocumentCategory] = useState<string>(restoredWorkspaceUiState?.documentCategory ?? "all");
+  const [documentClientId, setDocumentClientId] = useState<string | null>(
+    restoredWorkspaceUiState?.documentClientId ?? null,
+  );
+  const [selectedDocumentId, setSelectedDocumentId] = useState<string | null>(
+    restoredWorkspaceUiState?.selectedDocumentId ?? null,
+  );
   const [documentNotice, setDocumentNotice] = useState("");
   const [clientToDelete, setClientToDelete] = useState<Client | null>(null);
   const [deletingClient, setDeletingClient] = useState(false);
@@ -1428,7 +1575,7 @@ export default function Home() {
   const [deadlineError, setDeadlineError] = useState("");
   const [savingDeadline, setSavingDeadline] = useState(false);
   const [clientEditMode, setClientEditMode] = useState(false);
-  const [clientFilter, setClientFilter] = useState("all");
+  const [clientFilter, setClientFilter] = useState(restoredWorkspaceUiState?.clientFilter ?? "all");
   const [showClientFilters, setShowClientFilters] = useState(false);
   const clientFiltersRef = useRef<HTMLDivElement>(null);
   const [formError, setFormError] = useState("");
@@ -1448,6 +1595,109 @@ export default function Home() {
   const [publicWorkspaceId, setPublicWorkspaceId] = useState("WS-00001");
   const [showConnectClientsModal, setShowConnectClientsModal] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
+
+  useLayoutEffect(() => {
+    const savedScreen = readPersistedScreen() ?? (restoredWorkspaceUiState ? "app" : null);
+    if (!savedScreen || savedScreen === "landing" || savedScreen === screen || screen === "restoring") {
+      document.documentElement.removeAttribute("data-app-restore");
+    }
+  }, [restoredWorkspaceUiState, screen]);
+
+  useEffect(() => {
+    if (screen !== "app") return;
+    const snapshot: WorkspaceUiState = {
+      view,
+      search,
+      selectedClientId,
+      messageSearch,
+      selectedMessageClientId,
+      documentSearch,
+      documentCategory,
+      documentClientId,
+      selectedDocumentId,
+      clientFilter,
+      scrollY: window.scrollY,
+      messageScrollTop: workspaceUiStateRef.current?.messageScrollTop ?? 0,
+    };
+    workspaceUiStateRef.current = snapshot;
+    saveWorkspaceUiState(snapshot);
+  }, [
+    screen,
+    view,
+    search,
+    selectedClientId,
+    messageSearch,
+    selectedMessageClientId,
+    documentSearch,
+    documentCategory,
+    documentClientId,
+    selectedDocumentId,
+    clientFilter,
+  ]);
+
+  useEffect(() => {
+    const saveCurrentScroll = () => {
+      const snapshot = workspaceUiStateRef.current;
+      if (!snapshot) return;
+      saveWorkspaceUiState({
+        ...snapshot,
+        scrollY: window.scrollY,
+        messageScrollTop: messagesChatHistoryRef.current?.scrollTop ?? snapshot.messageScrollTop,
+      });
+    };
+    window.addEventListener("pagehide", saveCurrentScroll);
+    return () => window.removeEventListener("pagehide", saveCurrentScroll);
+  }, []);
+
+  useEffect(() => {
+    if (screen !== "app" || view !== "Messages") return;
+    const history = messagesChatHistoryRef.current;
+    if (!history) return;
+    const saveMessageScroll = () => {
+      const snapshot = workspaceUiStateRef.current;
+      if (snapshot) workspaceUiStateRef.current = { ...snapshot, messageScrollTop: history.scrollTop };
+    };
+    history.addEventListener("scroll", saveMessageScroll, { passive: true });
+    return () => history.removeEventListener("scroll", saveMessageScroll);
+  }, [screen, view, selectedMessageClientId, messagesLoading]);
+
+  useLayoutEffect(() => {
+    if (
+      !scrollRestorePendingRef.current
+      || screen !== "app"
+      || (view === "Clients" && clientsLoading)
+      || (view === "Documents" && documentsLoading)
+    ) {
+      return;
+    }
+
+    const frame = window.requestAnimationFrame(() => {
+      window.scrollTo(0, restoredWorkspaceUiState?.scrollY ?? 0);
+      scrollRestorePendingRef.current = false;
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [screen, view, clientsLoading, documentsLoading, restoredWorkspaceUiState]);
+
+  useLayoutEffect(() => {
+    if (
+      !messageScrollRestorePendingRef.current
+      || screen !== "app"
+      || view !== "Messages"
+      || clientsLoading
+      || messagesLoading
+      || !selectedMessageClientId
+    ) {
+      return;
+    }
+
+    const frame = window.requestAnimationFrame(() => {
+      if (messagesChatHistoryRef.current) {
+        messagesChatHistoryRef.current.scrollTop = restoredWorkspaceUiState?.messageScrollTop ?? 0;
+      }
+      messageScrollRestorePendingRef.current = false;
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [screen, view, clientsLoading, messagesLoading, selectedMessageClientId, restoredWorkspaceUiState]);
 
   useLayoutEffect(() => {
     if (!openMessageActionsId) return;
@@ -1632,7 +1882,7 @@ export default function Home() {
       }
     }, 0);
     return () => window.clearTimeout(timer);
-  }, [authUser, t]);
+  }, [authUser, setScreen, t]);
   const localizedPhoneCountries = useMemo(() => {
     const countryNames = new Intl.DisplayNames([locale], { type: "region" });
     return phoneCountries
@@ -1738,7 +1988,10 @@ export default function Home() {
         setOtpSent(false);
         setOtpCode("");
         setOtpCooldown(0);
-        setScreen("app");
+        const savedScreen = readPersistedScreen();
+        if (event === "SIGNED_IN" || !savedScreen || savedScreen === "app") {
+          setScreen("app");
+        }
         return;
       }
 
@@ -1832,7 +2085,18 @@ export default function Home() {
         setOtpSent(false);
         setOtpCode("");
         setOtpCooldown(0);
-        if (event === "SIGNED_OUT") setScreen("landing");
+        if (event === "SIGNED_OUT") {
+          clearWorkspaceUiState();
+          workspaceUiStateRef.current = null;
+          scrollRestorePendingRef.current = false;
+          messageScrollRestorePendingRef.current = false;
+          setView("Dashboard");
+          setSelectedMessageClientId(null);
+          setSelectedClientId(null);
+          setDocumentClientId(null);
+          setSelectedDocumentId(null);
+          setScreen("landing");
+        }
         return;
       }
       setAuthNotice("");
@@ -1844,6 +2108,8 @@ export default function Home() {
         syncAuthUser(null);
         setClientsLoading(false);
         setClientsLoadFailed(false);
+        const savedScreen = readPersistedScreen();
+        if (!savedScreen || savedScreen === "app") setScreen("landing");
         return;
       }
 
@@ -1851,6 +2117,7 @@ export default function Home() {
       if (error) {
         setAuthNotice(error.message);
         setClientsLoading(false);
+        if (readPersistedScreen() === "app") setScreen("restoring");
         return;
       }
       if (data.session) {
@@ -1859,11 +2126,14 @@ export default function Home() {
         syncAuthUser(null);
         setClientsLoading(false);
         setClientsLoadFailed(false);
+        const savedScreen = readPersistedScreen();
+        if (!savedScreen || savedScreen === "app") setScreen("landing");
       }
     }).catch((error: unknown) => {
       if (!disposed) {
         setClientsLoading(false);
         setAuthNotice(error instanceof Error ? error.message : "Authentication request failed. Please try again.");
+        if (readPersistedScreen() === "app") setScreen("restoring");
       }
     });
 
@@ -1871,7 +2141,7 @@ export default function Home() {
       disposed = true;
       subscription.unsubscribe();
     };
-  }, [t]);
+  }, [t, authRestoreAttempt, setScreen]);
 
   useEffect(() => {
     const userId = authUser?.id;
@@ -1888,18 +2158,31 @@ export default function Home() {
       if (refreshing) return;
       refreshing = true;
       try {
-        const restored = await restoreServerManagedSession(supabase);
-        if (!active) return;
-        if (!restored.authenticated) {
-          await supabase.auth.signOut({ scope: "local" });
-          setAuthNotice("");
-          setScreen("auth");
-          return;
-        }
+        const { data: currentData, error: currentError } = await supabase.auth.getSession();
+        if (currentError) throw currentError;
+        let session = currentData.session;
+        if (
+          !session
+          || typeof session.expires_at !== "number"
+          || session.expires_at * 1000 <= Date.now() + 5 * 60 * 1000
+        ) {
+          const restored = await restoreServerManagedSession(supabase);
+          if (!active) return;
+          if (!restored.authenticated) {
+            await supabase.auth.signOut({ scope: "local" });
+            setAuthNotice("");
+            setScreen("auth");
+            return;
+          }
 
-        const { data, error } = await supabase.auth.getSession();
-        if (error) throw error;
-        const expiresAt = data.session?.expires_at;
+          const refreshedSession = await supabase.auth.getSession();
+          if (refreshedSession.error) throw refreshedSession.error;
+          session = refreshedSession.data.session;
+        }
+        if (!active) return;
+        if (!session) throw new Error(t("Could not restore your sign-in session."));
+
+        const expiresAt = session.expires_at;
         const refreshAfter = typeof expiresAt === "number"
           ? Math.max(30_000, expiresAt * 1000 - Date.now() - 5 * 60 * 1000)
           : 45 * 60 * 1000;
@@ -1926,7 +2209,7 @@ export default function Home() {
       if (refreshTimer) window.clearTimeout(refreshTimer);
       document.removeEventListener("visibilitychange", handleVisibilityChange);
     };
-  }, [authUser?.id]);
+  }, [authUser?.id, setScreen, t]);
 
   useEffect(() => {
     const userId = authUser?.id;
@@ -1990,7 +2273,7 @@ export default function Home() {
       window.clearInterval(timer);
       window.removeEventListener("focus", verifyManagerAccess);
     };
-  }, [authUser?.id, t]);
+  }, [authUser?.id, setScreen, t]);
 
   useEffect(() => {
     let disposed = false;
@@ -2137,6 +2420,47 @@ export default function Home() {
       setDocumentTypes(readDocumentTypes(activeUser.id));
       const accessToken = await getServerManagedAccessToken(activeSupabase);
       if (disposed) return;
+      const messagesRequest = (async (): Promise<{
+        messageRows: unknown[];
+        systemEventRows: unknown[];
+        messageError: string;
+        supportsInteractiveActions: boolean;
+        supportsSystemEvents: boolean;
+      }> => {
+        try {
+          if (!accessToken) throw new Error(t("Sign in again to load your clients."));
+          const response = await fetch("/api/messages", {
+            headers: { Authorization: `Bearer ${accessToken}` },
+            cache: "no-store",
+            signal: AbortSignal.timeout(messageRequestTimeoutMs),
+          });
+          const result = await response.json() as {
+            data?: unknown;
+            events?: unknown;
+            error?: unknown;
+            interactiveActionsAvailable?: unknown;
+            systemEventsAvailable?: unknown;
+          };
+          if (!response.ok || !Array.isArray(result.data)) {
+            throw new Error(getApiErrorMessage(result) ?? `Message history request failed (HTTP ${response.status}).`);
+          }
+          return {
+            messageRows: result.data,
+            systemEventRows: Array.isArray(result.events) ? result.events : [],
+            messageError: "",
+            supportsInteractiveActions: result.interactiveActionsAvailable !== false,
+            supportsSystemEvents: result.systemEventsAvailable === true,
+          };
+        } catch (error: unknown) {
+          return {
+            messageRows: [],
+            systemEventRows: [],
+            messageError: error instanceof Error ? error.message : "Unexpected error.",
+            supportsInteractiveActions: false,
+            supportsSystemEvents: false,
+          };
+        }
+      })();
       let clientRows: StoredClientRow[] = [];
       let clientsLoadError = "";
       let deadlineMigrationMissing = false;
@@ -2291,44 +2615,14 @@ export default function Home() {
 
       let supportsSystemEvents = false;
       const messagesLoad = (async () => {
-        let messageRows: unknown[] = [];
-        let systemEventRows: unknown[] = [];
-        let messageError = "";
-        let supportsInteractiveActions = false;
-
-        try {
-          if (!accessToken) throw new Error(t("Sign in again to load your clients."));
-          const response = await fetch("/api/messages", {
-            headers: { Authorization: `Bearer ${accessToken}` },
-            cache: "no-store",
-            signal: AbortSignal.timeout(10_000),
-          });
-          const result = await response.json() as {
-            data?: unknown;
-            events?: unknown;
-            error?: unknown;
-            interactiveActionsAvailable?: unknown;
-            systemEventsAvailable?: unknown;
-          };
-          if (!response.ok || !Array.isArray(result.data)) {
-            throw new Error(getApiErrorMessage(result) ?? `Message history request failed (HTTP ${response.status}).`);
-          }
-          messageRows = result.data;
-          systemEventRows = Array.isArray(result.events) ? result.events : [];
-          supportsInteractiveActions = result.interactiveActionsAvailable !== false;
-          supportsSystemEvents = result.systemEventsAvailable === true;
-          const schemaNotices = [
-            !supportsInteractiveActions
-              ? "Reply, forward, and pin require the latest Supabase Messages migration."
-              : "",
-            !supportsSystemEvents
-              ? "Persistent pin notifications require Supabase migration 20261212000000_pinned_message_system_events.sql."
-              : "",
-          ].filter(Boolean);
-          setMessageSchemaNotice(schemaNotices.map((notice) => t(notice)).join(" "));
-        } catch (error: unknown) {
-          messageError = error instanceof Error ? error.message : "Unexpected error.";
-        }
+        const {
+          messageRows,
+          systemEventRows,
+          messageError,
+          supportsInteractiveActions,
+          supportsSystemEvents: systemEventsAvailable,
+        } = await messagesRequest;
+        supportsSystemEvents = systemEventsAvailable;
 
         if (disposed) return;
         setInteractiveMessageSchemaAvailable(supportsInteractiveActions);
@@ -2338,6 +2632,15 @@ export default function Home() {
           setMessages([]);
           setConversationSystemEvents([]);
         } else {
+          const schemaNotices = [
+            !supportsInteractiveActions
+              ? "Reply, forward, and pin require the latest Supabase Messages migration."
+              : "",
+            !supportsSystemEvents
+              ? "Persistent pin notifications require Supabase migration 20261212000000_pinned_message_system_events.sql."
+              : "",
+          ].filter(Boolean);
+          setMessageSchemaNotice(schemaNotices.map((notice) => t(notice)).join(" "));
           setMessages(messageRows.filter(isStoredClientMessage).map(messageFromRecord));
           setConversationSystemEvents(systemEventRows
             .filter(isStoredConversationSystemEvent)
@@ -2535,16 +2838,13 @@ export default function Home() {
     setOtpCode("");
     setOtpCooldown(0);
     setOtpRequestPending(true);
-    const pendingTimeout = window.setTimeout(() => {
-      if (requestSequence === otpRequestSequenceRef.current) setOtpRequestPending(false);
-    }, 15_000);
-
     void (async () => {
       try {
         const response = await fetch("/api/auth/request-code", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ email }),
+          signal: AbortSignal.timeout(15_000),
         });
         const result = await response.json() as { message?: unknown; error?: unknown };
         if (requestSequence !== otpRequestSequenceRef.current) return;
@@ -2563,11 +2863,12 @@ export default function Home() {
           return;
         }
         setAuthNotice(t("A six-digit code has been requested. Check your inbox and spam folder."));
+        setOtpCooldown(otpResendCooldownSeconds);
       } catch (error: unknown) {
         if (requestSequence !== otpRequestSequenceRef.current) return;
+        setOtpCooldown(otpResendCooldownSeconds);
         setAuthNotice(error instanceof Error ? error.message : t("Authentication request failed. Please try again."));
       } finally {
-        window.clearTimeout(pendingTimeout);
         if (requestSequence === otpRequestSequenceRef.current) setOtpRequestPending(false);
       }
     })();
@@ -2899,7 +3200,7 @@ export default function Home() {
           Authorization: `Bearer ${accessToken}`,
         },
         body: JSON.stringify({ clientId }),
-        signal: AbortSignal.timeout(8_000),
+        signal: AbortSignal.timeout(messageRequestTimeoutMs),
       });
       const result: unknown = await response.json();
       if (!response.ok) {
@@ -2999,7 +3300,7 @@ export default function Home() {
           pinned: shouldPin,
           ...(shouldPin && confirmReplacement ? { replace_oldest: true } : {}),
         }),
-        signal: AbortSignal.timeout(8_000),
+        signal: AbortSignal.timeout(messageRequestTimeoutMs),
       });
       const result = await response.json() as {
         data?: unknown;
@@ -3229,7 +3530,7 @@ export default function Home() {
           Authorization: `Bearer ${accessToken}`,
         },
         body: JSON.stringify({ message_id: message.id }),
-        signal: AbortSignal.timeout(8_000),
+        signal: AbortSignal.timeout(messageRequestTimeoutMs),
       });
       const result = await response.json() as { data?: unknown; error?: unknown };
       if (!response.ok) {
@@ -3311,7 +3612,7 @@ export default function Home() {
             ? { reply_to_message_id: replyToMessageId }
             : {}),
         }),
-        signal: AbortSignal.timeout(8_000),
+        signal: AbortSignal.timeout(messageRequestTimeoutMs),
       });
       const result = await response.json() as { data?: unknown; error?: unknown };
       if (!response.ok) {
@@ -4006,6 +4307,34 @@ export default function Home() {
       </div>
     </header>
   );
+
+  if (screen === "restoring") {
+    return (
+      <main
+        aria-busy={!authNotice}
+        className="workspace-restore-screen"
+        dir={locale === "ar" ? "rtl" : "ltr"}
+        lang={locale}
+      >
+        <div className="workspace-restore-card">
+          <h1>{localizedView(view)}</h1>
+          <p role={authNotice ? "alert" : "status"}>{authNotice || t("Please wait…")}</p>
+          {authNotice && (
+            <button
+              className="primary-button"
+              onClick={() => {
+                setAuthNotice("");
+                setAuthRestoreAttempt((attempt) => attempt + 1);
+              }}
+              type="button"
+            >
+              {t("Retry")}
+            </button>
+          )}
+        </div>
+      </main>
+    );
+  }
 
   if (screen === "plans" || screen === "checkout") {
     const isCheckout = screen === "checkout";
@@ -4778,7 +5107,7 @@ export default function Home() {
                     value={otpCode}
                   />
                   <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginTop: "2px" }}>
-                    <span className="auth-help">{t("Check your inbox or spam folder.")}</span>
+                    <span className="auth-help">{t("Check your inbox or spam folder. Only the newest code works.")}</span>
                     <button
                       className="auth-forgot"
                       disabled={authBusy || otpRequestPending || otpCooldown > 0}
@@ -4802,7 +5131,7 @@ export default function Home() {
               )}
               <button
                 className="auth-submit"
-                disabled={authBusy || !authFormValid || (!otpSent && otpCooldown > 0)}
+                disabled={authBusy || otpRequestPending || !authFormValid || (!otpSent && otpCooldown > 0)}
                 type="submit"
               >
                 {t(
@@ -5019,7 +5348,7 @@ export default function Home() {
         <div className="page-content">
           {view === "Dashboard" && (
             <>
-              <div className="page-title-row">
+              <div className="page-title-row home-page-title-row">
                 <div><div className="date-eyebrow">{t("YOUR ACCOUNTING WORKSPACE")}</div><h1>{t(greeting)}, <span className="greeting-name">{profileName}</span></h1><p className="page-subtitle">{t("Here’s what’s happening with your client documents.")}</p></div>
                 <button className="primary-button" onClick={() => { setFormError(""); setShowRequestForm(true); }} type="button"><Icon name="plus" size={17} /> {t("New request")}</button>
               </div>
@@ -5038,7 +5367,7 @@ export default function Home() {
                   {filteredRequests.length ? filteredRequests.map((request, index) => (
                     <article className="request-row" key={request.id}>
                       <div className="request-main"><div className={`client-avatar ${index % 4 === 3 ? "avatar-amber" : index % 3 === 2 ? "avatar-violet" : index % 2 === 1 ? "avatar-blue" : "avatar-teal"}`}>{profileInitials(request.client || request.detail || "C")}</div>
-                        <div className="request-copy"><h3>{request.client} <span className="request-divider">·</span> <span style={{ color: "#1E6543" }}>{t(request.service)}</span></h3>{request.detail && <span className="request-detail">{request.detail}</span>}<div className="request-status"><span className={`status-dot${request.status === "Overdue" ? " overdue" : request.status === "Documents submitted" ? " complete" : request.status === "Nudge sent" ? " reminder" : ""}`} />{t(request.status)}</div>{request.deadlineAt && <span className="request-deadline">{t("Due")}: {formatDateTime24(request.deadlineAt, locale)}</span>}{request.deadlineNotificationError && <span className="deadline-delivery-error">{t("The deadline notification could not be sent.")}</span>}</div>
+                        <div className="request-copy"><h3>{request.client} <span className="request-divider">·</span> <span className="request-project-set">{t(request.service)}</span></h3>{request.detail && <span className="request-detail">{request.detail}</span>}{request.status !== "Awaiting client action" && <div className="request-status"><span className={`status-dot${request.status === "Overdue" ? " overdue" : request.status === "Documents submitted" ? " complete" : request.status === "Nudge sent" ? " reminder" : ""}`} />{t(request.status)}</div>}{request.deadlineAt && <span className="request-deadline">{t("Due")}: {formatDateTime24(request.deadlineAt, locale)}</span>}{request.deadlineNotificationError && <span className="deadline-delivery-error">{t("The deadline notification could not be sent.")}</span>}</div>
                       </div>
                       <div className="request-progress"><div className="progress-label"><span>{request.progress}% {t("complete")}</span><button aria-label={`${t("More options for")} ${request.client}`} className="row-more" onClick={() => { setView("Clients"); setSelectedClientId(request.clientId); }} type="button"><Icon name="more" size={17} /></button></div><ProgressBar label={`${request.progress}% ${t("complete")}`} value={request.progress} /></div>
                       <button aria-label={`${t("Open")} ${request.client} ${t("request")}`} className="row-chevron" onClick={() => { setView("Clients"); setSearch(request.client); }} type="button"><Icon name="chevron" size={19} /></button>
@@ -5068,7 +5397,7 @@ export default function Home() {
 
           {view === "Messages" && (
             <>
-              <div className="page-title-row">
+              <div className="page-title-row messages-page-title-row">
                 <div>
                   <div className="date-eyebrow">{t("YOUR WORKSPACE")}</div>
                   <h1>{t("Messages")}</h1>
@@ -5606,7 +5935,7 @@ export default function Home() {
 
           {view === "Clients" && (
             <>
-              <div className="page-title-row">
+              <div className="page-title-row client-page-title-row">
                 <div>
                   <div className="date-eyebrow">{t("YOUR WORKSPACE")}</div>
                   <h1>{t("Clients")}</h1>
@@ -5618,7 +5947,9 @@ export default function Home() {
                 <div className="card-heading" style={{ alignItems: "flex-start" }}>
                   <div>
                     <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                      <h2>{selectedClient?.name ?? t("Your clients")}</h2>
+                      <h2 className={selectedClient ? "selected-client-heading" : undefined}>
+                        {selectedClient?.name ?? t("Your clients")}
+                      </h2>
                       <button
                         aria-label={t("Edit")}
                         aria-pressed={clientEditMode}
@@ -5719,36 +6050,41 @@ export default function Home() {
                     <article
                       className="directory-row"
                       key={client.id ?? client.email}
-                      style={{ display: "flex", alignItems: "center", gap: 16 }}
                     >
-                      <div className="directory-copy" style={{ flex: 1, minWidth: 0 }}>
-                        <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 8 }}>
+                      <div className="directory-copy">
+                        <div className="directory-identity">
                           <div className={`client-avatar avatar-${client.color}`}>
                             {client.name.split(/\s+/).map((word) => word[0]).slice(0, 2).join("")}
                           </div>
-                          <h3>{client.name}</h3>
-                          {clientEditMode && (
-                            <button
-                              aria-label={`${t("Edit client details")} ${client.name}`}
-                              className="edit-client-button"
-                              disabled={!client.id || savingClient}
-                              onClick={() => editClientDetails(client)}
-                              style={{ width: "auto", display: "inline-flex", alignItems: "center", gap: 6, padding: "4px 10px" }}
-                              title={t("Edit client details")}
-                              type="button"
-                            >
-                              <Icon name="pencil" size={14} />
-                              <span>{t("Edit")}</span>
-                            </button>
-                          )}
+                          <div className="directory-identity-copy">
+                            <div className="directory-name-row">
+                              <h3>
+                                {client.name} <span className="request-divider">·</span>{" "}
+                                <span className="directory-document-set">{t(client.documentSet)}</span>
+                              </h3>
+                              {clientEditMode && (
+                                <button
+                                  aria-label={`${t("Edit client details")} ${client.name}`}
+                                  className="edit-client-button"
+                                  disabled={!client.id || savingClient}
+                                  onClick={() => editClientDetails(client)}
+                                  style={{ width: "auto", display: "inline-flex", alignItems: "center", gap: 6, padding: "4px 10px" }}
+                                  title={t("Edit client details")}
+                                  type="button"
+                                >
+                                  <Icon name="pencil" size={14} />
+                                  <span>{t("Edit")}</span>
+                                </button>
+                              )}
+                            </div>
+                            <span className="directory-company">{client.company}</span>
+                            <span className="directory-email">{client.email}</span>
+                            <span className="directory-phone">{client.phone}</span>
+                          </div>
                         </div>
-                        <span className="directory-company">{client.company}</span>
-                        <span>{client.email}</span>
-                        <span>{client.phone}</span>
-                        <span className="directory-document-set" style={{ color: "#1E6543", fontWeight: 600 }}>{t(client.documentSet)}</span>
                       </div>
 
-                      <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                      <div className="directory-actions">
                         <button
                           aria-label={`${t("Uploads")} ${client.name} ${client.company}`}
                           className="uploads-button"

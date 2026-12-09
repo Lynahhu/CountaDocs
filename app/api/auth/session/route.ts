@@ -27,8 +27,27 @@ export async function POST(request: Request) {
     return Response.json({ error: "Authentication is not configured on the server." }, { status: 500 });
   }
 
-  const accessCookie = getRequestCookie(request, authAccessCookieName);
-  const refreshCookie = getRequestCookie(request, authRefreshCookieName);
+  const cookieAccessToken = getRequestCookie(request, authAccessCookieName);
+  const cookieRefreshToken = getRequestCookie(request, authRefreshCookieName);
+  let legacyAccessToken: string | null = null;
+  let legacyRefreshToken: string | null = null;
+  if (!cookieRefreshToken && request.headers.get("content-type")?.split(";")[0] === "application/json") {
+    let payload: unknown;
+    try {
+      payload = await request.json();
+    } catch {
+      return Response.json({ error: "Request body must be valid JSON." }, { status: 400 });
+    }
+
+    if (payload && typeof payload === "object") {
+      const session = payload as Record<string, unknown>;
+      if (typeof session.accessToken === "string") legacyAccessToken = session.accessToken;
+      if (typeof session.refreshToken === "string") legacyRefreshToken = session.refreshToken;
+    }
+  }
+
+  const accessCookie = cookieAccessToken ?? legacyAccessToken;
+  const refreshCookie = cookieRefreshToken ?? legacyRefreshToken;
   if (!refreshCookie) {
     const response = NextResponse.json({ error: "No active sign-in session." }, { status: 401 });
     clearAuthCookies(response);
@@ -40,8 +59,9 @@ export async function POST(request: Request) {
   let refreshToken = refreshCookie;
   let userEmail: string | null = null;
   let userId: string | null = null;
+  const isLegacySessionMigration = !cookieRefreshToken && legacyRefreshToken !== null;
 
-  if (accessCookie) {
+  if (accessCookie && !isLegacySessionMigration) {
     const expiresAt = getAccessTokenExpiresAt(accessCookie);
     if (expiresAt && expiresAt * 1000 > Date.now() + 5 * 60 * 1000) {
       const { data, error } = await authClient.auth.getUser(accessCookie);
@@ -82,7 +102,11 @@ export async function POST(request: Request) {
   }
 
   const adminClient = createAdminClient(config);
-  const { role, error: roleError } = await getManagerAccountRole(adminClient, userEmail);
+  const [roleResult, sessionState] = await Promise.all([
+    getManagerAccountRole(adminClient, userEmail),
+    getManagerSessionState(adminClient, userId, getSessionIdFromAccessToken(accessToken)),
+  ]);
+  const { role, error: roleError } = roleResult;
   if (roleError) {
     console.error("Could not verify access while restoring a session:", roleError);
     return Response.json({ error: "Could not verify access. Please try again." }, { status: 500 });
@@ -94,11 +118,6 @@ export async function POST(request: Request) {
   }
 
   if (role === "manager") {
-    const sessionState = await getManagerSessionState(
-      adminClient,
-      userId,
-      getSessionIdFromAccessToken(accessToken),
-    );
     if (sessionState.error) {
       console.error("Could not verify a manager session while restoring it:", sessionState.error);
       return Response.json({ error: "Could not verify the manager session." }, { status: 500 });

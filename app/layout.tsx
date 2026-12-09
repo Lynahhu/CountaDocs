@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import Script from "next/script";
 import { Geist, Geist_Mono, Inter, Plus_Jakarta_Sans } from "next/font/google";
 import "./globals.css";
 
@@ -20,6 +21,24 @@ const plusJakartaSans = Plus_Jakarta_Sans({
   subsets: ["latin"],
 });
 
+const restoreAppScreenScript = `(() => {
+  try {
+    const savedScreen = sessionStorage.getItem("countadocs-page-screen");
+    const workspace = JSON.parse(sessionStorage.getItem("countadocs-workspace-ui-state") || "null");
+    const views = ["Dashboard", "Clients", "Messages", "Documents", "Document Types", "Settings"];
+    const screens = ["landing", "plans", "checkout", "auth", "app"];
+    const screen = savedScreen && screens.includes(savedScreen)
+      ? savedScreen
+      : workspace && views.includes(workspace.view)
+        ? "app"
+        : null;
+    if (!screen || screen === "landing") return;
+    document.documentElement.setAttribute("data-app-restore", "true");
+  } catch (error) {
+    console.warn("Could not prepare the saved page before hydration.", error);
+  }
+})();`;
+
 export const metadata: Metadata = {
   title: "CountaDocs | Client document requests",
   description:
@@ -31,8 +50,14 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
     <html
       lang="en"
       className={`${geistSans.variable} ${geistMono.variable} ${inter.variable} ${plusJakartaSans.variable} h-full antialiased`}
+      suppressHydrationWarning
     >
-      <body className="min-h-full flex flex-col">{children}</body>
+      <body className="min-h-full flex flex-col">
+        {children}
+        <Script id="restore-app-screen" strategy="beforeInteractive">
+          {restoreAppScreenScript}
+        </Script>
+      </body>
     </html>
   );
 }

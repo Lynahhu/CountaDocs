@@ -14,6 +14,7 @@ type MessageError = {
 const interactiveMessageColumns = "id, conversation_id, client_id, sender_id, sender_role, body, created_at, manager_read_at, client_read_at, reply_to_message_id, forwarded_from_message_id, pinned_at";
 const baseMessageColumns = "id, conversation_id, client_id, sender_id, sender_role, body, created_at, manager_read_at, client_read_at";
 const systemEventColumns = "id, conversation_id, client_id, message_id, event_type, actor_id, actor_role, actor_name, created_at";
+const messageDatabaseTimeoutMs = 15_000;
 
 function errorResponse(message: string, status: number, error?: MessageError) {
   return Response.json(
@@ -48,7 +49,7 @@ export async function GET(request: Request) {
     .from("conversations")
     .select("id")
     .eq("manager_id", user.id)
-    .abortSignal(AbortSignal.timeout(8_000));
+    .abortSignal(AbortSignal.timeout(messageDatabaseTimeoutMs));
   if (conversationError) {
     return errorResponse("Could not load workspace conversations.", 500, {
       message: conversationError.message,
@@ -64,12 +65,22 @@ export async function GET(request: Request) {
     );
   }
 
-  const initialMessages = await adminClient
-    .from("client_messages")
-    .select(interactiveMessageColumns)
-    .in("conversation_id", conversationIds)
-    .order("created_at", { ascending: true })
-    .abortSignal(AbortSignal.timeout(10_000));
+  const [initialMessages, systemEventResult] = await Promise.all([
+    adminClient
+      .from("client_messages")
+      .select(interactiveMessageColumns)
+      .in("conversation_id", conversationIds)
+      .order("created_at", { ascending: true })
+      .abortSignal(AbortSignal.timeout(messageDatabaseTimeoutMs)),
+    adminClient
+      .from("conversation_system_events")
+      .select(systemEventColumns)
+      .in("conversation_id", conversationIds)
+      .eq("event_type", "message_pinned")
+      .order("created_at", { ascending: true })
+      .abortSignal(AbortSignal.timeout(messageDatabaseTimeoutMs)),
+  ]);
+  const { data: eventRows, error: eventError } = systemEventResult;
   let messageRows: unknown[] | null = initialMessages.data;
   let messageError = initialMessages.error;
   let interactiveActionsAvailable = true;
@@ -80,7 +91,7 @@ export async function GET(request: Request) {
       .select(baseMessageColumns)
       .in("conversation_id", conversationIds)
       .order("created_at", { ascending: true })
-      .abortSignal(AbortSignal.timeout(10_000));
+      .abortSignal(AbortSignal.timeout(messageDatabaseTimeoutMs));
     messageRows = fallback.data;
     messageError = fallback.error;
     interactiveActionsAvailable = false;
@@ -93,13 +104,6 @@ export async function GET(request: Request) {
     });
   }
 
-  const { data: eventRows, error: eventError } = await adminClient
-    .from("conversation_system_events")
-    .select(systemEventColumns)
-    .in("conversation_id", conversationIds)
-    .eq("event_type", "message_pinned")
-    .order("created_at", { ascending: true })
-    .abortSignal(AbortSignal.timeout(10_000));
   const systemEventsAvailable = !eventError || !isMissingSystemEventSchema(eventError);
   if (eventError && systemEventsAvailable) {
     return errorResponse("Could not load conversation system events.", 500, {
@@ -147,7 +151,7 @@ export async function DELETE(request: Request) {
     .from("client_messages")
     .select("id, conversation_id, sender_id, sender_type")
     .eq("id", messageId)
-    .abortSignal(AbortSignal.timeout(8_000))
+    .abortSignal(AbortSignal.timeout(messageDatabaseTimeoutMs))
     .maybeSingle();
   if (messageError) {
     return errorResponse("Could not verify message ownership.", 500, {
@@ -164,7 +168,7 @@ export async function DELETE(request: Request) {
     .select("id")
     .eq("id", message.conversation_id)
     .eq("manager_id", user.id)
-    .abortSignal(AbortSignal.timeout(8_000))
+    .abortSignal(AbortSignal.timeout(messageDatabaseTimeoutMs))
     .maybeSingle();
   if (conversationError) {
     return errorResponse("Could not verify conversation ownership.", 500, {
@@ -182,7 +186,7 @@ export async function DELETE(request: Request) {
     .eq("sender_id", user.id)
     .eq("sender_type", "manager")
     .select("id")
-    .abortSignal(AbortSignal.timeout(8_000))
+    .abortSignal(AbortSignal.timeout(messageDatabaseTimeoutMs))
     .maybeSingle();
   if (deleteError) {
     return errorResponse("Could not delete the message.", 500, {
@@ -231,7 +235,7 @@ export async function PATCH(request: Request) {
     .from("client_messages")
     .select("id, conversation_id")
     .eq("id", messageId)
-    .abortSignal(AbortSignal.timeout(8_000))
+    .abortSignal(AbortSignal.timeout(messageDatabaseTimeoutMs))
     .maybeSingle();
   if (messageError) {
     return errorResponse("Could not verify message ownership.", 500, {
@@ -246,7 +250,7 @@ export async function PATCH(request: Request) {
     .select("id")
     .eq("id", message.conversation_id)
     .eq("manager_id", user.id)
-    .abortSignal(AbortSignal.timeout(8_000))
+    .abortSignal(AbortSignal.timeout(messageDatabaseTimeoutMs))
     .maybeSingle();
   if (conversationError) {
     return errorResponse("Could not verify conversation ownership.", 500, {
@@ -273,7 +277,7 @@ export async function PATCH(request: Request) {
       p_actor_id: user.id,
       p_actor_name: actorName,
     })
-    .abortSignal(AbortSignal.timeout(8_000));
+    .abortSignal(AbortSignal.timeout(messageDatabaseTimeoutMs));
   if (pinError) {
     if (pinError.code === "23514") {
       return errorResponse(pinError.message, 409);
@@ -400,7 +404,7 @@ export async function POST(request: Request) {
     .select("id")
     .eq("id", clientId)
     .eq("manager_id", user.id)
-    .abortSignal(AbortSignal.timeout(8_000))
+    .abortSignal(AbortSignal.timeout(messageDatabaseTimeoutMs))
     .maybeSingle();
   if (clientError) {
     return errorResponse("Could not verify client ownership.", 500, {
@@ -415,7 +419,7 @@ export async function POST(request: Request) {
     .select("id")
     .eq("client_id", client.id)
     .eq("manager_id", user.id)
-    .abortSignal(AbortSignal.timeout(8_000))
+    .abortSignal(AbortSignal.timeout(messageDatabaseTimeoutMs))
     .maybeSingle();
   if (conversationError) {
     return errorResponse("Could not verify the client conversation.", 500, {
@@ -447,7 +451,7 @@ export async function POST(request: Request) {
     .from("client_messages")
     .insert(insertPayload)
     .select(messageColumns)
-    .abortSignal(AbortSignal.timeout(8_000))
+    .abortSignal(AbortSignal.timeout(messageDatabaseTimeoutMs))
     .single();
 
   if (error) {

@@ -58,7 +58,15 @@ export async function POST(request: Request) {
     token: tokenValue,
     type: "email",
   });
-  if (error || !data.session || !data.user?.email || normalizeEmail(data.user.email) !== email) {
+  if (error) {
+    console.error("Supabase rejected a manager email code:", {
+      status: error.status ?? null,
+      code: error.code ?? null,
+    });
+    return Response.json({ error: "The code is invalid or expired. Request a new code and try again." }, { status: 401 });
+  }
+  if (!data.session || !data.user?.email || normalizeEmail(data.user.email) !== email) {
+    console.error("Supabase email-code verification returned no matching session.");
     return Response.json({ error: "The code is invalid or expired. Request a new code and try again." }, { status: 401 });
   }
 

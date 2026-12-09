@@ -52,7 +52,7 @@ export async function PATCH(request: Request) {
     .select("id")
     .eq("id", clientId)
     .eq("manager_id", user.id)
-    .abortSignal(AbortSignal.timeout(8_000))
+    .abortSignal(AbortSignal.timeout(15_000))
     .maybeSingle();
   if (clientError) return databaseErrorResponse("verify", clientError);
   if (!client) return Response.json({ error: "That conversation is not in your workspace." }, { status: 404 });
@@ -64,7 +64,7 @@ export async function PATCH(request: Request) {
     .neq("sender_id", user.id)
     .is("manager_read_at", null)
     .select("id")
-    .abortSignal(AbortSignal.timeout(8_000));
+    .abortSignal(AbortSignal.timeout(15_000));
   if (updateError) return databaseErrorResponse("mark as read", updateError);
 
   return Response.json({

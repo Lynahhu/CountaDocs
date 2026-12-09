@@ -92,9 +92,13 @@ export async function getRequestAuthContext(request: Request) {
   }
 
   const adminClient = createAdminClient(config);
+  const sessionId = getSessionIdFromAccessToken(accessToken);
   let role: RequestAuthContext["role"] = null;
   if (user.email) {
-    const roleResult = await getManagerAccountRole(adminClient, user.email);
+    const [roleResult, sessionState] = await Promise.all([
+      getManagerAccountRole(adminClient, user.email),
+      getManagerSessionState(adminClient, user.id, sessionId),
+    ]);
     role = roleResult.role;
     const roleError = roleResult.error;
     if (roleError) {
@@ -103,11 +107,6 @@ export async function getRequestAuthContext(request: Request) {
     }
 
     if (role === "manager") {
-      const sessionState = await getManagerSessionState(
-        adminClient,
-        user.id,
-        getSessionIdFromAccessToken(accessToken),
-      );
       if (sessionState.error) {
         console.error("Could not check the authenticated manager session:", sessionState.error);
         return { response: Response.json({ error: "Could not verify the manager session." }, { status: 500 }) };
@@ -123,7 +122,7 @@ export async function getRequestAuthContext(request: Request) {
       adminClient,
       accessToken,
       role,
-      sessionId: getSessionIdFromAccessToken(accessToken),
+      sessionId,
       user,
     } satisfies RequestAuthContext,
   };
@@ -215,17 +214,19 @@ export async function getManagerAccountRole(
   adminClient: SupabaseClient,
   email: string,
 ): Promise<{ role: "platform_admin" | "manager" | null; error: Error | null }> {
-  const { allowed: isAdmin, error: adminError } = await isPlatformAdmin(adminClient, email);
+  const [adminResult, managerResult] = await Promise.all([
+    isPlatformAdmin(adminClient, email),
+    adminClient
+      .from("manager_email_allowlist")
+      .select("email")
+      .eq("email", normalizeEmail(email))
+      .maybeSingle(),
+  ]);
+  const { allowed: isAdmin, error: adminError } = adminResult;
   if (adminError) return { role: null, error: adminError };
   if (isAdmin) return { role: "platform_admin", error: null };
-
-  const { data, error } = await adminClient
-    .from("manager_email_allowlist")
-    .select("email")
-    .eq("email", normalizeEmail(email))
-    .maybeSingle();
-
-  return { role: data ? "manager" : null, error };
+  if (managerResult.error) return { role: null, error: managerResult.error };
+  return { role: managerResult.data ? "manager" : null, error: null };
 }
 
 export async function isPlatformAdmin(adminClient: SupabaseClient, email: string) {
