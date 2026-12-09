@@ -575,7 +575,7 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
     "You pinned a message.": "Vous avez épinglé un message.", "pinned a message.": "a épinglé un message.", "A participant": "Un participant",
     "Persistent pin notifications require Supabase migration 20261212000000_pinned_message_system_events.sql.": "Les notifications d’épinglage persistantes nécessitent la migration Supabase 20261212000000_pinned_message_system_events.sql.",
     "Delete this message?": "Supprimer ce message ?", "Confirm delete?": "Confirmer la suppression ?", "Confirm delete message": "Confirmer la suppression du message",
-    "Message actions": "Actions du message", "Reply, forward, and pin require the latest Supabase Messages migration.": "Répondre, transférer et épingler nécessitent la dernière migration Supabase des messages.", "Message info": "Infos du message", Reply: "Répondre", Copy: "Copier", Forward: "Transférer", Pin: "Épingler", Unpin: "Désépingler", Pinned: "Épinglé", "Forwarded message": "Message transféré", "Replying to": "En réponse à", "Read by client": "Lu par le client", "Read by you": "Lu par vous", "Not read yet": "Pas encore lu", "Forward to": "Transférer à", "Choose a client": "Choisir un client", Copied: "Copié", Forwarded: "Transféré", "Sent at": "Envoyé le", "Read at": "Lu le", "Original message unavailable": "Message d’origine indisponible",
+    "Message actions": "Actions du message", "Reply, forward, and pin require the latest Supabase Messages migration.": "Répondre, transférer et épingler nécessitent la dernière migration Supabase des messages.", "Message info": "Infos du message", Reply: "Répondre", Copy: "Copier", Forward: "Transférer", Pin: "Épingler", Unpin: "Désépingler", Pinned: "Épinglé", "Forwarded message": "Message transféré", "Replying to": "En réponse à", Read: "Lu", "Not read": "Non lu", "Read by client": "Lu par le client", "Read by you": "Lu par vous", "Not read yet": "Pas encore lu", "Forward to": "Transférer à", "Choose a client": "Choisir un client", Copied: "Copié", Forwarded: "Transféré", "Sent at": "Envoyé le", "Read at": "Lu le", "Original message unavailable": "Message d’origine indisponible",
     "Edit message": "Modifier le message", "Delete message": "Supprimer le message",
     Edit: "Modifier", Save: "Enregistrer", "Saving…": "Enregistrement…", "Deleting…": "Suppression…",
     "Messages must be 4,000 characters or fewer.": "Les messages ne peuvent pas dépasser 4 000 caractères.",
@@ -679,7 +679,7 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
     "Due date": "Date limite", "Due time": "Heure limite", "Current deadline:": "Échéance actuelle :",
     Hour: "Heure", Minute: "Minute",
     "Set Deadline": "Définir l’échéance", "Update Deadline": "Modifier l’échéance",
-    "Remove deadline": "Supprimer l’échéance", "Are you sure you want to remove this deadline?": "Voulez-vous vraiment supprimer cette échéance ?",
+    "Remove deadline": "Supprimer l’échéance", "Are you sure you want to remove this deadline?": "Voulez-vous vraiment supprimer cette échéance ?", OK: "OK",
     "Deadline set.": "Échéance définie.", "Deadline removed.": "Échéance supprimée.",
     "Deadline set and push notification sent to the client.": "Échéance définie et notification push envoyée au client.",
     "Deadline set. Saved in-app notice; push delivery will activate once the client enables notifications in the app.": "Échéance définie. Avis enregistré dans l’application ; les notifications push seront envoyées dès que le client les activera.",
@@ -927,7 +927,7 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
     "You pinned a message.": "لقد ثبّت رسالة.", "pinned a message.": "ثبّت رسالة.", "A participant": "أحد المشاركين",
     "Persistent pin notifications require Supabase migration 20261212000000_pinned_message_system_events.sql.": "تتطلب إشعارات التثبيت الدائمة ترحيل Supabase 20261212000000_pinned_message_system_events.sql.",
     "Delete this message?": "هل تريد حذف هذه الرسالة؟", "Confirm delete?": "تأكيد الحذف؟", "Confirm delete message": "تأكيد حذف الرسالة",
-    "Message actions": "إجراءات الرسالة", "Reply, forward, and pin require the latest Supabase Messages migration.": "تتطلب ميزات الرد وإعادة التوجيه والتثبيت أحدث ترحيل لرسائل Supabase.", "Message info": "معلومات الرسالة", Reply: "رد", Copy: "نسخ", Forward: "إعادة توجيه", Pin: "تثبيت", Unpin: "إلغاء التثبيت", Pinned: "مثبتة", "Forwarded message": "رسالة معاد توجيهها", "Replying to": "رد على", "Read by client": "قرأها العميل", "Read by you": "قرأتها", "Not read yet": "لم تُقرأ بعد", "Forward to": "إعادة التوجيه إلى", "Choose a client": "اختر عميلاً", Copied: "تم النسخ", Forwarded: "تمت إعادة التوجيه", "Sent at": "أُرسلت في", "Read at": "قُرئت في", "Original message unavailable": "الرسالة الأصلية غير متاحة",
+    "Message actions": "إجراءات الرسالة", "Reply, forward, and pin require the latest Supabase Messages migration.": "تتطلب ميزات الرد وإعادة التوجيه والتثبيت أحدث ترحيل لرسائل Supabase.", "Message info": "معلومات الرسالة", Reply: "رد", Copy: "نسخ", Forward: "إعادة توجيه", Pin: "تثبيت", Unpin: "إلغاء التثبيت", Pinned: "مثبتة", "Forwarded message": "رسالة معاد توجيهها", "Replying to": "رد على", Read: "مقروء", "Not read": "غير مقروء", "Read by client": "قرأها العميل", "Read by you": "قرأتها", "Not read yet": "لم تُقرأ بعد", "Forward to": "إعادة التوجيه إلى", "Choose a client": "اختر عميلاً", Copied: "تم النسخ", Forwarded: "تمت إعادة التوجيه", "Sent at": "أُرسلت في", "Read at": "قُرئت في", "Original message unavailable": "الرسالة الأصلية غير متاحة",
     "Edit message": "تعديل الرسالة", "Delete message": "حذف الرسالة",
     Edit: "تعديل", Save: "حفظ", "Saving…": "جارٍ الحفظ…", "Deleting…": "جارٍ الحذف…",
     "Messages must be 4,000 characters or fewer.": "يجب ألا تتجاوز الرسائل 4000 حرف.",
@@ -1031,7 +1031,7 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
     "Due date": "تاريخ الاستحقاق", "Due time": "وقت الاستحقاق", "Current deadline:": "الموعد النهائي الحالي:",
     Hour: "الساعة", Minute: "الدقيقة",
     "Set Deadline": "تحديد الموعد النهائي", "Update Deadline": "تحديث الموعد النهائي",
-    "Remove deadline": "إزالة الموعد النهائي", "Are you sure you want to remove this deadline?": "هل تريد بالتأكيد إزالة هذا الموعد النهائي؟",
+    "Remove deadline": "إزالة الموعد النهائي", "Are you sure you want to remove this deadline?": "هل تريد بالتأكيد إزالة هذا الموعد النهائي؟", OK: "موافق",
     "Deadline set.": "تم تحديد الموعد النهائي.", "Deadline removed.": "تمت إزالة الموعد النهائي.",
     "Deadline set and push notification sent to the client.": "تم تحديد الموعد النهائي وإرسال إشعار الدفع إلى العميل.",
     "Deadline set. Saved in-app notice; push delivery will activate once the client enables notifications in the app.": "تم تحديد الموعد النهائي وحفظ التنبيه داخل التطبيق؛ ستصل إشعارات الدفع فور تفعيلها من العميل.",
@@ -1574,6 +1574,8 @@ export default function Home() {
   const [deadlineTime, setDeadlineTime] = useState("");
   const [deadlineError, setDeadlineError] = useState("");
   const [savingDeadline, setSavingDeadline] = useState(false);
+  const [confirmingDeadlineRemoval, setConfirmingDeadlineRemoval] = useState(false);
+  const deadlineRemovalConfirmRef = useRef<HTMLButtonElement>(null);
   const [clientEditMode, setClientEditMode] = useState(false);
   const [clientFilter, setClientFilter] = useState(restoredWorkspaceUiState?.clientFilter ?? "all");
   const [showClientFilters, setShowClientFilters] = useState(false);
@@ -3918,6 +3920,7 @@ export default function Home() {
   function openDeadlineModal(client: Client) {
     if (!client.id) return;
     setClientNotice("");
+    setConfirmingDeadlineRemoval(false);
     const dateTime = client.deadlineAt && Date.parse(client.deadlineAt) > Date.now()
       ? toLocalDateTimeInputValue(new Date(client.deadlineAt))
       : getNextHourDateTimeInputValue();
@@ -3930,9 +3933,21 @@ export default function Home() {
 
   function closeDeadlineModal() {
     if (savingDeadline) return;
+    setConfirmingDeadlineRemoval(false);
     setDeadlineClient(null);
     setDeadlineError("");
   }
+
+  useEffect(() => {
+    if (!confirmingDeadlineRemoval) return;
+
+    deadlineRemovalConfirmRef.current?.focus();
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setConfirmingDeadlineRemoval(false);
+    };
+    document.addEventListener("keydown", closeOnEscape);
+    return () => document.removeEventListener("keydown", closeOnEscape);
+  }, [confirmingDeadlineRemoval]);
 
   async function persistClientDeadline(deadlineAt: string | null) {
     if (savingDeadline) return;
@@ -4021,7 +4036,13 @@ export default function Home() {
   }
 
   async function removeClientDeadline() {
-    if (!deadlineClient?.deadlineAt || !window.confirm(t("Are you sure you want to remove this deadline?"))) return;
+    if (!deadlineClient?.deadlineAt || savingDeadline) return;
+    setConfirmingDeadlineRemoval(true);
+  }
+
+  async function confirmRemoveClientDeadline() {
+    if (!deadlineClient?.deadlineAt || savingDeadline) return;
+    setConfirmingDeadlineRemoval(false);
     await persistClientDeadline(null);
   }
 
@@ -5641,12 +5662,17 @@ export default function Home() {
                                     )}
                                     <time dateTime={message.createdAt}>{messageTimeLabel}</time>
                                     {isManagerMessage && (
-                                      <span aria-label={message.clientReadAt ? t("Read by client") : t("Not read yet")} className={`message-read-receipt${message.clientReadAt ? " read" : ""}`}>
-                                        <svg aria-hidden="true" fill="none" height={11} viewBox="0 0 16 11" width={16}>
-                                          <path d="M1.5 6.2 4.3 9 10.2 2" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.6" />
-                                          <path d="M6.2 7.5 7.8 9 14.5 2" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.6" />
-                                        </svg>
-                                      </span>
+                                      <>
+                                        <span className="message-read-status">
+                                          {t(message.clientReadAt ? "Read" : "Not read")}
+                                        </span>
+                                        <span aria-hidden="true" className={`message-read-receipt${message.clientReadAt ? " read" : ""}`}>
+                                          <svg aria-hidden="true" fill="none" height={11} viewBox="0 0 16 11" width={16}>
+                                            <path d="M1.5 6.2 4.3 9 10.2 2" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.6" />
+                                            <path d="M6.2 7.5 7.8 9 14.5 2" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.6" />
+                                          </svg>
+                                        </span>
+                                      </>
                                     )}
                                   </span>
                                 </div>
@@ -6743,6 +6769,43 @@ export default function Home() {
                 </button>
               </div>
             </form>
+          </section>
+        </div>
+      )}
+
+      {confirmingDeadlineRemoval && (
+        <div
+          className="modal-backdrop deadline-removal-backdrop"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) setConfirmingDeadlineRemoval(false);
+          }}
+        >
+          <section
+            aria-labelledby="deadline-removal-confirmation"
+            aria-modal="true"
+            className="request-modal deadline-removal-confirm"
+            role="alertdialog"
+          >
+            <p id="deadline-removal-confirmation">{t("Are you sure you want to remove this deadline?")}</p>
+            <div className="modal-actions">
+              <button
+                className="cancel-button"
+                disabled={savingDeadline}
+                onClick={() => setConfirmingDeadlineRemoval(false)}
+                type="button"
+              >
+                {t("Cancel")}
+              </button>
+              <button
+                className="primary-button"
+                disabled={savingDeadline}
+                onClick={() => void confirmRemoveClientDeadline()}
+                ref={deadlineRemovalConfirmRef}
+                type="button"
+              >
+                {savingDeadline ? t("Please wait…") : t("OK")}
+              </button>
+            </div>
           </section>
         </div>
       )}
