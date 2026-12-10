@@ -9,9 +9,16 @@ type ServerConfig = {
 type RequestAuthContext = {
   adminClient: SupabaseClient;
   accessToken: string;
-  role: "platform_admin" | "manager" | null;
+  role: "platform_admin" | "manager" | "accountant" | null;
+  workspaceManagerId: string | null;
   sessionId: string | null;
   user: User;
+};
+
+export type AuthenticatedAccountAccess = {
+  role: "platform_admin" | "manager" | "accountant" | null;
+  workspaceManagerId: string | null;
+  error: Error | null;
 };
 
 const managerSessionUuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -93,35 +100,31 @@ export async function getRequestAuthContext(request: Request) {
 
   const adminClient = createAdminClient(config);
   const sessionId = getSessionIdFromAccessToken(accessToken);
-  let role: RequestAuthContext["role"] = null;
-  if (user.email) {
-    const [roleResult, sessionState] = await Promise.all([
-      getManagerAccountRole(adminClient, user.email),
-      getManagerSessionState(adminClient, user.id, sessionId),
-    ]);
-    role = roleResult.role;
-    const roleError = roleResult.error;
-    if (roleError) {
-      console.error("Could not check the authenticated account role:", roleError);
-      return { response: Response.json({ error: "Could not verify access." }, { status: 500 }) };
-    }
+  const accountAccess = user.email
+    ? await getAuthenticatedAccountAccess(adminClient, user.id, user.email)
+    : { role: null, workspaceManagerId: null, error: null };
+  if (accountAccess.error) {
+    console.error("Could not check the authenticated account role:", accountAccess.error);
+    return { response: Response.json({ error: "Could not verify access." }, { status: 500 }) };
+  }
 
-    if (role === "manager") {
-      if (sessionState.error) {
-        console.error("Could not check the authenticated manager session:", sessionState.error);
-        return { response: Response.json({ error: "Could not verify the manager session." }, { status: 500 }) };
-      }
-      if (!sessionState.active) {
-        return { response: Response.json({ error: "The manager session was revoked." }, { status: 401 }) };
-      }
+  if (accountAccess.role === "manager") {
+    const sessionState = await getManagerSessionState(adminClient, user.id, sessionId);
+    if (sessionState.error) {
+      console.error("Could not check the authenticated manager session:", sessionState.error);
+      return { response: Response.json({ error: "Could not verify the manager session." }, { status: 500 }) };
     }
+    if (!sessionState.active) {
+      return { response: Response.json({ error: "The manager session was revoked." }, { status: 401 }) };
+  }
   }
 
   return {
     context: {
       adminClient,
       accessToken,
-      role,
+      role: accountAccess.role,
+      workspaceManagerId: accountAccess.workspaceManagerId,
       sessionId,
       user,
     } satisfies RequestAuthContext,
@@ -227,6 +230,43 @@ export async function getManagerAccountRole(
   if (isAdmin) return { role: "platform_admin", error: null };
   if (managerResult.error) return { role: null, error: managerResult.error };
   return { role: managerResult.data ? "manager" : null, error: null };
+}
+
+export async function getAuthenticatedAccountAccess(
+  adminClient: SupabaseClient,
+  userId: string,
+  email: string,
+): Promise<AuthenticatedAccountAccess> {
+  const { data: profile, error: profileError } = await adminClient
+    .from("profiles")
+    .select("role")
+    .eq("id", userId)
+    .maybeSingle();
+  if (profileError) return { role: null, workspaceManagerId: null, error: profileError };
+
+  if (profile?.role === "accountant") {
+    const { data: membership, error: membershipError } = await adminClient
+      .from("workspace_members")
+      .select("manager_id")
+      .eq("user_id", userId)
+      .maybeSingle();
+    if (membershipError) return { role: null, workspaceManagerId: null, error: membershipError };
+    return {
+      role: "accountant",
+      workspaceManagerId: membership?.manager_id ?? null,
+      error: null,
+    };
+  }
+
+  const managerAccess = await getManagerAccountRole(adminClient, email);
+  if (managerAccess.error) {
+    return { role: null, workspaceManagerId: null, error: managerAccess.error };
+  }
+  return {
+    role: managerAccess.role,
+    workspaceManagerId: managerAccess.role === "manager" ? userId : null,
+    error: null,
+  };
 }
 
 export async function isPlatformAdmin(adminClient: SupabaseClient, email: string) {

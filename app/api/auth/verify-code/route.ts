@@ -1,4 +1,4 @@
-import { createAuthClient, createAdminClient, getServerConfig, getManagerAccountRole, isValidEmail, normalizeEmail, registerManagerSession } from "@/lib/manager-auth-server";
+import { createAuthClient, createAdminClient, getServerConfig, getAuthenticatedAccountAccess, isValidEmail, normalizeEmail, registerManagerSession } from "@/lib/manager-auth-server";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 import { NextResponse } from "next/server";
 import { isSameOriginRequest, setAuthCookies } from "@/lib/auth-cookies";
@@ -28,11 +28,13 @@ export async function POST(request: Request) {
     : {};
   const emailValue = requestData.email;
   const tokenValue = requestData.token;
+  const requestedRole = requestData.role ?? "manager";
   if (
     typeof emailValue !== "string"
     || !isValidEmail(emailValue.trim())
     || typeof tokenValue !== "string"
     || !/^\d{6}$/.test(tokenValue)
+    || (requestedRole !== "manager" && requestedRole !== "accountant")
   ) {
     return Response.json({ error: "Enter a valid email and six-digit code." }, { status: 400 });
   }
@@ -70,21 +72,38 @@ export async function POST(request: Request) {
     return Response.json({ error: "The code is invalid or expired. Request a new code and try again." }, { status: 401 });
   }
 
-  const { role: currentRole, error: finalAccessError } = await getManagerAccountRole(adminClient, email);
-  if (finalAccessError) {
-    console.error("Could not recheck manager or platform administrator access after verification:", finalAccessError);
+  const currentAccess = await getAuthenticatedAccountAccess(adminClient, data.user.id, email);
+  if (currentAccess.error) {
+    console.error("Could not recheck the account role after verification:", currentAccess.error);
     return Response.json({ error: "Could not verify access. Please try again later." }, { status: 500 });
   }
-  let role = currentRole;
-  if (!role) {
-    const { error: provisionError } = await adminClient
-      .from("manager_email_allowlist")
-      .upsert({ email }, { onConflict: "email", ignoreDuplicates: true });
-    if (provisionError) {
-      console.error("Could not provision the verified manager account:", provisionError);
-      return Response.json({ error: "Could not create your workspace account. Request a new code and try again." }, { status: 500 });
+  if (
+    currentAccess.role
+    && currentAccess.role !== requestedRole
+    && !(requestedRole === "manager" && currentAccess.role === "platform_admin")
+  ) {
+    return Response.json({
+      error: currentAccess.role === "accountant"
+        ? "This account is registered as an accountant. Choose Accountant to continue."
+        : "This account is registered as a manager. Choose Manager to continue.",
+    }, { status: 409 });
+  }
+
+  let role: "manager" | "accountant" | "platform_admin" = currentAccess.role ?? requestedRole;
+  if (role !== "platform_admin") {
+    const registration = await adminClient.rpc(
+      requestedRole === "manager" ? "register_manager_account" : "register_accountant_account",
+      { p_user_id: data.user.id, p_email: email },
+    );
+    if (registration.error) {
+      console.error("Could not register the verified account role:", registration.error);
+      return Response.json({
+        error: requestedRole === "accountant"
+          ? "Could not prepare your accountant account. Please try again."
+          : "Could not create your workspace account. Please try again.",
+      }, { status: 403 });
     }
-    role = "manager";
+    role = requestedRole;
   }
 
   if (role === "manager") {

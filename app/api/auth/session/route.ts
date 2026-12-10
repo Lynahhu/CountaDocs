@@ -11,7 +11,7 @@ import {
   createAdminClient,
   createAuthClient,
   getAccessTokenExpiresAt,
-  getManagerAccountRole,
+  getAuthenticatedAccountAccess,
   getManagerSessionState,
   getServerConfig,
   getSessionIdFromAccessToken,
@@ -102,13 +102,10 @@ export async function POST(request: Request) {
   }
 
   const adminClient = createAdminClient(config);
-  const [roleResult, sessionState] = await Promise.all([
-    getManagerAccountRole(adminClient, userEmail),
-    getManagerSessionState(adminClient, userId, getSessionIdFromAccessToken(accessToken)),
-  ]);
-  const { role, error: roleError } = roleResult;
-  if (roleError) {
-    console.error("Could not verify access while restoring a session:", roleError);
+  const accountAccess = await getAuthenticatedAccountAccess(adminClient, userId, userEmail);
+  const { role, workspaceManagerId } = accountAccess;
+  if (accountAccess.error) {
+    console.error("Could not verify access while restoring a session:", accountAccess.error);
     return Response.json({ error: "Could not verify access. Please try again." }, { status: 500 });
   }
   if (!role) {
@@ -118,6 +115,11 @@ export async function POST(request: Request) {
   }
 
   if (role === "manager") {
+    const sessionState = await getManagerSessionState(
+      adminClient,
+      userId,
+      getSessionIdFromAccessToken(accessToken),
+    );
     if (sessionState.error) {
       console.error("Could not verify a manager session while restoring it:", sessionState.error);
       return Response.json({ error: "Could not verify the manager session." }, { status: 500 });
@@ -133,6 +135,8 @@ export async function POST(request: Request) {
     {
       accessToken,
       expiresAt: getAccessTokenExpiresAt(accessToken),
+      role,
+      workspaceManagerId,
     },
     { headers: { "Cache-Control": "no-store" } },
   );

@@ -1,11 +1,13 @@
 "use client";
 
 import Image from "next/image";
+import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { getCountries, getCountryCallingCode, parsePhoneNumberFromString, type CountryCode } from "libphonenumber-js";
 import type { Session, User } from "@supabase/supabase-js";
+import WorkspaceTeam from "@/components/WorkspaceTeam";
 import {
   getServerManagedAccessToken,
   getSupabaseClient,
@@ -22,7 +24,7 @@ import {
 
 type RequestStatus = "Awaiting client action" | "Nudge sent" | "Documents submitted" | "Deadline set" | "Overdue";
 type Locale = "en" | "fr" | "ar";
-type Screen = "landing" | "plans" | "checkout" | "auth" | "restoring" | "app";
+type Screen = "landing" | "role-selection" | "plans" | "checkout" | "auth" | "restoring" | "app";
 type PersistedScreen = Exclude<Screen, "restoring">;
 type BillingCycle = SubscriptionBillingCycle;
 type DisplayCurrency = "DZD" | "USD" | "EUR";
@@ -135,6 +137,19 @@ type NotificationItem = {
   body: string;
   createdAt: string;
   read: boolean;
+  workspaceNotificationId?: string;
+  relatedMessageId?: string | null;
+  relatedFileId?: string | null;
+};
+type WorkspaceNotification = {
+  id: string;
+  title: string;
+  message: string;
+  type: "message" | "nudge" | "file";
+  related_message_id: string | null;
+  related_file_id: string | null;
+  is_read: boolean;
+  created_at: string;
 };
 type ClientMessage = {
   id: string;
@@ -189,7 +204,7 @@ type StoredClientMessage = {
   forwarded_from_message_id: string | null;
   pinned_at: string | null;
 };
-type View = "Dashboard" | "Clients" | "Messages" | "Documents" | "Document Types" | "Settings";
+type View = "Dashboard" | "Clients" | "Messages" | "Documents" | "Document Types" | "Manage Accountants" | "Settings";
 type WorkspaceUiState = {
   view: View;
   search: string;
@@ -213,9 +228,10 @@ const workspaceViews = new Set<string>([
   "Messages",
   "Documents",
   "Document Types",
+  "Manage Accountants",
   "Settings",
 ]);
-const persistedScreens = new Set<string>(["landing", "plans", "checkout", "auth", "app"]);
+const persistedScreens = new Set<string>(["landing", "role-selection", "plans", "checkout", "auth", "app"]);
 const messageRequestTimeoutMs = 60_000;
 
 function isWorkspaceView(value: unknown): value is View {
@@ -253,6 +269,7 @@ let transientPageScreen: Screen | null = null;
 
 function getPageScreenSnapshot(): Screen {
   if (typeof window === "undefined") return "landing";
+  if (new URLSearchParams(window.location.search).get("invite")?.trim()) return "auth";
   if (transientPageScreen) return transientPageScreen;
   return readPersistedScreen() ?? (readWorkspaceUiState() ? "app" : "landing");
 }
@@ -584,7 +601,7 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
     "Search documents...": "Rechercher des documents...", "Upload document": "Téléverser un document",
     "New document type...": "Nouveau type de document...",
     Add: "Ajouter", "This document type already exists.": "Ce type de document existe déjà.",
-    "Document types": "Types de documents", "Document Types": "Types de documents", "Added document types": "Types ajoutés",
+    "Document types": "Types de documents", "Document Types": "Types de documents", "Added document types": "Types ajoutés", "Manage Accountants": "Gérer les comptables",
     "Add type": "Ajouter un type", "Add document type": "Ajouter un type de document",
     "Delete document type": "Supprimer le type de document", "Delete type": "Supprimer le type",
     "Use type": "Utiliser ce type", document: "document", "Type name": "Nom du type",
@@ -728,6 +745,19 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
     "Manage manager accounts": "Gérer les comptes des managers",
     "Enter the 6-digit code sent to your email.": "Saisissez le code à 6 chiffres envoyé à votre e-mail.",
     "A 6-digit verification code has been sent to your email.": "Un code de vérification à 6 chiffres a été envoyé à votre e-mail.",
+      "Choose your role": "Choisissez votre rôle",
+      Manager: "Gestionnaire",
+      Accountant: "Comptable",
+      "Create and manage a workspace": "Créer et gérer un espace de travail",
+      "Join a manager workspace": "Rejoindre l’espace d’un gestionnaire",
+      "GET STARTED": "COMMENCER",
+      "How will you use CountaDocs?": "Comment souhaitez-vous utiliser CountaDocs ?",
+      "Choose your role to continue.": "Choisissez votre rôle pour continuer.",
+      "Create and manage a workspace. Choose a manager plan to continue.": "Créez et gérez un espace de travail. Choisissez un forfait manager pour continuer.",
+      "Continue to plans": "Continuer vers les forfaits",
+      "Join a manager workspace. No separate subscription is needed.": "Rejoignez l’espace d’un gestionnaire. Aucun abonnement distinct n’est nécessaire.",
+      "Continue to sign in": "Continuer vers la connexion",
+      "Back to role selection": "Retour au choix du rôle",
     "Account creation is disabled. Please contact support.": "La création de compte est désactivée. Veuillez contacter l’assistance.",
     "Invalid or expired 6-digit code. Please check and try again.": "Code à 6 chiffres invalide ou expiré. Vérifiez et réessayez.",
     "6-digit verification code": "Code de vérification à 6 chiffres",
@@ -936,7 +966,7 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
     "Search documents...": "ابحث عن المستندات...", "Upload document": "رفع مستند",
     "New document type...": "نوع مستند جديد...",
     Add: "إضافة", "This document type already exists.": "نوع المستند هذا موجود بالفعل.",
-    "Document types": "أنواع المستندات", "Document Types": "أنواع المستندات", "Added document types": "الأنواع المضافة",
+    "Document types": "أنواع المستندات", "Document Types": "أنواع المستندات", "Added document types": "الأنواع المضافة", "Manage Accountants": "إدارة المحاسبين",
     "Add type": "إضافة نوع", "Add document type": "إضافة نوع مستند",
     "Delete document type": "حذف نوع المستند", "Delete type": "حذف النوع",
     "Use type": "استخدام النوع", document: "مستند", "Type name": "اسم النوع",
@@ -1088,6 +1118,19 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
     "Resend code": "إعادة إرسال الرمز",
     "Resend in": "إعادة الإرسال خلال",
     "Send 6-digit code": "إرسال رمز من 6 أرقام",
+    "Choose your role": "اختر دورك",
+    Manager: "مدير",
+    Accountant: "محاسب",
+    "Create and manage a workspace": "إنشاء مساحة عمل وإدارتها",
+    "Join a manager workspace": "الانضمام إلى مساحة عمل مدير",
+    "GET STARTED": "ابدأ الآن",
+    "How will you use CountaDocs?": "كيف ستستخدم CountaDocs؟",
+    "Choose your role to continue.": "اختر دورك للمتابعة.",
+    "Create and manage a workspace. Choose a manager plan to continue.": "أنشئ مساحة عمل وأدرها. اختر خطة المدير للمتابعة.",
+    "Continue to plans": "متابعة إلى الخطط",
+    "Join a manager workspace. No separate subscription is needed.": "انضم إلى مساحة عمل المدير. لا تحتاج إلى اشتراك منفصل.",
+    "Continue to sign in": "متابعة إلى تسجيل الدخول",
+    "Back to role selection": "العودة إلى اختيار الدور",
     "Verify and continue": "تحقق وتابع",
     "Client Access Password & QR Code": "كلمة مرور الوصول ورمز QR للعملاء",
     "Permanent credentials for your clients to enter or scan in the CountaDocs app. They never expire.": "بيانات دخول دائمة لعملائك لإدخالها أو مسحها في تطبيق CountaDocs. لا تنتهي صلاحيتها أبداً.",
@@ -1412,6 +1455,7 @@ function ProfileAvatar({ name, imageUrl, className }: { name: string; imageUrl: 
 }
 
 export default function Home() {
+  const router = useRouter();
   const [restoredWorkspaceUiState] = useState(readWorkspaceUiState);
   const workspaceUiStateRef = useRef<WorkspaceUiState | null>(restoredWorkspaceUiState);
   const scrollRestorePendingRef = useRef(restoredWorkspaceUiState !== null);
@@ -1421,6 +1465,17 @@ export default function Home() {
   const [billingCycle, setBillingCycle] = useState<BillingCycle>("monthly");
   const [displayCurrency, setDisplayCurrency] = useState<DisplayCurrency>("DZD");
   const [selectedPlan, setSelectedPlan] = useState<PlanId>("starter");
+  const [authRole, setAuthRole] = useState<"manager" | "accountant">(() => {
+    if (typeof window === "undefined") return "manager";
+    const search = new URLSearchParams(window.location.search);
+    return search.get("role") === "accountant" || search.has("invite") ? "accountant" : "manager";
+  });
+  const [pendingAccountantInvite] = useState(() =>
+    typeof window === "undefined" ? "" : new URLSearchParams(window.location.search).get("invite")?.trim() ?? ""
+  );
+  useEffect(() => {
+    if (authRole === "accountant") setScreen("auth");
+  }, [authRole, setScreen]);
   const [authIdentifier, setAuthIdentifier] = useState("");
   const [otpCode, setOtpCode] = useState("");
   const [otpSent, setOtpSent] = useState(false);
@@ -1450,6 +1505,11 @@ export default function Home() {
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [notificationsLoading, setNotificationsLoading] = useState(false);
   const [notificationError, setNotificationError] = useState("");
+  const [workspaceNotifications, setWorkspaceNotifications] = useState<WorkspaceNotification[]>([]);
+  const [workspaceNotificationError, setWorkspaceNotificationError] = useState("");
+  const [workspaceRealtimeError, setWorkspaceRealtimeError] = useState("");
+  const [teamMessageToFocus, setTeamMessageToFocus] = useState<string | null>(null);
+  const [teamFileToFocus, setTeamFileToFocus] = useState<string | null>(null);
   // Live-connection problems (e.g. "socket closed: 1006") are kept separate so they
   // never hide real notifications or replace the "all caught up" empty state.
   const [realtimeError, setRealtimeError] = useState("");
@@ -1525,7 +1585,25 @@ export default function Home() {
     });
     return () => window.cancelAnimationFrame(animationFrame);
   }, [messages, selectedMessageClientId, view]);
-  const unreadCount = notifications.filter((notification) => !notification.read).length;
+  const unreadCount = notifications.filter((notification) => !notification.read).length
+    + workspaceNotifications.filter((notification) => !notification.is_read).length;
+  const displayedNotifications: NotificationItem[] = [
+    ...notifications,
+    ...workspaceNotifications.map((notification) => ({
+      id: `workspace-${notification.id}`,
+      clientId: "",
+      clientName: "Workspace",
+      clientCompany: "",
+      documentId: null,
+      title: notification.title,
+      body: notification.message,
+      createdAt: notification.created_at,
+      read: notification.is_read,
+      workspaceNotificationId: notification.id,
+      relatedMessageId: notification.related_message_id,
+      relatedFileId: notification.related_file_id,
+    })),
+  ].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
   const [search, setSearch] = useState(restoredWorkspaceUiState?.search ?? "");
   const [selectedClientId, setSelectedClientId] = useState<string | null>(
     restoredWorkspaceUiState?.selectedClientId ?? null,
@@ -1984,19 +2062,6 @@ export default function Home() {
     let validationSequence = 0;
     const acceptSession = async (session: Session, event: string) => {
       const currentValidation = ++validationSequence;
-      if (event === "SIGNED_IN" || event === "INITIAL_SESSION") {
-        // The session endpoint already revalidates the cookie-backed session on page load.
-        syncAuthUser(session.user);
-        setOtpSent(false);
-        setOtpCode("");
-        setOtpCooldown(0);
-        const savedScreen = readPersistedScreen();
-        if (event === "SIGNED_IN" || !savedScreen || savedScreen === "app") {
-          setScreen("app");
-        }
-        return;
-      }
-
       try {
         const accessResponse = await fetch("/api/auth/manager-access", {
           cache: "no-store",
@@ -2022,6 +2087,14 @@ export default function Home() {
         }
 
         const accessResult = await accessResponse.json() as { role?: unknown };
+        if (accessResult.role === "accountant") {
+          const invite = pendingAccountantInvite
+            || new URLSearchParams(window.location.search).get("invite")
+            || "";
+          const query = invite ? `?invite=${encodeURIComponent(invite)}` : "";
+          router.replace(`/accountant${query}`);
+          return;
+        }
         if (accessResult.role !== "manager" && accessResult.role !== "platform_admin") {
           await supabase.auth.signOut({ scope: "local" });
           syncAuthUser(null);
@@ -2032,6 +2105,15 @@ export default function Home() {
         }
 
         syncAuthUser(session.user);
+        if (event === "SIGNED_IN" || event === "INITIAL_SESSION") {
+          setOtpSent(false);
+          setOtpCode("");
+          setOtpCooldown(0);
+          const savedScreen = readPersistedScreen();
+          if (event === "SIGNED_IN" || !savedScreen || savedScreen === "app") {
+            setScreen("app");
+          }
+        }
       } catch (error: unknown) {
         if (!disposed && currentValidation === validationSequence) {
           setAuthNotice(error instanceof Error ? error.message : t("Could not verify manager access. Please try again."));
@@ -2063,6 +2145,11 @@ export default function Home() {
         setNotifications([]);
         setNotificationsLoading(false);
         setNotificationError("");
+        setWorkspaceNotifications([]);
+        setWorkspaceNotificationError("");
+        setWorkspaceRealtimeError("");
+        setTeamMessageToFocus(null);
+        setTeamFileToFocus(null);
         setRealtimeError("");
         setMessages([]);
         setConversationSystemEvents([]);
@@ -2143,7 +2230,75 @@ export default function Home() {
       disposed = true;
       subscription.unsubscribe();
     };
-  }, [t, authRestoreAttempt, setScreen]);
+  }, [t, authRestoreAttempt, pendingAccountantInvite, router, setScreen]);
+
+  useEffect(() => {
+    const userId = authUser?.id;
+    const supabase = getSupabaseClient();
+    if (!userId || !supabase) return;
+
+    let active = true;
+    const loadWorkspaceNotifications = async () => {
+      try {
+        const { data: sessionData, error: sessionError } = await supabase.auth.getSession();
+        if (sessionError) throw sessionError;
+        if (!sessionData.session) return;
+        const response = await fetch("/api/team/notifications", {
+          cache: "no-store",
+          headers: { Authorization: `Bearer ${sessionData.session.access_token}` },
+        });
+        const result = await response.json() as { data?: WorkspaceNotification[]; error?: string };
+        if (!response.ok) throw new Error(result.error || "Could not load workspace notifications.");
+        if (active) {
+          setWorkspaceNotifications(result.data ?? []);
+          setWorkspaceNotificationError("");
+        }
+      } catch (error: unknown) {
+        if (active) {
+          setWorkspaceNotificationError(error instanceof Error ? error.message : "Could not load workspace notifications.");
+        }
+      }
+    };
+
+    void loadWorkspaceNotifications();
+    let channel: ReturnType<typeof supabase.channel> | null = null;
+    const subscribe = async () => {
+      try {
+        const { data: sessionData, error } = await supabase.auth.getSession();
+        if (error) throw error;
+        if (!sessionData.session || !active) return;
+        await supabase.realtime.setAuth(sessionData.session.access_token);
+        channel = supabase
+          .channel(`workspace-notifications-${userId}`)
+          .on("postgres_changes", {
+            event: "*",
+            schema: "public",
+            table: "workspace_notifications",
+            filter: `recipient_id=eq.${userId}`,
+          }, () => {
+            void loadWorkspaceNotifications();
+          })
+          .subscribe((status) => {
+            if (!active) return;
+            if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
+              setWorkspaceRealtimeError("Workspace notifications are not updating in real time. Refresh the page to retry.");
+            } else if (status === "SUBSCRIBED") {
+              setWorkspaceRealtimeError("");
+            }
+          });
+      } catch (error: unknown) {
+        if (active) {
+          setWorkspaceNotificationError(error instanceof Error ? error.message : "Could not connect to workspace notifications.");
+        }
+      }
+    };
+    void subscribe();
+
+    return () => {
+      active = false;
+      if (channel) void supabase.removeChannel(channel);
+    };
+  }, [authUser?.id]);
 
   useEffect(() => {
     const userId = authUser?.id;
@@ -2845,7 +3000,7 @@ export default function Home() {
         const response = await fetch("/api/auth/request-code", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ email }),
+          body: JSON.stringify({ email, role: authRole }),
           signal: AbortSignal.timeout(15_000),
         });
         const result = await response.json() as { message?: unknown; error?: unknown };
@@ -2900,7 +3055,7 @@ export default function Home() {
       const response = await fetch("/api/auth/verify-code", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email, token }),
+        body: JSON.stringify({ email, token, role: authRole }),
         signal: AbortSignal.timeout(15_000),
       });
       const result = await response.json() as {
@@ -2912,6 +3067,14 @@ export default function Home() {
         return;
       }
       await setServerManagedSession(supabase, result.accessToken);
+      if (authRole === "accountant") {
+        const invite = pendingAccountantInvite
+          || new URLSearchParams(window.location.search).get("invite")
+          || "";
+        const query = invite ? `?invite=${encodeURIComponent(invite)}` : "";
+        router.replace(`/accountant${query}`);
+        return;
+      }
       setOtpSent(false);
       setOtpCode("");
       setOtpCooldown(0);
@@ -3165,6 +3328,46 @@ export default function Home() {
       read: notification.read || notificationId === undefined || notification.id === notificationId,
     }));
     setNotifications(updatedNotifications);
+    const workspaceId = notificationId?.startsWith("workspace-")
+      ? notificationId.slice("workspace-".length)
+      : null;
+    const workspaceTargets = workspaceNotifications.filter((notification) =>
+      !notification.is_read
+      && (notificationId === undefined || notification.id === workspaceId)
+    );
+    if (workspaceTargets.length > 0) {
+      setWorkspaceNotifications((current) => current.map((notification) =>
+        workspaceTargets.some((target) => target.id === notification.id)
+          ? { ...notification, is_read: true }
+          : notification
+      ));
+      void (async () => {
+        try {
+          const supabase = getSupabaseClient();
+          if (!supabase) throw new Error("Supabase is not configured.");
+          const { data: sessionData, error: sessionError } = await supabase.auth.getSession();
+          if (sessionError) throw sessionError;
+          if (!sessionData.session) throw new Error("Your session expired. Sign in again to update notification status.");
+          const response = await fetch("/api/team/notifications", {
+            method: "PATCH",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${sessionData.session.access_token}`,
+            },
+            body: JSON.stringify(workspaceId ? { id: workspaceId } : {}),
+          });
+          const result = await response.json() as { error?: string };
+          if (!response.ok) throw new Error(result.error || "Could not mark workspace notifications as read.");
+        } catch (error: unknown) {
+          setWorkspaceNotifications((current) => current.map((notification) =>
+            workspaceTargets.some((target) => target.id === notification.id)
+              ? { ...notification, is_read: false }
+              : notification
+          ));
+          setWorkspaceNotificationError(error instanceof Error ? error.message : "Could not mark workspace notifications as read.");
+        }
+      })();
+    }
     if (!authUser) return;
 
     try {
@@ -4305,6 +4508,7 @@ export default function Home() {
     { label: "Messages", icon: "message" },
     { label: "Documents", icon: "fileStack" },
     { label: "Document Types", icon: "templates" },
+    { label: "Manage Accountants", icon: "clients" },
   ];
 
   const publicHeader = (
@@ -4324,7 +4528,7 @@ export default function Home() {
           </select>
         </label>
         <button className="public-signin" onClick={() => { setOtpSent(false); setOtpCode(""); setAuthNotice(""); setScreen("auth"); }} type="button">{t("Sign in")}</button>
-        <button className="primary-button" onClick={() => setScreen("plans")} type="button">{t("Get started")} <Icon name="chevron" size={15} /></button>
+        <button className="primary-button" onClick={() => setScreen("role-selection")} type="button">{t("Get started")} <Icon name="chevron" size={15} /></button>
       </div>
     </header>
   );
@@ -4354,6 +4558,70 @@ export default function Home() {
           )}
         </div>
       </main>
+    );
+  }
+
+  if (screen === "role-selection") {
+    return (
+      <div className="auth-shell role-selection-shell" dir={locale === "ar" ? "rtl" : "ltr"} lang={locale}>
+        <header className="auth-header">
+          <a className="public-brand" href="#" onClick={(event) => { event.preventDefault(); setScreen("landing"); }}>
+            <span className="brand-mark"><Image alt="" height={1315} priority src="/countadocs-mark.png" unoptimized width={1600} /></span>
+            <span>Counta<strong>Docs</strong></span>
+          </a>
+          <div className="public-actions">
+            <label className="language-picker">
+              <span className="language-globe"><Icon name="globe" size={16} /></span>
+              <select aria-label="Language / Langue / اللغة" onChange={(event) => setLocale(event.target.value as Locale)} value={locale}>
+                <option value="en">EN</option><option value="fr">FR</option><option value="ar">عربي</option>
+              </select>
+            </label>
+            <button className="public-signin" onClick={() => setScreen("auth")} type="button">{t("Sign in")}</button>
+          </div>
+        </header>
+        <main className="role-selection-main">
+          <section aria-labelledby="role-selection-title" className="role-selection-card">
+            <span className="subscription-eyebrow">{t("GET STARTED")}</span>
+            <h1 id="role-selection-title">{t("How will you use CountaDocs?")}</h1>
+            <p>{t("Choose your role to continue.")}</p>
+            <div className="role-choice-grid">
+              <button
+                className="role-choice"
+                onClick={() => {
+                  setAuthRole("manager");
+                  setOtpSent(false);
+                  setOtpCode("");
+                  setAuthNotice("");
+                  setScreen("plans");
+                }}
+                type="button"
+              >
+                <span className="role-choice-icon"><Icon name="dashboard" size={22} /></span>
+                <strong>{t("Manager")}</strong>
+                <span>{t("Create and manage a workspace. Choose a manager plan to continue.")}</span>
+                <span className="role-choice-action">{t("Continue to plans")} <Icon name="chevron" size={15} /></span>
+              </button>
+              <button
+                className="role-choice"
+                onClick={() => {
+                  setAuthRole("accountant");
+                  setOtpSent(false);
+                  setOtpCode("");
+                  setAuthNotice("");
+                  setScreen("auth");
+                }}
+                type="button"
+              >
+                <span className="role-choice-icon"><Icon name="clients" size={22} /></span>
+                <strong>{t("Accountant")}</strong>
+                <span>{t("Join a manager workspace. No separate subscription is needed.")}</span>
+                <span className="role-choice-action">{t("Continue to sign in")} <Icon name="chevron" size={15} /></span>
+              </button>
+            </div>
+            <button className="subscription-back" onClick={() => setScreen("landing")} type="button">← {t("Back to home")}</button>
+          </section>
+        </main>
+      </div>
     );
   }
 
@@ -4982,7 +5250,7 @@ export default function Home() {
               <h1>{t("Your work,")}<br /><span>{t("beautifully in order.")}</span></h1>
               <p className="cover-lede">{t("Collect the papers, receipts, and tax documents your clients need to send—with a clear place for everything.")}</p>
               <div className="cover-buttons">
-                <button className="cover-cta" onClick={() => setScreen("plans")} type="button">{t("Get started")} <Icon name="chevron" size={17} /></button>
+                <button className="cover-cta" onClick={() => setScreen("role-selection")} type="button">{t("Get started")} <Icon name="chevron" size={17} /></button>
                 <span className="cover-note"><Icon name="check" size={15} /> {t("Simple, secure client document collection.")}</span>
               </div>
               <div className="cover-proof"><div className="proof-avatars"><span>AM</span><span>NK</span><span>+4</span></div><span>{t("Built for accountants and their clients")}</span></div>
@@ -5057,9 +5325,16 @@ export default function Home() {
             <p>{t("Bookkeeping, tax documents, and client requests—organized in one calm workspace.")}</p>
             <div className="auth-paper-note"><Icon name="check" size={17} /> {t("Tax forms · Receipts · Statements")}</div>
           </aside>
-          <section className="auth-card">
+          <div className="auth-panel">
+            <section className="auth-card">
             <div className="auth-card-heading">
-              <h2>{t("Access your workspace")}</h2>
+              <div className="auth-heading-title">
+                <h2>{t("Access your workspace")}</h2>
+                <span aria-label={t(authRole === "manager" ? "Manager" : "Accountant")} className="auth-role-badge">
+                  <Icon name={authRole === "manager" ? "dashboard" : "clients"} size={13} />
+                  {t(authRole === "manager" ? "Manager" : "Accountant")}
+                </span>
+              </div>
               <p>{t(otpSent ? "Enter the 6-digit code sent to your email." : "Enter your email and we’ll send you a 6-digit verification code.")}</p>
             </div>
             <form className="auth-form" onSubmit={submitSupabaseAuth}>
@@ -5167,7 +5442,18 @@ export default function Home() {
                 {!otpSent && otpCooldown > 0 ? ` ${otpCooldown}s` : ""}
               </button>
             </form>
-          </section>
+            </section>
+            <button
+              className="subscription-back"
+              onClick={() => {
+                resetOtpStep();
+                setScreen("role-selection");
+              }}
+              type="button"
+            >
+              ← {t("Back to role selection")}
+            </button>
+          </div>
         </main>
       </div>
     );
@@ -5274,7 +5560,7 @@ export default function Home() {
                     style={{ background: "#EAF6F0", borderBottom: "1px solid #D1E7DA" }}
                   >
                     <strong style={{ color: "#163826" }}>{t("Notifications")}</strong>
-                    {notifications.length > 0 && (
+                    {displayedNotifications.length > 0 && (
                       <button
                         disabled={unreadCount === 0}
                         onClick={() => markNotificationsAsRead()}
@@ -5284,25 +5570,34 @@ export default function Home() {
                       </button>
                     )}
                   </div>
-                  {realtimeError && <p className="notification-error" role="status">{realtimeError}</p>}
+                  {(realtimeError || workspaceRealtimeError) && (
+                    <p className="notification-error" role="status">{realtimeError || workspaceRealtimeError}</p>
+                  )}
+                  {workspaceNotificationError && <p className="notification-error" role="alert">{workspaceNotificationError}</p>}
                   {notificationsLoading ? (
                     <p className="notification-status">{t("Loading notifications…")}</p>
                   ) : notificationError ? (
                     <p className="notification-error" role="alert">{notificationError}</p>
-                  ) : notifications.length > 0 ? (
+                  ) : displayedNotifications.length > 0 ? (
                     <div className="notification-list">
-                      {notifications.map((notification) => (
+                      {displayedNotifications.map((notification) => (
                         <button
                           aria-label={`${notification.title}: ${notification.clientName} · ${notification.body}`}
                           className={`notification-item${notification.read ? "" : " unread"}`}
                           key={notification.id}
                           onClick={() => {
                             markNotificationsAsRead(notification.id);
-                            setView("Documents");
-                            setDocumentClientId(notification.clientId);
-                            setSelectedDocumentId(notification.documentId);
-                            setDocumentSearch("");
-                            setDocumentCategory("all");
+                            if (notification.workspaceNotificationId) {
+                              setTeamMessageToFocus(notification.relatedMessageId ?? null);
+                              setTeamFileToFocus(notification.relatedFileId ?? null);
+                              setView("Manage Accountants");
+                            } else {
+                              setView("Documents");
+                              setDocumentClientId(notification.clientId);
+                              setSelectedDocumentId(notification.documentId);
+                              setDocumentSearch("");
+                              setDocumentCategory("all");
+                            }
                             setShowNotifications(false);
                           }}
                           type="button"
@@ -6291,6 +6586,13 @@ export default function Home() {
                 </div>
               </section>
             </>
+          )}
+          {view === "Manage Accountants" && (
+            <WorkspaceTeam
+              focusFileId={teamFileToFocus}
+              focusMessageId={teamMessageToFocus}
+              role="manager"
+            />
           )}
           <footer className="page-footer"><span>© 2026 CountaDocs</span><span>{t("Simple, secure client document collection.")}</span></footer>
         </div>
