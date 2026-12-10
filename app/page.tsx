@@ -876,6 +876,7 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
     "Billed annually": "Facturé annuellement",
     "Demo pricing only. No subscription is started and no payment is collected.": "Tarifs de démonstration uniquement. Aucun abonnement ni paiement n’est activé.",
     "Review your plan and payment setup.": "Vérifiez votre offre et les paramètres de paiement.",
+    "Skip for now (demo)": "Passer pour le moment (démo)",
     "Card payment": "Paiement par carte",
     "Billing period": "Période de facturation",
     "Account owner": "Titulaire du compte",
@@ -1241,6 +1242,7 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
     "Billed annually": "الفوترة سنوية",
     "Demo pricing only. No subscription is started and no payment is collected.": "الأسعار تجريبية فقط. لن يتم تفعيل اشتراك أو تحصيل أي دفعة.",
     "Review your plan and payment setup.": "راجع خطتك وإعداد الدفع.",
+    "Skip for now (demo)": "تخطَّ الآن (تجريبي)",
     "Card payment": "الدفع بالبطاقة",
     "Billing period": "فترة الفوترة",
     "Account owner": "مالك الحساب",
@@ -1469,6 +1471,14 @@ export default function Home() {
     if (typeof window === "undefined") return "manager";
     const search = new URLSearchParams(window.location.search);
     return search.get("role") === "accountant" || search.has("invite") ? "accountant" : "manager";
+  });
+  const [authIntent, setAuthIntent] = useState<"login" | "registration">(() => {
+    if (typeof window === "undefined") return "login";
+    const search = new URLSearchParams(window.location.search);
+    if (search.get("mode") === "login") return "login";
+    return search.has("role") || search.has("invite") || search.get("payment") === "success"
+      ? "registration"
+      : "login";
   });
   const [pendingAccountantInvite] = useState(() =>
     typeof window === "undefined" ? "" : new URLSearchParams(window.location.search).get("invite")?.trim() ?? ""
@@ -2049,6 +2059,9 @@ export default function Home() {
         setWorkspacePlan("free");
         setWorkspacePlanLoading(Boolean(nextUser));
         setWorkspacePlanUnavailable(false);
+        setWorkspaceNotifications([]);
+        setWorkspaceNotificationError("");
+        setWorkspaceRealtimeError("");
       }
       // Only enter loading state when switching to a different authenticated user;
       // otherwise authUser won't change and the workspace-fetch effect won't re-run.
@@ -2086,12 +2099,33 @@ export default function Home() {
           return;
         }
 
-        const accessResult = await accessResponse.json() as { role?: unknown };
+        const accessResult = await accessResponse.json() as {
+          role?: unknown;
+          workspaces?: Array<{ managerId?: unknown; role?: unknown }>;
+        };
+        const workspaces = Array.isArray(accessResult.workspaces) ? accessResult.workspaces : [];
+        const invite = pendingAccountantInvite
+          || new URLSearchParams(window.location.search).get("invite")
+          || "";
+        const inviteQuery = invite ? `&invite=${encodeURIComponent(invite)}` : "";
+        if (workspaces.length > 1) {
+          router.replace(`/accountant?switcher=1${inviteQuery}`);
+          return;
+        }
+        if (accessResult.role === "manager" && invite) {
+          router.replace(`/accountant?join=1&invite=${encodeURIComponent(invite)}`);
+          return;
+        }
+        if (accessResult.role === "accountant" && invite) {
+          router.replace(`/accountant?join=1&invite=${encodeURIComponent(invite)}`);
+          return;
+        }
         if (accessResult.role === "accountant") {
-          const invite = pendingAccountantInvite
-            || new URLSearchParams(window.location.search).get("invite")
-            || "";
-          const query = invite ? `?invite=${encodeURIComponent(invite)}` : "";
+          const membership = workspaces.find((workspace) => workspace.role === "accountant");
+          const workspaceQuery = typeof membership?.managerId === "string"
+            ? `&workspaceId=${encodeURIComponent(membership.managerId)}`
+            : "";
+          const query = (workspaceQuery + inviteQuery).replace(/^&/, "?");
           router.replace(`/accountant${query}`);
           return;
         }
@@ -2236,6 +2270,7 @@ export default function Home() {
     const userId = authUser?.id;
     const supabase = getSupabaseClient();
     if (!userId || !supabase) return;
+    if (workspacePlan !== "pro") return;
 
     let active = true;
     const loadWorkspaceNotifications = async () => {
@@ -2298,7 +2333,7 @@ export default function Home() {
       active = false;
       if (channel) void supabase.removeChannel(channel);
     };
-  }, [authUser?.id]);
+  }, [authUser?.id, workspacePlan]);
 
   useEffect(() => {
     const userId = authUser?.id;
@@ -2452,95 +2487,94 @@ export default function Home() {
     async function loadPlan() {
       if (!authUser) return;
 
-      const email = authUser.email?.trim().toLowerCase();
       const supabase = getSupabaseClient();
-      if (!email || !supabase) {
+      if (!supabase) {
         setWorkspacePlanUnavailable(true);
         setWorkspacePlanLoading(false);
         return;
       }
 
-      const activeSupabase = supabase;
       setWorkspacePlanLoading(true);
       setWorkspacePlanUnavailable(false);
 
+      const accessToken = await getServerManagedAccessToken(supabase);
+      if (disposed) return;
+      if (!accessToken) {
+        setWorkspacePlanUnavailable(true);
+        setWorkspacePlanLoading(false);
+        return;
+      }
+
       if (awaitingPlanVerification) {
-        const { data: { session }, error: sessionError } = await activeSupabase.auth.getSession();
+        let claimResponse: Response;
+        try {
+          claimResponse = await fetch("/api/subscription/claim", {
+            method: "POST",
+            headers: { Authorization: `Bearer ${accessToken}` },
+          });
+        } catch (error: unknown) {
+          console.warn("Could not reach the paid-plan claim endpoint:", error);
+          retryPlanVerification();
+          return;
+        }
+        const claimData: { plan?: unknown; error?: unknown } | null = await claimResponse.json().catch(() => null);
         if (disposed) return;
-        if (sessionError) {
-          console.warn("Could not retrieve the session for the paid-plan claim:", sessionError);
+
+        if (claimResponse.status === 202) {
+          retryPlanVerification();
+          return;
+        }
+
+        if (claimResponse.ok && (claimData?.plan === "starter" || claimData?.plan === "pro")) {
+          if (claimData.plan !== "pro") {
+            setWorkspaceNotifications([]);
+            setWorkspaceNotificationError("");
+            setWorkspaceRealtimeError("");
+          }
+          setWorkspacePlan(claimData.plan);
+          setWorkspacePlanUnavailable(false);
+          setWorkspacePlanLoading(false);
+          setAwaitingPlanVerification(false);
+          return;
+        }
+
+        if (claimResponse.status !== 404) {
+          console.warn("Could not link the paid checkout to this account:", claimData?.error ?? claimResponse.status);
           setWorkspacePlanUnavailable(true);
           setWorkspacePlanLoading(false);
           return;
         }
-
-        if (session?.access_token) {
-          let claimResponse: Response;
-          try {
-            claimResponse = await fetch("/api/subscription/claim", {
-              method: "POST",
-              headers: { Authorization: `Bearer ${session.access_token}` },
-            });
-          } catch (error: unknown) {
-            console.warn("Could not reach the paid-plan claim endpoint:", error);
-            retryPlanVerification();
-            return;
-          }
-          const claimData: { plan?: unknown; error?: unknown } | null = await claimResponse.json().catch(() => null);
-          if (disposed) return;
-
-          if (claimResponse.status === 202) {
-            retryPlanVerification();
-            return;
-          }
-
-          if (claimResponse.ok && (claimData?.plan === "starter" || claimData?.plan === "pro")) {
-            setWorkspacePlan(claimData.plan);
-            setWorkspacePlanUnavailable(false);
-            setWorkspacePlanLoading(false);
-            setAwaitingPlanVerification(false);
-            return;
-          }
-
-          if (claimResponse.status !== 404) {
-            console.warn("Could not link the paid checkout to this account:", claimData?.error ?? claimResponse.status);
-            setWorkspacePlanUnavailable(true);
-            setWorkspacePlanLoading(false);
-            return;
-          }
-        }
       }
 
-      const { data, error } = await activeSupabase
-        .from("workspace_subscriptions")
-        .select("plan")
-        .eq("email", email)
-        .eq("is_active", true)
-        .gt("expires_at", new Date().toISOString())
-        .order("created_at", { ascending: false })
-        .limit(1)
-        .maybeSingle();
+      let planResponse: Response;
+      try {
+        planResponse = await fetch("/api/subscription/plan", {
+          cache: "no-store",
+          headers: { Authorization: `Bearer ${accessToken}` },
+        });
+      } catch (error: unknown) {
+        console.warn("Could not retrieve the authenticated workspace plan:", error);
+        setWorkspacePlanUnavailable(true);
+        setWorkspacePlanLoading(false);
+        return;
+      }
+      const planData: { plan?: unknown; error?: unknown } | null = await planResponse.json().catch(() => null);
       if (disposed) return;
 
-      if (error) {
-        const subscriptionTableMissing = error.code === "42P01"
-          || error.code === "PGRST205"
-          || /workspace_subscriptions.*(not found|does not exist)/i.test(error.message);
-        if (subscriptionTableMissing && !awaitingPlanVerification) {
-          setWorkspacePlan("free");
-          setWorkspacePlanUnavailable(false);
-          setWorkspacePlanLoading(false);
-          return;
-        }
-
-        console.warn("Could not load the verified workspace plan:", error);
+      if (!planResponse.ok) {
+        console.warn("Could not load the verified workspace plan:", planData?.error ?? planResponse.status);
         setWorkspacePlanUnavailable(true);
         setWorkspacePlanLoading(false);
         return;
       }
 
-      if (data?.plan === "starter" || data?.plan === "pro") {
-        setWorkspacePlan(data.plan);
+      if (planData?.plan === "starter" || planData?.plan === "pro") {
+        if (planData.plan !== "pro") {
+          setWorkspaceNotifications([]);
+          setWorkspaceNotificationError("");
+          setWorkspaceRealtimeError("");
+        }
+        setWorkspacePlan(planData.plan);
         setWorkspacePlanLoading(false);
         setAwaitingPlanVerification(false);
         return;
@@ -2552,6 +2586,9 @@ export default function Home() {
       }
 
       setWorkspacePlan("free");
+      setWorkspaceNotifications([]);
+      setWorkspaceNotificationError("");
+      setWorkspaceRealtimeError("");
       setWorkspacePlanLoading(false);
       setAwaitingPlanVerification(false);
     }
@@ -2983,6 +3020,22 @@ export default function Home() {
       ? `€${getSubscriptionAmountEur(selectedPlan, billingCycle).toFixed(2)}`
       : `$${getSubscriptionAmountUsd(selectedPlan, billingCycle).toFixed(2)}`;
 
+  function handleSkipPayment() {
+    setCheckoutError("");
+    if (authUser) {
+      setScreen("app");
+      void fetchWorkspaceCode(false);
+      return;
+    }
+
+    setAuthRole("manager");
+    setAuthIntent("registration");
+    setOtpSent(false);
+    setOtpCode("");
+    setAuthNotice("");
+    setScreen("auth");
+  }
+
   async function sendEmailOtpCode() {
     setAuthNotice("");
     const email = authIdentifier.trim();
@@ -3000,12 +3053,13 @@ export default function Home() {
         const response = await fetch("/api/auth/request-code", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ email, role: authRole }),
+          body: JSON.stringify(authIntent === "registration" ? { email, role: authRole } : { email }),
           signal: AbortSignal.timeout(15_000),
         });
         const result = await response.json() as { message?: unknown; error?: unknown };
         if (requestSequence !== otpRequestSequenceRef.current) return;
         if (!response.ok) {
+          setOtpSent(false);
           if (response.status === 429) {
             const retryAfterSeconds = Number(response.headers.get("Retry-After"));
             if (Number.isSafeInteger(retryAfterSeconds) && retryAfterSeconds > 0) {
@@ -3023,6 +3077,7 @@ export default function Home() {
         setOtpCooldown(otpResendCooldownSeconds);
       } catch (error: unknown) {
         if (requestSequence !== otpRequestSequenceRef.current) return;
+        setOtpSent(false);
         setOtpCooldown(otpResendCooldownSeconds);
         setAuthNotice(error instanceof Error ? error.message : t("Authentication request failed. Please try again."));
       } finally {
@@ -3055,24 +3110,43 @@ export default function Home() {
       const response = await fetch("/api/auth/verify-code", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email, token, role: authRole }),
+        body: JSON.stringify({ email, token }),
         signal: AbortSignal.timeout(15_000),
       });
       const result = await response.json() as {
         error?: unknown;
         accessToken?: unknown;
+        role?: unknown;
+        workspaces?: Array<{ managerId?: unknown; role?: unknown }>;
       };
       if (!response.ok || typeof result.accessToken !== "string") {
         setAuthNotice(typeof result.error === "string" ? result.error : t("Invalid or expired 6-digit code. Please check and try again."));
         return;
       }
       await setServerManagedSession(supabase, result.accessToken);
-      if (authRole === "accountant") {
-        const invite = pendingAccountantInvite
-          || new URLSearchParams(window.location.search).get("invite")
-          || "";
-        const query = invite ? `?invite=${encodeURIComponent(invite)}` : "";
-        router.replace(`/accountant${query}`);
+      const invite = pendingAccountantInvite
+        || new URLSearchParams(window.location.search).get("invite")
+        || "";
+      const inviteQuery = invite ? `&invite=${encodeURIComponent(invite)}` : "";
+      const workspaces = Array.isArray(result.workspaces) ? result.workspaces : [];
+      if (workspaces.length > 1) {
+        router.replace(`/accountant?switcher=1${inviteQuery}`);
+        return;
+      }
+      if (result.role === "manager" && invite) {
+        router.replace(`/accountant?join=1&invite=${encodeURIComponent(invite)}`);
+        return;
+      }
+      if (result.role === "accountant" && invite) {
+        router.replace(`/accountant?join=1&invite=${encodeURIComponent(invite)}`);
+        return;
+      }
+      if (result.role === "accountant") {
+        const membership = workspaces.find((workspace) => workspace.role === "accountant");
+        const workspaceQuery = typeof membership?.managerId === "string"
+          ? `&workspaceId=${encodeURIComponent(membership.managerId)}`
+          : "";
+        router.replace(`/accountant${(workspaceQuery + inviteQuery).replace(/^&/, "?")}`);
         return;
       }
       setOtpSent(false);
@@ -4452,20 +4526,6 @@ export default function Home() {
     );
   }
 
-  // Skip payment (temporary — for teacher demo)
-  function handleSkipPayment() {
-    if (!authUser) {
-      setOtpSent(false);
-      setOtpCode("");
-      setAuthNotice("");
-      setScreen("auth");
-      return;
-    }
-    setScreen("app");
-    // Auto-fetch workspace code when entering the app
-    void fetchWorkspaceCode(false);
-  }
-
   async function handleCheckout() {
     if (checkoutBusy) return;
 
@@ -4527,7 +4587,7 @@ export default function Home() {
             <option value="en">EN</option><option value="fr">FR</option><option value="ar">عربي</option>
           </select>
         </label>
-        <button className="public-signin" onClick={() => { setOtpSent(false); setOtpCode(""); setAuthNotice(""); setScreen("auth"); }} type="button">{t("Sign in")}</button>
+        <button className="public-signin" onClick={() => { setAuthIntent("login"); setOtpSent(false); setOtpCode(""); setAuthNotice(""); setScreen("auth"); }} type="button">{t("Sign in")}</button>
         <button className="primary-button" onClick={() => setScreen("role-selection")} type="button">{t("Get started")} <Icon name="chevron" size={15} /></button>
       </div>
     </header>
@@ -4576,7 +4636,7 @@ export default function Home() {
                 <option value="en">EN</option><option value="fr">FR</option><option value="ar">عربي</option>
               </select>
             </label>
-            <button className="public-signin" onClick={() => setScreen("auth")} type="button">{t("Sign in")}</button>
+            <button className="public-signin" onClick={() => { setAuthIntent("login"); setOtpSent(false); setOtpCode(""); setAuthNotice(""); setScreen("auth"); }} type="button">{t("Sign in")}</button>
           </div>
         </header>
         <main className="role-selection-main">
@@ -4589,6 +4649,7 @@ export default function Home() {
                 className="role-choice"
                 onClick={() => {
                   setAuthRole("manager");
+                  setAuthIntent("registration");
                   setOtpSent(false);
                   setOtpCode("");
                   setAuthNotice("");
@@ -4605,6 +4666,7 @@ export default function Home() {
                 className="role-choice"
                 onClick={() => {
                   setAuthRole("accountant");
+                  setAuthIntent("registration");
                   setOtpSent(false);
                   setOtpCode("");
                   setAuthNotice("");
@@ -5228,7 +5290,13 @@ export default function Home() {
                       ? t("You will review and authorize the payment on Chargily's secure checkout page.")
                       : t("You will review and authorize the payment on Gammal Tech's secure checkout page.")}
                   </p>
-                  <button type="button" onClick={handleSkipPayment} style={{ marginTop: "12px", padding: "8px 20px", background: "transparent", border: "1px dashed #9CA3AF", borderRadius: "6px", color: "#6B7280", fontSize: "13px", cursor: "pointer", width: "100%" }}>{t("Skip for now (demo)")}</button>
+                  <button
+                    className="change-plan-button"
+                    onClick={handleSkipPayment}
+                    type="button"
+                  >
+                    {t("Skip for now (demo)")}
+                  </button>
                 </aside>
               </div>
             </>
@@ -5330,10 +5398,12 @@ export default function Home() {
             <div className="auth-card-heading">
               <div className="auth-heading-title">
                 <h2>{t("Access your workspace")}</h2>
-                <span aria-label={t(authRole === "manager" ? "Manager" : "Accountant")} className="auth-role-badge">
-                  <Icon name={authRole === "manager" ? "dashboard" : "clients"} size={13} />
-                  {t(authRole === "manager" ? "Manager" : "Accountant")}
-                </span>
+                {authIntent === "registration" && !otpSent && (
+                  <span aria-label={t(authRole === "manager" ? "Manager" : "Accountant")} className="auth-role-badge">
+                    <Icon name={authRole === "manager" ? "dashboard" : "clients"} size={13} />
+                    {t(authRole === "manager" ? "Manager" : "Accountant")}
+                  </span>
+                )}
               </div>
               <p>{t(otpSent ? "Enter the 6-digit code sent to your email." : "Enter your email and we’ll send you a 6-digit verification code.")}</p>
             </div>
@@ -5443,16 +5513,19 @@ export default function Home() {
               </button>
             </form>
             </section>
-            <button
-              className="subscription-back"
-              onClick={() => {
-                resetOtpStep();
-                setScreen("role-selection");
-              }}
-              type="button"
-            >
-              ← {t("Back to role selection")}
-            </button>
+            {authIntent === "registration" && !otpSent && (
+              <button
+                className="subscription-back"
+                onClick={() => {
+                  resetOtpStep();
+                  setAuthIntent("registration");
+                  setScreen("role-selection");
+                }}
+                type="button"
+              >
+                ← {t("Back to role selection")}
+              </button>
+            )}
           </div>
         </main>
       </div>

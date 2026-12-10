@@ -103,7 +103,7 @@ export async function POST(request: Request) {
 
   const adminClient = createAdminClient(config);
   const accountAccess = await getAuthenticatedAccountAccess(adminClient, userId, userEmail);
-  const { role, workspaceManagerId } = accountAccess;
+  const { role, roles, workspaceManagerId, workspaces } = accountAccess;
   if (accountAccess.error) {
     console.error("Could not verify access while restoring a session:", accountAccess.error);
     return Response.json({ error: "Could not verify access. Please try again." }, { status: 500 });
@@ -114,7 +114,7 @@ export async function POST(request: Request) {
     return response;
   }
 
-  if (role === "manager") {
+  if (roles.includes("manager")) {
     const sessionState = await getManagerSessionState(
       adminClient,
       userId,
@@ -136,7 +136,9 @@ export async function POST(request: Request) {
       accessToken,
       expiresAt: getAccessTokenExpiresAt(accessToken),
       role,
+      roles,
       workspaceManagerId,
+      workspaces,
     },
     { headers: { "Cache-Control": "no-store" } },
   );

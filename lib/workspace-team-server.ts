@@ -39,6 +39,30 @@ export async function getWorkspaceTeamContext(
     };
   }
 
+  const { data: subscription, error: subscriptionError } = await adminClient
+    .from("workspace_subscriptions")
+    .select("plan")
+    .eq("manager_id", workspaceManagerId)
+    .eq("is_active", true)
+    .gt("expires_at", new Date().toISOString())
+    .order("created_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  if (subscriptionError) {
+    console.error("Could not verify the workspace team subscription:", subscriptionError);
+    return {
+      response: Response.json({ error: "Could not verify the workspace subscription." }, { status: 500 }),
+    };
+  }
+  if (subscription?.plan !== "pro") {
+    return {
+      response: Response.json(
+        { error: "This manager subscription does not include team access. Upgrade to Pro to continue." },
+        { status: 402 },
+      ),
+    };
+  }
+
   return {
     context: {
       adminClient,

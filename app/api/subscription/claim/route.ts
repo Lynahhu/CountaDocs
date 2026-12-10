@@ -1,5 +1,6 @@
 import { createClient } from "@supabase/supabase-js";
 import { NextResponse } from "next/server";
+import { getRequestCookie } from "@/lib/auth-cookies";
 import { getManagerSessionState, getSessionIdFromAccessToken, isManagerEmailAllowed } from "@/lib/manager-auth-server";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 import {
@@ -8,13 +9,6 @@ import {
   hashCheckoutClaimToken,
   isValidCheckoutClaimToken,
 } from "@/lib/checkout-claim";
-
-function getClaimCookie(request: Request) {
-  const cookies = request.headers.get("cookie")?.split(";") ?? [];
-  const prefix = `${CHECKOUT_CLAIM_COOKIE_NAME}=`;
-  const cookie = cookies.map((part) => part.trim()).find((part) => part.startsWith(prefix));
-  return cookie?.slice(prefix.length) ?? null;
-}
 
 function clearClaimCookie(response: NextResponse) {
   response.cookies.set(CHECKOUT_CLAIM_COOKIE_NAME, "", {
@@ -67,7 +61,7 @@ export async function POST(request: Request) {
       );
     }
 
-    const token = getClaimCookie(request);
+    const token = getRequestCookie(request, CHECKOUT_CLAIM_COOKIE_NAME);
     if (!isValidCheckoutClaimToken(token)) {
       return NextResponse.json({ error: "No pending paid checkout was found in this browser" }, { status: 404 });
     }
@@ -100,32 +94,9 @@ export async function POST(request: Request) {
     }
 
     const now = new Date().toISOString();
-    const { data: claimedRecord, error: claimError } = await adminClient
-      .from("workspace_subscriptions")
-      .update({ email })
-      .eq("claim_token_hash", tokenHash)
-      .is("email", null)
-      .eq("is_active", true)
-      .gt("expires_at", now)
-      .select("plan, expires_at")
-      .maybeSingle();
-
-    if (claimError) {
-      console.error("Could not claim the verified subscription:", claimError);
-      return NextResponse.json({ error: "Could not link the verified payment to this account" }, { status: 500 });
-    }
-
-    if (claimedRecord) {
-      return clearClaimCookie(NextResponse.json({
-        claimed: true,
-        plan: claimedRecord.plan,
-        expiresAt: claimedRecord.expires_at,
-      }));
-    }
-
     const { data: existingRecord, error: lookupError } = await adminClient
       .from("workspace_subscriptions")
-      .select("email, plan, is_active, expires_at")
+      .select("email, manager_id, plan, is_active, expires_at")
       .eq("claim_token_hash", tokenHash)
       .maybeSingle();
 
@@ -138,29 +109,50 @@ export async function POST(request: Request) {
       return NextResponse.json({ pending: true }, { status: 202 });
     }
 
-    if (existingRecord.email && existingRecord.email.toLowerCase() === email && existingRecord.is_active && existingRecord.expires_at > now) {
-      return clearClaimCookie(NextResponse.json({
-        claimed: true,
-        plan: existingRecord.plan,
-        expiresAt: existingRecord.expires_at,
-      }));
-    }
-
-    if (existingRecord.email) {
+    if (
+      (existingRecord.email && existingRecord.email.toLowerCase() !== email)
+      || (existingRecord.manager_id && existingRecord.manager_id !== user.id)
+    ) {
       return clearClaimCookie(NextResponse.json(
         { error: "This checkout has already been linked to another account" },
         { status: 409 },
       ));
     }
 
-    if (!existingRecord.is_active || existingRecord.expires_at <= now) {
+    if (existingRecord.expires_at <= now) {
       return clearClaimCookie(NextResponse.json(
         { error: "This paid checkout has expired and cannot be linked" },
         { status: 410 },
       ));
     }
 
-    return NextResponse.json({ pending: true }, { status: 202 });
+    if (!existingRecord.is_active) {
+      return NextResponse.json({ pending: true }, { status: 202 });
+    }
+
+    const { data: claimResult, error: claimError } = await adminClient.rpc(
+      "claim_manager_workspace_subscription",
+      {
+        p_user_id: user.id,
+        p_email: email,
+        p_claim_token_hash: tokenHash,
+      },
+    );
+    if (claimError) {
+      console.error("Could not claim the verified subscription:", claimError);
+      return NextResponse.json({ error: "Could not link the verified payment to this account" }, { status: 409 });
+    }
+
+    const claimedRecord = Array.isArray(claimResult) ? claimResult[0] : null;
+    if (!claimedRecord || (claimedRecord.plan !== "starter" && claimedRecord.plan !== "pro")) {
+      return NextResponse.json({ error: "The database did not confirm the paid subscription." }, { status: 502 });
+    }
+
+    return clearClaimCookie(NextResponse.json({
+      claimed: true,
+      plan: claimedRecord.plan,
+      expiresAt: claimedRecord.expires_at,
+    }));
   } catch (error: unknown) {
     console.error("Subscription claim error:", error);
     return NextResponse.json({ error: "Could not link the verified payment to this account" }, { status: 500 });

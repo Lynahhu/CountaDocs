@@ -3,7 +3,7 @@
 import QRCode from "qrcode";
 import jsQR from "jsqr";
 import Image from "next/image";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { getServerManagedAccessToken, getSupabaseClient } from "@/lib/supabase";
 
@@ -116,11 +116,17 @@ function formatFileSize(size: number) {
 export default function WorkspaceTeam({
   role,
   accessToken: initialAccessToken,
+  workspaceId,
+  joinOnly = false,
+  onWorkspaceJoined,
   focusMessageId,
   focusFileId,
 }: {
   role: TeamRole;
   accessToken?: string;
+  workspaceId?: string | null;
+  joinOnly?: boolean;
+  onWorkspaceJoined?: (managerId: string) => void | Promise<void>;
   focusMessageId?: string | null;
   focusFileId?: string | null;
 }) {
@@ -142,9 +148,16 @@ export default function WorkspaceTeam({
   const [nudgeNotice, setNudgeNotice] = useState("");
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
   const [cameraActive, setCameraActive] = useState(false);
+  const [joinAnotherOpen, setJoinAnotherOpen] = useState(false);
   const cameraStreamRef = useRef<MediaStream | null>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const autoJoinAttemptedRef = useRef(false);
+  const workspaceHeaders = useMemo(() => {
+    const headers: Record<string, string> = {};
+    if (accessToken) headers.Authorization = `Bearer ${accessToken}`;
+    if (workspaceId) headers["x-workspace-id"] = workspaceId;
+    return headers;
+  }, [accessToken, workspaceId]);
 
   useEffect(() => {
     if (initialAccessToken) return;
@@ -180,12 +193,12 @@ export default function WorkspaceTeam({
   }, [initialAccessToken]);
 
   const loadData = useCallback(async (showLoading = false) => {
-    if (!accessToken) return;
+    if (joinOnly || !accessToken) return;
     if (showLoading) setLoading(true);
     try {
       const teamResponse = await fetch("/api/team", {
         cache: "no-store",
-        headers: { Authorization: `Bearer ${accessToken}` },
+        headers: workspaceHeaders,
       });
       const teamResult = await teamResponse.json() as { data?: TeamData; error?: string };
       if (!teamResponse.ok || !teamResult.data) {
@@ -204,11 +217,11 @@ export default function WorkspaceTeam({
       const [notificationResponse, fileResponse] = await Promise.all([
         fetch("/api/team/notifications", {
           cache: "no-store",
-          headers: { Authorization: `Bearer ${accessToken}` },
+          headers: workspaceHeaders,
         }),
         fetch("/api/team/files", {
           cache: "no-store",
-          headers: { Authorization: `Bearer ${accessToken}` },
+          headers: workspaceHeaders,
         }),
       ]);
       const [notificationResult, fileResult] = await Promise.all([
@@ -229,7 +242,7 @@ export default function WorkspaceTeam({
           method: "PATCH",
           headers: {
             "Content-Type": "application/json",
-            Authorization: `Bearer ${accessToken}`,
+            ...workspaceHeaders,
           },
           body: JSON.stringify({ type: "message" }),
         });
@@ -250,7 +263,7 @@ export default function WorkspaceTeam({
           method: "PATCH",
           headers: {
             "Content-Type": "application/json",
-            Authorization: `Bearer ${accessToken}`,
+            ...workspaceHeaders,
           },
           body: JSON.stringify({}),
         });
@@ -270,19 +283,25 @@ export default function WorkspaceTeam({
     } finally {
       setLoading(false);
     }
-  }, [accessToken]);
+  }, [accessToken, joinOnly, workspaceHeaders]);
 
   useEffect(() => {
     let active = true;
     const loadInitialData = async () => {
       await Promise.resolve();
-      if (active) await loadData();
+      if (!active) return;
+      if (joinOnly) {
+        setTeam({ joined: false, role: "accountant", currentUserId: "" });
+        setLoading(false);
+        return;
+      }
+      await loadData();
     };
     void loadInitialData();
     return () => {
       active = false;
     };
-  }, [loadData]);
+  }, [joinOnly, loadData]);
 
   useEffect(() => {
     if (!team?.joined) return;
@@ -351,7 +370,7 @@ export default function WorkspaceTeam({
     try {
       const response = await fetch("/api/team/invitations", {
         method: "POST",
-        headers: { Authorization: `Bearer ${accessToken}` },
+        headers: workspaceHeaders,
       });
       const result = await response.json() as { code?: string; invitationUrl?: string; error?: string };
       if (!response.ok || !result.code || !result.invitationUrl) {
@@ -378,7 +397,7 @@ export default function WorkspaceTeam({
     try {
       const response = await fetch("/api/team/invitations", {
         method: "DELETE",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${accessToken}` },
+        headers: { "Content-Type": "application/json", ...workspaceHeaders },
         body: JSON.stringify({ id }),
       });
       const result = await response.json() as { error?: string };
@@ -399,23 +418,30 @@ export default function WorkspaceTeam({
     try {
       const response = await fetch("/api/team/join", {
         method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${accessToken}` },
+        headers: { "Content-Type": "application/json", ...workspaceHeaders },
         body: JSON.stringify({ code }),
       });
-      const result = await response.json() as { error?: string };
+      const result = await response.json() as { data?: { managerId?: string }; error?: string };
       if (!response.ok) throw new Error(result.error || "Could not join this workspace.");
       setJoinNotice("You joined the manager's workspace.");
-      window.history.replaceState(null, "", "/accountant");
+      if (result.data?.managerId) {
+        if (onWorkspaceJoined) {
+          await onWorkspaceJoined(result.data.managerId);
+        } else {
+          await loadData(true);
+        }
+        return;
+      }
       await loadData(true);
     } catch (actionError: unknown) {
       setError(actionError instanceof Error ? actionError.message : "Could not join this workspace.");
     } finally {
       setWorking(false);
     }
-  }, [accessToken, joinCode, loadData]);
+  }, [joinCode, loadData, onWorkspaceJoined, workspaceHeaders]);
 
   useEffect(() => {
-    if (role !== "accountant" || !team || team.joined || autoJoinAttemptedRef.current) return;
+    if (role !== "accountant" || !team || autoJoinAttemptedRef.current) return;
     const invite = new URLSearchParams(window.location.search).get("invite");
     if (!invite) return;
     autoJoinAttemptedRef.current = true;
@@ -431,7 +457,7 @@ export default function WorkspaceTeam({
     try {
       const response = await fetch("/api/team/messages", {
         method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${accessToken}` },
+        headers: { "Content-Type": "application/json", ...workspaceHeaders },
         body: JSON.stringify({ content }),
       });
       const result = await response.json() as { error?: string };
@@ -455,7 +481,7 @@ export default function WorkspaceTeam({
     try {
       const response = await fetch("/api/team/nudge", {
         method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${accessToken}` },
+        headers: { "Content-Type": "application/json", ...workspaceHeaders },
         body: JSON.stringify({ message }),
       });
       const result = await response.json() as { data?: { sentCount?: number }; error?: string };
@@ -476,7 +502,7 @@ export default function WorkspaceTeam({
     try {
       const response = await fetch("/api/team/notifications", {
         method: "PATCH",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${accessToken}` },
+        headers: { "Content-Type": "application/json", ...workspaceHeaders },
         body: JSON.stringify({ id: notification.id }),
       });
       const result = await response.json() as { error?: string };
@@ -582,6 +608,7 @@ export default function WorkspaceTeam({
     const xhr = new XMLHttpRequest();
     xhr.open("POST", "/api/team/files");
     xhr.setRequestHeader("Authorization", `Bearer ${accessToken}`);
+    if (workspaceId) xhr.setRequestHeader("x-workspace-id", workspaceId);
     xhr.upload.onprogress = (event) => {
       if (event.lengthComputable) setUploadProgress(Math.round((event.loaded / event.total) * 100));
     };
@@ -655,13 +682,37 @@ export default function WorkspaceTeam({
           <h1>{role === "manager" ? "Manage Accountants" : team.workspace?.name ?? "Workspace"}</h1>
           <p className="page-subtitle">{role === "manager" ? "Invite accountants and keep your team’s messages and files together." : "Your shared workspace with its manager and accountants."}</p>
         </div>
-        <span className="team-member-count">{members.length} {members.length === 1 ? "member" : "members"}</span>
+        <div className="team-heading-actions">
+          {role === "accountant" && (
+            <button className="secondary-button" onClick={() => setJoinAnotherOpen((open) => !open)} type="button">
+              {joinAnotherOpen ? "Close invitation" : "Join another workspace"}
+            </button>
+          )}
+          <span className="team-member-count">{members.length} {members.length === 1 ? "member" : "members"}</span>
+        </div>
       </div>
 
       {error && <p className="team-error" role="alert">{error}</p>}
       {joinNotice && <p className="team-success" role="status">{joinNotice}</p>}
 
       <div className="team-grid">
+        {role === "accountant" && joinAnotherOpen && (
+          <section className="team-card team-join-card">
+            <div className="team-card-heading"><div><h2>Join another workspace</h2><p>Use an invitation from another manager to add another authorized workspace.</p></div></div>
+            <form onSubmit={(event) => { event.preventDefault(); void joinWorkspace(); }}>
+              <label>Invitation code
+                <input autoComplete="off" onChange={(event) => setJoinCode(event.target.value)} placeholder="Enter code from your manager" value={joinCode} />
+              </label>
+              <div className="team-action-row">
+                <button className="primary-button" disabled={working || !joinCode.trim()} type="submit">{working ? "Joining…" : "Join workspace"}</button>
+                <button className="secondary-button" disabled={working || cameraActive} onClick={() => void scanWithCamera()} type="button">Scan QR</button>
+                <label className="secondary-button team-file-picker">Upload QR image<input accept="image/*" onChange={(event) => { const file = event.target.files?.[0]; if (file) void scanUploadedQr(file); event.currentTarget.value = ""; }} type="file" /></label>
+              </div>
+              {cameraActive && <div className="team-camera"><video autoPlay muted playsInline ref={videoRef} /><button className="secondary-button" onClick={stopCamera} type="button">Stop camera</button></div>}
+            </form>
+          </section>
+        )}
+
         {role === "manager" && (
           <section className="team-card team-invitation-card">
             <div className="team-card-heading"><div><h2>Accountant invitations</h2><p>Codes expire after 7 days and allow up to 10 accountants to join.</p></div><button className="primary-button" disabled={working} onClick={() => void createInvitation()} type="button">{working ? "Working…" : "Generate invitation"}</button></div>

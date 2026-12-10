@@ -10,8 +10,8 @@ export async function POST(request: Request) {
   const authResult = await getRequestAuthContext(request);
   if ("response" in authResult) return authResult.response;
 
-  const { adminClient, user, role } = authResult.context;
-  if (role !== "accountant") {
+  const { adminClient, user, roles } = authResult.context;
+  if (!roles.includes("accountant") && !roles.includes("manager")) {
     return Response.json({ error: "Sign in with an accountant account to join a workspace." }, { status: 403 });
   }
 

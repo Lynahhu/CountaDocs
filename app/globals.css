@@ -1618,6 +1618,7 @@ h1, h2, h3, p { margin-top: 0; }
 
 .team-workspace { display: grid; gap: 16px; }
 .team-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 4px; }
+.team-heading-actions { display: flex; align-items: center; gap: 8px; }
 .team-heading h1 { margin: 0 0 7px; color: #26332e; font-size: 28px; letter-spacing: -.7px; }
 .team-heading .date-eyebrow { margin-bottom: 6px; color: #7b8d82; font-size: 10px; font-weight: 700; letter-spacing: 1px; }
 .team-member-count { padding: 8px 11px; border-radius: 20px; color: #27654e; background: #eaf6f0; font-size: 11px; font-weight: 650; white-space: nowrap; }
@@ -1672,6 +1673,8 @@ h1, h2, h3, p { margin-top: 0; }
 .team-success { border: 1px solid #cfe5d6; color: #286843; background: #f0f8f3; }
 .team-join-card { display: grid; max-width: 690px; gap: 13px; }
 .team-join-card > label { display: grid; gap: 7px; color: #596661; font-size: 11px; font-weight: 600; }
+.team-join-card form { display: grid; gap: 13px; }
+.team-join-card form > label { display: grid; gap: 7px; color: #596661; font-size: 11px; font-weight: 600; }
 .team-join-card input { height: 40px; padding: 0 11px; border: 1px solid #dce8df; border-radius: 7px; color: #25312d; background: #fff; font-size: 12px; }
 .team-action-row { display: flex; flex-wrap: wrap; gap: 8px; }
 .team-file-picker input:focus-visible { outline: 2px solid #278355; }
@@ -1682,6 +1685,9 @@ h1, h2, h3, p { margin-top: 0; }
   .team-invitation-card, .team-messages-card, .team-files-card { grid-column: auto; }
   .team-card { padding: 14px; }
   .team-card-heading { flex-wrap: wrap; }
+  .team-heading { align-items: flex-start; }
+  .team-heading-actions { flex-wrap: wrap; justify-content: flex-end; }
+  .workspace-switcher-option { align-items: flex-start; flex-direction: column; }
   .team-new-invitation { flex-wrap: wrap; }
   .team-heading h1 { font-size: 24px; }
 }
@@ -1692,6 +1698,14 @@ h1, h2, h3, p { margin-top: 0; }
 .accountant-main { width: min(1100px, calc(100% - 48px)); margin: 0 auto; padding: 34px 0 60px; }
 .accountant-gate { display: grid; min-height: 100vh; place-items: center; padding: 24px; background: #f7faf8; }
 .accountant-gate-card { display: grid; width: min(440px, 100%); justify-items: start; gap: 12px; padding: 28px; border: 1px solid #e1ebe4; border-radius: 12px; background: #fff; box-shadow: 0 16px 40px #18352a0a; }
+.workspace-switcher { width: min(680px, 100%); }
+.workspace-switcher-list { display: grid; width: 100%; gap: 9px; }
+.workspace-switcher-option { display: flex; min-width: 0; align-items: center; justify-content: space-between; gap: 12px; padding: 13px; border: 1px solid #e1ebe4; border-radius: 8px; color: #35413c; text-decoration: none; }
+.workspace-switcher-option:hover { border-color: #a9ccb3; background: #f7fbf8; }
+.workspace-switcher-option > span:first-child { display: grid; gap: 4px; }
+.workspace-switcher-option strong { font-size: 12px; }
+.workspace-switcher-option small, .workspace-switcher-option > span:last-child { color: #718078; font-size: 10px; }
+.workspace-switcher-join { margin-top: 4px; }
 .accountant-gate-card h1 { margin: 0; color: #26332e; font-size: 23px; }
 .accountant-gate-card p { margin: 0; color: #718078; font-size: 12px; line-height: 1.6; }
 .accountant-gate-card .primary-button, .accountant-gate-card .secondary-button { display: inline-flex; min-height: 40px; align-items: center; justify-content: center; padding: 0 13px; border-radius: 7px; text-decoration: none; }

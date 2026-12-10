@@ -23,6 +23,23 @@ export async function GET(request: Request) {
   }
 
   const managerId = workspaceManagerId;
+  const { data: subscription, error: subscriptionError } = await adminClient
+    .from("workspace_subscriptions")
+    .select("plan")
+    .eq("manager_id", managerId)
+    .eq("is_active", true)
+    .gt("expires_at", new Date().toISOString())
+    .order("created_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  if (subscriptionError) return databaseErrorResponse("verify team access for", subscriptionError);
+  if (subscription?.plan !== "pro") {
+    return Response.json(
+      { error: "This manager subscription does not include team access. Upgrade to Pro to continue." },
+      { status: 402 },
+    );
+  }
+
   const [
     managerResult,
     memberResult,

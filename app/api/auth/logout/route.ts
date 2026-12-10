@@ -13,6 +13,7 @@ import {
   getServerConfig,
   getSessionIdFromAccessToken,
 } from "@/lib/manager-auth-server";
+import { clearPendingRegistrationRoleCookie } from "@/lib/auth-registration";
 
 export async function POST(request: Request) {
   if (!isSameOriginRequest(request)) {
@@ -23,6 +24,7 @@ export async function POST(request: Request) {
   if (!config) {
     const response = NextResponse.json({ error: "Authentication is not configured on the server." }, { status: 500 });
     clearAuthCookies(response);
+    clearPendingRegistrationRoleCookie(response);
     return response;
   }
 
@@ -62,10 +64,12 @@ export async function POST(request: Request) {
     console.error("Supabase could not revoke the authenticated session:", signOutError);
     const response = NextResponse.json({ error: "Could not securely end the session. Please try again." }, { status: 502 });
     clearAuthCookies(response);
+    clearPendingRegistrationRoleCookie(response);
     return response;
   }
 
   const response = NextResponse.json({ signedOut: true }, { headers: { "Cache-Control": "no-store" } });
   clearAuthCookies(response);
+  clearPendingRegistrationRoleCookie(response);
   return response;
 }

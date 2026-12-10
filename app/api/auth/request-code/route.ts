@@ -1,11 +1,31 @@
-import { createAuthClient, createAdminClient, getServerConfig, isValidEmail, normalizeEmail, bootstrapInitialAdmin } from "@/lib/manager-auth-server";
+import { NextResponse } from "next/server";
+import {
+  bootstrapInitialAdmin,
+  createAuthClient,
+  createAdminClient,
+  getManagerAccountRole,
+  getServerConfig,
+  isValidEmail,
+  normalizeEmail,
+} from "@/lib/manager-auth-server";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
-
-function genericResponse() {
-  return Response.json({ message: "A six-digit code has been requested. Check your inbox and spam folder." });
-}
+import { getRequestCookie, isSameOriginRequest } from "@/lib/auth-cookies";
+import {
+  clearPendingRegistrationRoleCookie,
+  RegistrationRole,
+  setPendingRegistrationRoleCookie,
+} from "@/lib/auth-registration";
+import {
+  CHECKOUT_CLAIM_COOKIE_NAME,
+  hashCheckoutClaimToken,
+  isValidCheckoutClaimToken,
+} from "@/lib/checkout-claim";
 
 export async function POST(request: Request) {
+  if (!isSameOriginRequest(request)) {
+    return Response.json({ error: "Cross-origin authentication requests are not allowed." }, { status: 403 });
+  }
+
   const ipLimit = checkRateLimit("manager-otp-ip", getClientIp(request), 12, 15 * 60 * 1000);
   if (!ipLimit.allowed) {
     return Response.json(
@@ -24,10 +44,17 @@ export async function POST(request: Request) {
   const emailValue = payload && typeof payload === "object"
     ? (payload as Record<string, unknown>).email
     : null;
+  const roleValue = payload && typeof payload === "object"
+    ? (payload as Record<string, unknown>).role
+    : undefined;
+  if (roleValue !== undefined && roleValue !== "manager" && roleValue !== "accountant") {
+    return Response.json({ error: "Choose Manager or Accountant to create an account." }, { status: 400 });
+  }
   if (typeof emailValue !== "string" || !isValidEmail(emailValue.trim())) {
     return Response.json({ error: "Enter a valid email address." }, { status: 400 });
   }
 
+  const requestedRole = roleValue as RegistrationRole | undefined;
   const email = normalizeEmail(emailValue);
   const emailLimit = checkRateLimit("manager-otp-email", email, 8, 15 * 60 * 1000);
   if (!emailLimit.allowed) {
@@ -48,10 +75,40 @@ export async function POST(request: Request) {
     console.error("Could not bootstrap the initial manager administrator:", bootstrap.error);
   }
 
+  if (requestedRole === "manager") {
+    const accountRole = await getManagerAccountRole(adminClient, email);
+    if (accountRole.error) {
+      console.error("Could not verify the manager registration account:", accountRole.error);
+      return Response.json({ error: "Could not verify manager registration. Please try again." }, { status: 500 });
+    }
+
+    if (accountRole.role !== "manager" && accountRole.role !== "platform_admin") {
+      const checkoutToken = getRequestCookie(request, CHECKOUT_CLAIM_COOKIE_NAME);
+      if (!isValidCheckoutClaimToken(checkoutToken)) {
+        return Response.json({ error: "Complete a manager subscription checkout before creating a manager account." }, { status: 403 });
+      }
+
+      const { data: checkout, error: checkoutError } = await adminClient
+        .from("workspace_subscriptions")
+        .select("checkout_id")
+        .eq("claim_token_hash", hashCheckoutClaimToken(checkoutToken))
+        .eq("is_active", true)
+        .gt("expires_at", new Date().toISOString())
+        .maybeSingle();
+      if (checkoutError) {
+        console.error("Could not verify the manager's paid checkout:", checkoutError);
+        return Response.json({ error: "Could not verify the manager subscription. Please try again." }, { status: 500 });
+      }
+      if (!checkout) {
+        return Response.json({ error: "The manager subscription payment is not verified yet." }, { status: 403 });
+      }
+    }
+  }
+
   const authClient = createAuthClient(config);
   const { error } = await authClient.auth.signInWithOtp({
     email,
-    options: { shouldCreateUser: true },
+    options: { shouldCreateUser: requestedRole !== undefined },
   });
   if (error) {
     console.error("Supabase could not send a manager email code:", error);
@@ -81,5 +138,13 @@ export async function POST(request: Request) {
     }, { status: 502 });
   }
 
-  return genericResponse();
+  const response = NextResponse.json({
+    message: "A six-digit code has been requested. Check your inbox and spam folder.",
+  });
+  if (requestedRole) {
+    setPendingRegistrationRoleCookie(response, email, requestedRole, config.serviceRoleKey);
+  } else {
+    clearPendingRegistrationRoleCookie(response);
+  }
+  return response;
 }

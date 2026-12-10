@@ -1,7 +1,21 @@
-import { createAuthClient, createAdminClient, getServerConfig, getAuthenticatedAccountAccess, isValidEmail, normalizeEmail, registerManagerSession } from "@/lib/manager-auth-server";
+import {
+  createAuthClient,
+  createAdminClient,
+  getAuthenticatedAccountAccess,
+  getServerConfig,
+  isValidEmail,
+  normalizeEmail,
+  registerManagerSession,
+} from "@/lib/manager-auth-server";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 import { NextResponse } from "next/server";
-import { isSameOriginRequest, setAuthCookies } from "@/lib/auth-cookies";
+import { getRequestCookie, isSameOriginRequest, setAuthCookies } from "@/lib/auth-cookies";
+import { clearPendingRegistrationRoleCookie, getPendingRegistrationRole } from "@/lib/auth-registration";
+import {
+  CHECKOUT_CLAIM_COOKIE_NAME,
+  hashCheckoutClaimToken,
+  isValidCheckoutClaimToken,
+} from "@/lib/checkout-claim";
 
 export async function POST(request: Request) {
   if (!isSameOriginRequest(request)) {
@@ -28,13 +42,11 @@ export async function POST(request: Request) {
     : {};
   const emailValue = requestData.email;
   const tokenValue = requestData.token;
-  const requestedRole = requestData.role ?? "manager";
   if (
     typeof emailValue !== "string"
     || !isValidEmail(emailValue.trim())
     || typeof tokenValue !== "string"
     || !/^\d{6}$/.test(tokenValue)
-    || (requestedRole !== "manager" && requestedRole !== "accountant")
   ) {
     return Response.json({ error: "Enter a valid email and six-digit code." }, { status: 400 });
   }
@@ -77,36 +89,67 @@ export async function POST(request: Request) {
     console.error("Could not recheck the account role after verification:", currentAccess.error);
     return Response.json({ error: "Could not verify access. Please try again later." }, { status: 500 });
   }
-  if (
-    currentAccess.role
-    && currentAccess.role !== requestedRole
-    && !(requestedRole === "manager" && currentAccess.role === "platform_admin")
-  ) {
+  const registrationRole = currentAccess.role
+    ? null
+    : getPendingRegistrationRole(request, email, config.serviceRoleKey);
+  if (!currentAccess.role && !registrationRole) {
     return Response.json({
-      error: currentAccess.role === "accountant"
-        ? "This account is registered as an accountant. Choose Accountant to continue."
-        : "This account is registered as a manager. Choose Manager to continue.",
+      error: "Choose Manager or Accountant from Get started before verifying a new account.",
     }, { status: 409 });
   }
 
-  let role: "manager" | "accountant" | "platform_admin" = currentAccess.role ?? requestedRole;
-  if (role !== "platform_admin") {
+  let role: "manager" | "accountant" | "platform_admin" =
+    currentAccess.role ?? registrationRole ?? "accountant";
+  if (!currentAccess.role && role !== "platform_admin") {
+    let checkoutTokenHash: string | null = null;
+    if (role === "manager") {
+      const checkoutToken = getRequestCookie(request, CHECKOUT_CLAIM_COOKIE_NAME);
+      if (!isValidCheckoutClaimToken(checkoutToken)) {
+        return Response.json({ error: "Complete a manager subscription checkout before creating a manager account." }, { status: 403 });
+      }
+      checkoutTokenHash = hashCheckoutClaimToken(checkoutToken);
+      const { data: checkout, error: checkoutError } = await adminClient
+        .from("workspace_subscriptions")
+        .select("checkout_id")
+        .eq("claim_token_hash", checkoutTokenHash)
+        .eq("is_active", true)
+        .gt("expires_at", new Date().toISOString())
+        .maybeSingle();
+      if (checkoutError) {
+        console.error("Could not verify the manager's paid checkout:", checkoutError);
+        return Response.json({ error: "Could not verify the manager subscription. Please try again." }, { status: 500 });
+      }
+      if (!checkout) {
+        return Response.json({ error: "The manager subscription payment is not verified yet." }, { status: 403 });
+      }
+    }
+
     const registration = await adminClient.rpc(
-      requestedRole === "manager" ? "register_manager_account" : "register_accountant_account",
-      { p_user_id: data.user.id, p_email: email },
+      role === "manager" ? "register_manager_account" : "register_accountant_account",
+      role === "manager"
+        ? { p_user_id: data.user.id, p_email: email, p_checkout_token_hash: checkoutTokenHash }
+        : { p_user_id: data.user.id, p_email: email },
     );
     if (registration.error) {
       console.error("Could not register the verified account role:", registration.error);
       return Response.json({
-        error: requestedRole === "accountant"
+        error: role === "accountant"
           ? "Could not prepare your accountant account. Please try again."
           : "Could not create your workspace account. Please try again.",
       }, { status: 403 });
     }
-    role = requestedRole;
   }
 
-  if (role === "manager") {
+  const accountAccess = currentAccess.role
+    ? currentAccess
+    : await getAuthenticatedAccountAccess(adminClient, data.user.id, email);
+  if (accountAccess.error) {
+    console.error("Could not load the registered account permissions:", accountAccess.error);
+    return Response.json({ error: "Could not verify access. Please try again later." }, { status: 500 });
+  }
+  role = accountAccess.role ?? role;
+
+  if (accountAccess.roles.includes("manager")) {
     const managerSession = await registerManagerSession(adminClient, data.user.id, data.session.access_token);
     if (managerSession.error) {
       console.error("Could not register the verified manager session:", managerSession.error);
@@ -115,9 +158,16 @@ export async function POST(request: Request) {
   }
 
   const response = NextResponse.json(
-    { accessToken: data.session.access_token },
+    {
+      accessToken: data.session.access_token,
+      role,
+      roles: accountAccess.roles,
+      workspaces: accountAccess.workspaces,
+      workspaceManagerId: accountAccess.workspaceManagerId,
+    },
     { headers: { "Cache-Control": "no-store" } },
   );
   setAuthCookies(response, data.session);
+  clearPendingRegistrationRoleCookie(response);
   return response;
 }

@@ -10,14 +10,26 @@ type RequestAuthContext = {
   adminClient: SupabaseClient;
   accessToken: string;
   role: "platform_admin" | "manager" | "accountant" | null;
+  roles: Array<"platform_admin" | "manager" | "accountant">;
   workspaceManagerId: string | null;
+  workspaces: WorkspaceAccessSummary[];
   sessionId: string | null;
   user: User;
 };
 
+export type WorkspaceAccessSummary = {
+  managerId: string;
+  name: string;
+  role: "manager" | "accountant";
+  plan: "starter" | "pro" | null;
+  hasTeamAccess: boolean;
+};
+
 export type AuthenticatedAccountAccess = {
   role: "platform_admin" | "manager" | "accountant" | null;
+  roles: Array<"platform_admin" | "manager" | "accountant">;
   workspaceManagerId: string | null;
+  workspaces: WorkspaceAccessSummary[];
   error: Error | null;
 };
 
@@ -81,7 +93,9 @@ export function createAuthClient(config: ServerConfig) {
   });
 }
 
-export async function getRequestAuthContext(request: Request) {
+export async function getRequestAuthContext(
+  request: Request,
+): Promise<{ response: Response } | { context: RequestAuthContext }> {
   const config = getServerConfig();
   if (!config) {
     return { response: Response.json({ error: "Authentication is not configured on the server." }, { status: 500 }) };
@@ -102,13 +116,13 @@ export async function getRequestAuthContext(request: Request) {
   const sessionId = getSessionIdFromAccessToken(accessToken);
   const accountAccess = user.email
     ? await getAuthenticatedAccountAccess(adminClient, user.id, user.email)
-    : { role: null, workspaceManagerId: null, error: null };
+    : { role: null, roles: [], workspaceManagerId: null, workspaces: [], error: null };
   if (accountAccess.error) {
     console.error("Could not check the authenticated account role:", accountAccess.error);
     return { response: Response.json({ error: "Could not verify access." }, { status: 500 }) };
   }
 
-  if (accountAccess.role === "manager") {
+  if (accountAccess.roles.includes("manager")) {
     const sessionState = await getManagerSessionState(adminClient, user.id, sessionId);
     if (sessionState.error) {
       console.error("Could not check the authenticated manager session:", sessionState.error);
@@ -116,15 +130,33 @@ export async function getRequestAuthContext(request: Request) {
     }
     if (!sessionState.active) {
       return { response: Response.json({ error: "The manager session was revoked." }, { status: 401 }) };
+    }
   }
+
+  const url = new URL(request.url);
+  const requestedManagerId = request.headers.get("x-workspace-id")?.trim()
+    || url.searchParams.get("workspaceId")?.trim()
+    || null;
+  const selectedWorkspace = requestedManagerId
+    ? accountAccess.workspaces.find((workspace) => workspace.managerId === requestedManagerId)
+    : null;
+  if (requestedManagerId && !selectedWorkspace) {
+    return { response: Response.json({ error: "You are not a member of that workspace." }, { status: 403 }) };
   }
+  const defaultWorkspace = accountAccess.workspaces.find((workspace) => workspace.role === "manager")
+    ?? accountAccess.workspaces[0]
+    ?? null;
+  const activeWorkspace = selectedWorkspace ?? defaultWorkspace;
+  const activeRole: RequestAuthContext["role"] = activeWorkspace?.role ?? accountAccess.role;
 
   return {
     context: {
       adminClient,
       accessToken,
-      role: accountAccess.role,
-      workspaceManagerId: accountAccess.workspaceManagerId,
+      role: activeRole,
+      roles: accountAccess.roles,
+      workspaceManagerId: activeWorkspace?.managerId ?? accountAccess.workspaceManagerId,
+      workspaces: accountAccess.workspaces,
       sessionId,
       user,
     } satisfies RequestAuthContext,
@@ -237,36 +269,105 @@ export async function getAuthenticatedAccountAccess(
   userId: string,
   email: string,
 ): Promise<AuthenticatedAccountAccess> {
-  const { data: profile, error: profileError } = await adminClient
-    .from("profiles")
-    .select("role")
-    .eq("id", userId)
-    .maybeSingle();
-  if (profileError) return { role: null, workspaceManagerId: null, error: profileError };
+  const [profileResult, adminResult, managerResult, membershipResult] = await Promise.all([
+    adminClient.from("profiles").select("role").eq("id", userId).maybeSingle(),
+    isPlatformAdmin(adminClient, email),
+    adminClient.from("manager_email_allowlist").select("email").eq("email", normalizeEmail(email)).maybeSingle(),
+    adminClient.from("workspace_members").select("manager_id").eq("user_id", userId),
+  ]);
+  if (profileResult.error) {
+    return { role: null, roles: [], workspaceManagerId: null, workspaces: [], error: profileResult.error };
+  }
+  if (adminResult.error) {
+    return { role: null, roles: [], workspaceManagerId: null, workspaces: [], error: adminResult.error };
+  }
+  if (managerResult.error) {
+    return { role: null, roles: [], workspaceManagerId: null, workspaces: [], error: managerResult.error };
+  }
+  if (membershipResult.error) {
+    return { role: null, roles: [], workspaceManagerId: null, workspaces: [], error: membershipResult.error };
+  }
 
-  if (profile?.role === "accountant") {
-    const { data: membership, error: membershipError } = await adminClient
-      .from("workspace_members")
-      .select("manager_id")
-      .eq("user_id", userId)
-      .maybeSingle();
-    if (membershipError) return { role: null, workspaceManagerId: null, error: membershipError };
-    return {
+  const hasManagerRole = Boolean(managerResult.data);
+  const hasAdminRole = adminResult.allowed;
+  const memberships = membershipResult.data ?? [];
+  const hasAccountantRole = profileResult.data?.role === "accountant" || memberships.length > 0;
+  const roles: AuthenticatedAccountAccess["roles"] = [];
+  if (hasAdminRole) roles.push("platform_admin");
+  if (hasManagerRole) roles.push("manager");
+  if (hasAccountantRole) roles.push("accountant");
+
+  const managerIds = Array.from(new Set([
+    ...(hasManagerRole ? [userId] : []),
+    ...memberships.map((membership) => membership.manager_id),
+  ]));
+  const [managerRowsResult, subscriptionRowsResult] = managerIds.length
+    ? await Promise.all([
+      adminClient.from("managers").select("user_id, name").in("user_id", managerIds),
+      adminClient
+        .from("workspace_subscriptions")
+        .select("manager_id, plan, is_active, expires_at, created_at")
+        .in("manager_id", managerIds)
+        .eq("is_active", true)
+        .gt("expires_at", new Date().toISOString())
+        .order("created_at", { ascending: false }),
+    ])
+    : [{ data: [], error: null }, { data: [], error: null }];
+  if (managerRowsResult.error) {
+    return { role: null, roles, workspaceManagerId: null, workspaces: [], error: managerRowsResult.error };
+  }
+  if (subscriptionRowsResult.error) {
+    return { role: null, roles, workspaceManagerId: null, workspaces: [], error: subscriptionRowsResult.error };
+  }
+
+  const managerNames = new Map<string, string>(
+    (managerRowsResult.data ?? []).map((manager) => [manager.user_id, manager.name || "Manager workspace"]),
+  );
+  const activePlans = new Map<string, "starter" | "pro">();
+  for (const subscription of subscriptionRowsResult.data ?? []) {
+    if (
+      typeof subscription.manager_id === "string"
+      && (subscription.plan === "starter" || subscription.plan === "pro")
+      && !activePlans.has(subscription.manager_id)
+    ) {
+      activePlans.set(subscription.manager_id, subscription.plan);
+    }
+  }
+
+  const workspaces: WorkspaceAccessSummary[] = [];
+  if (hasManagerRole && managerNames.has(userId)) {
+    const plan = activePlans.get(userId) ?? null;
+    workspaces.push({
+      managerId: userId,
+      name: managerNames.get(userId) ?? "Manager workspace",
+      role: "manager",
+      plan,
+      hasTeamAccess: plan === "pro",
+    });
+  }
+  for (const membership of memberships) {
+    const managerId = membership.manager_id;
+    const plan = activePlans.get(managerId) ?? null;
+    workspaces.push({
+      managerId,
+      name: managerNames.get(managerId) ?? "Manager workspace",
       role: "accountant",
-      workspaceManagerId: membership?.manager_id ?? null,
-      error: null,
-    };
+      plan,
+      hasTeamAccess: plan === "pro",
+    });
   }
 
-  const managerAccess = await getManagerAccountRole(adminClient, email);
-  if (managerAccess.error) {
-    return { role: null, workspaceManagerId: null, error: managerAccess.error };
-  }
-  return {
-    role: managerAccess.role,
-    workspaceManagerId: managerAccess.role === "manager" ? userId : null,
-    error: null,
-  };
+  const role = roles.includes("platform_admin")
+    ? "platform_admin"
+    : workspaces.some((workspace) => workspace.role === "manager")
+      ? "manager"
+      : roles.includes("accountant")
+        ? "accountant"
+        : roles.includes("manager") ? "manager" : null;
+  const workspaceManagerId = workspaces.find((workspace) => workspace.role === "manager")?.managerId
+    ?? workspaces[0]?.managerId
+    ?? null;
+  return { role, roles, workspaceManagerId, workspaces, error: null };
 }
 
 export async function isPlatformAdmin(adminClient: SupabaseClient, email: string) {
