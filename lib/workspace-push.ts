@@ -1,0 +1,111 @@
+import { createHash } from "node:crypto";
+import type { SupabaseClient } from "@supabase/supabase-js";
+import { sendNotification, setVapidDetails, WebPushError, type PushSubscription } from "web-push";
+
+type WorkspaceNotification = {
+  id: string;
+  recipient_id: string;
+  title: string;
+  message: string;
+  related_message_id?: string | null;
+  related_file_id?: string | null;
+};
+
+type PushSubscriptionRow = {
+  id: string;
+  user_id: string;
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+};
+
+function getVapidConfiguration() {
+  const publicKey = process.env.WEB_PUSH_VAPID_PUBLIC_KEY?.trim();
+  const privateKey = process.env.WEB_PUSH_VAPID_PRIVATE_KEY?.trim();
+  const subject = process.env.WEB_PUSH_VAPID_SUBJECT?.trim();
+  return publicKey && privateKey && subject ? { publicKey, privateKey, subject } : null;
+}
+
+export function getWebPushPublicKey() {
+  const vapid = getVapidConfiguration();
+  if (!vapid) return null;
+  try {
+    setVapidDetails(vapid.subject, vapid.publicKey, vapid.privateKey);
+    return vapid.publicKey;
+  } catch (configurationError: unknown) {
+    console.error("Web Push VAPID configuration is invalid:", configurationError);
+    return null;
+  }
+}
+
+export async function sendWorkspacePushNotifications(
+  adminClient: SupabaseClient,
+  managerId: string,
+  notifications: WorkspaceNotification[],
+) {
+  if (!notifications.length) return;
+  const vapid = getVapidConfiguration();
+  if (!vapid) {
+    console.warn("Web Push is not configured; workspace notifications remain available in-app.");
+    return;
+  }
+
+  const recipientIds = Array.from(new Set(notifications.map((notification) => notification.recipient_id)));
+  const { data: subscriptions, error } = await adminClient
+    .from("workspace_push_subscriptions")
+    .select("id, user_id, endpoint, p256dh, auth")
+    .eq("manager_id", managerId)
+    .in("user_id", recipientIds);
+  if (error) {
+    console.error("Could not load workspace push subscriptions:", error);
+    return;
+  }
+
+  try {
+    setVapidDetails(vapid.subject, vapid.publicKey, vapid.privateKey);
+  } catch (configurationError: unknown) {
+    console.error("Web Push VAPID configuration is invalid:", configurationError);
+    return;
+  }
+  const subscriptionsByUser = new Map<string, PushSubscriptionRow[]>();
+  for (const subscription of (subscriptions ?? []) as PushSubscriptionRow[]) {
+    const userSubscriptions = subscriptionsByUser.get(subscription.user_id) ?? [];
+    userSubscriptions.push(subscription);
+    subscriptionsByUser.set(subscription.user_id, userSubscriptions);
+  }
+
+  const deliveries = notifications.flatMap((notification) =>
+    (subscriptionsByUser.get(notification.recipient_id) ?? []).map(async (subscription) => {
+      const browserSubscription: PushSubscription = {
+        endpoint: subscription.endpoint,
+        keys: { p256dh: subscription.p256dh, auth: subscription.auth },
+      };
+      const targetId = notification.related_message_id ?? notification.related_file_id;
+      const targetParam = notification.related_message_id
+        ? "messageId"
+        : notification.related_file_id ? "fileId" : null;
+      const url = new URLSearchParams({ workspaceId: managerId });
+      if (targetId && targetParam) url.set(targetParam, targetId);
+      const tag = createHash("sha256").update(notification.id).digest("hex").slice(0, 24);
+      try {
+        await sendNotification(browserSubscription, JSON.stringify({
+          title: notification.title,
+          body: notification.message,
+          url: `/accountant?${url.toString()}`,
+          tag,
+        }));
+      } catch (pushError: unknown) {
+        if (pushError instanceof WebPushError && (pushError.statusCode === 404 || pushError.statusCode === 410)) {
+          const { error: deleteError } = await adminClient
+            .from("workspace_push_subscriptions")
+            .delete()
+            .eq("id", subscription.id);
+          if (deleteError) console.error("Could not remove an expired workspace push subscription:", deleteError);
+          return;
+        }
+        console.error("Could not deliver a workspace push notification:", pushError);
+      }
+    }),
+  );
+  await Promise.all(deliveries);
+}

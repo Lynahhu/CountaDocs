@@ -1,5 +1,6 @@
 import { checkRateLimit } from "@/lib/rate-limit";
 import { getWorkspaceTeamContext } from "@/lib/workspace-team-server";
+import { sendWorkspacePushNotifications } from "@/lib/workspace-push";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -60,6 +61,17 @@ export async function POST(request: Request) {
     .single();
   if (error) return databaseErrorResponse("send", error);
   if (!data) return Response.json({ error: "The database did not confirm the message." }, { status: 502 });
+
+  const { data: notifications, error: notificationError } = await adminClient
+    .from("workspace_notifications")
+    .select("id, recipient_id, title, message, related_message_id, related_file_id")
+    .eq("manager_id", managerId)
+    .eq("related_message_id", data.id);
+  if (notificationError) {
+    console.error("Could not load recipients for workspace message push notifications:", notificationError);
+  } else {
+    await sendWorkspacePushNotifications(adminClient, managerId, notifications ?? []);
+  }
 
   const { data: profile, error: profileError } = await adminClient
     .from("profiles")

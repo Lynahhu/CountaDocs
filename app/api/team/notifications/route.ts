@@ -52,6 +52,8 @@ export async function PATCH(request: Request) {
     notificationType !== undefined
     && notificationType !== "message"
     && notificationType !== "nudge"
+    && notificationType !== "reminder"
+    && notificationType !== "update"
     && notificationType !== "file"
   ) {
     return Response.json({ error: "A valid notification type is required." }, { status: 400 });

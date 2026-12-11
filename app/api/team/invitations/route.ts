@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomInt } from "node:crypto";
 import { checkRateLimit } from "@/lib/rate-limit";
 import { resolveTrustedOrigin } from "@/lib/security";
 import { getWorkspaceTeamContext } from "@/lib/workspace-team-server";
@@ -47,7 +47,7 @@ export async function POST(request: Request) {
     );
   }
 
-  const code = randomBytes(10).toString("hex").toUpperCase();
+  const code = randomInt(0, 100_000_000).toString().padStart(8, "0");
   const tokenHash = createHash("sha256").update(code, "utf8").digest("hex");
   const expiresAt = new Date(Date.now() + invitationDaysValid * 24 * 60 * 60 * 1000).toISOString();
   const { data, error } = await adminClient

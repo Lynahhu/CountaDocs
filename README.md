@@ -56,6 +56,9 @@ The deadline status becomes **Overdue** when the deadline passes without an uplo
    18. `supabase/migrations/20261211000001_replace_oldest_pinned_message.sql` adds the atomic operation used to confirm and replace the oldest pin when all three slots are occupied.
    19. `supabase/migrations/20261212000000_pinned_message_system_events.sql` adds durable conversation events and records them atomically with pin changes.
    20. `supabase/migrations/20261213000000_pin_only_system_events.sql` stops creating unpin events; the website displays only pin notifications.
+   21. `supabase/migrations/20261214000000_manager_accountants.sql` adds the shared Manager/Accountant workspace, invitations, messages, files and in-app notifications.
+   22. `supabase/migrations/20261215000000_secure_roles_memberships_and_subscriptions.sql` links subscriptions to Managers, supports multiple workspace memberships and applies the matching role/access policies.
+   23. `supabase/migrations/20261216000000_accountant_push_notifications.sql` adds server-managed browser push subscriptions and reminder/update notification types.
 
    If the website reports that `public.clients` cannot be found, the migrations were run in a different Supabase project from the one configured in `.env.local`. Use the same project everywhere.
 

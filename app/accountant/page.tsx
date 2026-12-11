@@ -26,6 +26,12 @@ export default function AccountantPage() {
   const [invite] = useState(() =>
     typeof window === "undefined" ? "" : new URLSearchParams(window.location.search).get("invite") ?? ""
   );
+  const [focusMessageId] = useState(() =>
+    typeof window === "undefined" ? "" : new URLSearchParams(window.location.search).get("messageId") ?? ""
+  );
+  const [focusFileId] = useState(() =>
+    typeof window === "undefined" ? "" : new URLSearchParams(window.location.search).get("fileId") ?? ""
+  );
   const [workspaces, setWorkspaces] = useState<WorkspaceOption[]>([]);
   const [workspaceId, setWorkspaceId] = useState<string | null>(null);
   const [workspaceRole, setWorkspaceRole] = useState<"manager" | "accountant">("accountant");
@@ -275,6 +281,8 @@ export default function AccountantPage() {
             accessToken={accessToken}
             joinOnly={joinOnly}
             onWorkspaceJoined={handleWorkspaceJoined}
+            focusFileId={focusFileId}
+            focusMessageId={focusMessageId}
             role={workspaceRole}
             workspaceId={workspaceId}
           />

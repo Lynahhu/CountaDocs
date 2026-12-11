@@ -1624,7 +1624,7 @@ h1, h2, h3, p { margin-top: 0; }
 .team-member-count { padding: 8px 11px; border-radius: 20px; color: #27654e; background: #eaf6f0; font-size: 11px; font-weight: 650; white-space: nowrap; }
 .team-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 14px; }
 .team-card { min-width: 0; overflow: hidden; padding: 18px; border: 1px solid #dfece4; border-radius: 10px; background: #f2f8f4; }
-.team-invitation-card, .team-messages-card, .team-files-card { grid-column: 1 / -1; }
+.team-invitation-card, .team-messages-card, .team-files-card, .team-settings-card { grid-column: 1 / -1; }
 .team-card-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 13px; }
 .team-card-heading h2 { margin: 0 0 5px; color: #23332b; font-size: 17px; font-weight: 650; }
 .team-card-heading p { margin: 0; color: #7c8982; font-size: 11px; line-height: 1.5; }
@@ -1655,6 +1655,17 @@ h1, h2, h3, p { margin-top: 0; }
 .team-read-status { display: block; margin-top: 6px; text-align: right; }
 .team-compose, .team-nudge-form { display: grid; justify-items: end; gap: 9px; }
 .team-compose textarea, .team-nudge-form textarea { width: 100%; min-height: 64px; padding: 10px 11px; border: 1px solid #dce8df; border-radius: 7px; color: #35413c; background: #fff; font: inherit; font-size: 11px; resize: vertical; }
+.team-nudge-controls { display: grid; width: 100%; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.team-nudge-controls select { min-width: 0; height: 38px; padding: 0 10px; border: 1px solid #dce8df; border-radius: 7px; color: #35413c; background: #fff; font: inherit; font-size: 11px; }
+.team-settings-grid { display: grid; gap: 10px; }
+.team-settings-summary, .team-setting-option { display: flex; min-width: 0; align-items: center; justify-content: space-between; gap: 12px; padding: 11px 12px; border: 1px solid #e0ebe3; border-radius: 8px; background: #fff; }
+.team-settings-summary { justify-content: flex-start; flex-wrap: wrap; }
+.team-settings-summary strong, .team-setting-option strong { color: #35413c; font-size: 11px; }
+.team-settings-summary span, .team-setting-option small { color: #7c8982; font-size: 10px; line-height: 1.5; }
+.team-setting-option > span { display: grid; gap: 3px; }
+.team-setting-option input[type="checkbox"] { width: 18px; height: 18px; accent-color: #1e6543; }
+.team-setting-sound > div { display: flex; align-items: center; gap: 8px; }
+.team-setting-push .secondary-button { flex: 0 0 auto; }
 .team-files-card .team-card-heading { align-items: center; }
 .team-file-picker { position: relative; overflow: hidden; }
 .team-file-picker input { position: absolute; width: 1px; height: 1px; opacity: 0; }
@@ -1682,11 +1693,14 @@ h1, h2, h3, p { margin-top: 0; }
 .team-camera video { width: min(100%, 360px); max-height: 300px; border-radius: 8px; background: #15241b; object-fit: cover; }
 @media (max-width: 700px) {
   .team-grid { grid-template-columns: minmax(0, 1fr); }
-  .team-invitation-card, .team-messages-card, .team-files-card { grid-column: auto; }
+  .team-invitation-card, .team-messages-card, .team-files-card, .team-settings-card { grid-column: auto; }
   .team-card { padding: 14px; }
   .team-card-heading { flex-wrap: wrap; }
   .team-heading { align-items: flex-start; }
   .team-heading-actions { flex-wrap: wrap; justify-content: flex-end; }
+  .team-setting-option { align-items: flex-start; flex-direction: column; }
+  .team-setting-sound > div { flex-wrap: wrap; }
+  .team-nudge-controls { grid-template-columns: minmax(0, 1fr); }
   .workspace-switcher-option { align-items: flex-start; flex-direction: column; }
   .team-new-invitation { flex-wrap: wrap; }
   .team-heading h1 { font-size: 24px; }

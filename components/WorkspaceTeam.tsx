@@ -40,7 +40,7 @@ type TeamFile = {
 type TeamNotification = {
   id: string;
   sender_id: string;
-  type: "message" | "nudge" | "file";
+  type: "message" | "nudge" | "reminder" | "update" | "file";
   title: string;
   message: string;
   related_message_id: string | null;
@@ -113,6 +113,17 @@ function formatFileSize(size: number) {
     : `${(size / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+function decodeVapidPublicKey(value: string) {
+  const normalized = value.replace(/-/g, "+").replace(/_/g, "/");
+  const decoded = window.atob(normalized.padEnd(Math.ceil(normalized.length / 4) * 4, "="));
+  const buffer = new ArrayBuffer(decoded.length);
+  const bytes = new Uint8Array(buffer);
+  for (let index = 0; index < decoded.length; index += 1) {
+    bytes[index] = decoded.charCodeAt(index);
+  }
+  return buffer;
+}
+
 export default function WorkspaceTeam({
   role,
   accessToken: initialAccessToken,
@@ -146,9 +157,38 @@ export default function WorkspaceTeam({
   const [messageDraft, setMessageDraft] = useState("");
   const [nudgeDraft, setNudgeDraft] = useState("");
   const [nudgeNotice, setNudgeNotice] = useState("");
+  const [notificationType, setNotificationType] = useState<"nudge" | "reminder" | "update">("nudge");
+  const [notificationRecipientId, setNotificationRecipientId] = useState("");
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
   const [cameraActive, setCameraActive] = useState(false);
   const [joinAnotherOpen, setJoinAnotherOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [soundEnabled, setSoundEnabled] = useState(() => {
+    if (typeof window === "undefined") return false;
+    try {
+      return window.localStorage.getItem("countadocs-workspace-sound-enabled") === "true";
+    } catch (storageError: unknown) {
+      console.warn("Could not load the workspace notification sound setting:", storageError);
+      return false;
+    }
+  });
+  const [customSound, setCustomSound] = useState(() => {
+    if (typeof window === "undefined") return "";
+    try {
+      return window.localStorage.getItem("countadocs-workspace-custom-sound") ?? "";
+    } catch (storageError: unknown) {
+      console.warn("Could not load the custom workspace notification sound:", storageError);
+      return "";
+    }
+  });
+  const [pushAvailable, setPushAvailable] = useState(false);
+  const [pushEnabled, setPushEnabled] = useState(false);
+  const [pushPublicKey, setPushPublicKey] = useState("");
+  const [pushEndpoint, setPushEndpoint] = useState("");
+  const [pushBusy, setPushBusy] = useState(false);
+  const [pushError, setPushError] = useState("");
+  const seenNotificationIdsRef = useRef(new Set<string>());
+  const notificationHistoryInitializedRef = useRef(false);
   const cameraStreamRef = useRef<MediaStream | null>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const autoJoinAttemptedRef = useRef(false);
@@ -364,6 +404,78 @@ export default function WorkspaceTeam({
     cameraStreamRef.current?.getTracks().forEach((track) => track.stop());
   }, []);
 
+  useEffect(() => {
+    if (loading) return;
+    const incomingNotifications: TeamNotification[] = [];
+    for (const notification of notifications) {
+      if (!seenNotificationIdsRef.current.has(notification.id)) {
+        seenNotificationIdsRef.current.add(notification.id);
+        if (notificationHistoryInitializedRef.current) incomingNotifications.push(notification);
+      }
+    }
+    if (!notificationHistoryInitializedRef.current) {
+      notificationHistoryInitializedRef.current = true;
+      return;
+    }
+    if (!soundEnabled || incomingNotifications.length === 0) return;
+
+    if (customSound) {
+      const audio = new Audio(customSound);
+      void audio.play().catch((audioError: unknown) => {
+        console.warn("The browser blocked the workspace notification sound:", audioError);
+      });
+      return;
+    }
+
+    try {
+      const context = new AudioContext();
+      const oscillator = context.createOscillator();
+      const gain = context.createGain();
+      oscillator.frequency.value = 740;
+      gain.gain.value = 0.06;
+      oscillator.connect(gain);
+      gain.connect(context.destination);
+      oscillator.start();
+      oscillator.stop(context.currentTime + 0.14);
+      oscillator.onended = () => void context.close();
+    } catch (soundError: unknown) {
+      console.warn("Could not play the workspace notification sound:", soundError);
+    }
+  }, [customSound, loading, notifications, soundEnabled]);
+
+  useEffect(() => {
+    if (!settingsOpen || !team?.joined || !team.workspace?.id || !accessToken) return;
+    let active = true;
+    void fetch("/api/team/push-subscriptions", {
+      cache: "no-store",
+      headers: workspaceHeaders,
+    }).then(async (response) => {
+      const result = await response.json() as {
+        pushAvailable?: boolean;
+        vapidPublicKey?: string | null;
+        endpoints?: string[];
+        error?: string;
+      };
+      if (!response.ok) throw new Error(result.error || "Could not load push notification settings.");
+      if (!active) return;
+      const registration = "serviceWorker" in navigator
+        ? await navigator.serviceWorker.getRegistration()
+        : undefined;
+      const subscription = await registration?.pushManager.getSubscription();
+      if (!active) return;
+      const endpoint = subscription?.endpoint ?? "";
+      setPushEnabled(Boolean(endpoint && result.endpoints?.includes(endpoint)));
+      setPushAvailable(Boolean(result.pushAvailable));
+      setPushPublicKey(result.vapidPublicKey ?? "");
+      setPushEndpoint(endpoint);
+    }).catch((settingsError: unknown) => {
+      if (active) setPushError(settingsError instanceof Error ? settingsError.message : "Could not load push notification settings.");
+    });
+    return () => {
+      active = false;
+    };
+  }, [accessToken, settingsOpen, team?.joined, team?.workspace?.id, workspaceHeaders]);
+
   async function createInvitation() {
     setWorking(true);
     setError("");
@@ -381,7 +493,7 @@ export default function WorkspaceTeam({
         margin: 2,
         width: 240,
       });
-      setInvitationCode(result.code.match(/.{1,4}/g)?.join("-") ?? result.code);
+      setInvitationCode(result.code);
       setInvitationQr(qr);
       await loadData();
     } catch (actionError: unknown) {
@@ -482,12 +594,16 @@ export default function WorkspaceTeam({
       const response = await fetch("/api/team/nudge", {
         method: "POST",
         headers: { "Content-Type": "application/json", ...workspaceHeaders },
-        body: JSON.stringify({ message }),
+        body: JSON.stringify({
+          message,
+          type: notificationType,
+          recipientId: notificationRecipientId || undefined,
+        }),
       });
       const result = await response.json() as { data?: { sentCount?: number }; error?: string };
       if (!response.ok) throw new Error(result.error || "Could not send the nudge.");
       setNudgeDraft("");
-      setNudgeNotice(`Nudge sent to ${result.data?.sentCount ?? 0} accountant(s).`);
+      setNudgeNotice(`Notification sent to ${result.data?.sentCount ?? 0} accountant(s).`);
       await loadData();
     } catch (actionError: unknown) {
       setError(actionError instanceof Error ? actionError.message : "Could not send the nudge.");
@@ -512,11 +628,97 @@ export default function WorkspaceTeam({
         ? `team-message-${notification.related_message_id}`
         : notification.related_file_id
           ? `team-file-${notification.related_file_id}`
+          : notification.type === "nudge" || notification.type === "reminder" || notification.type === "update"
+            ? "team-messages-card"
           : null;
       if (targetId) document.getElementById(targetId)?.scrollIntoView({ behavior: "smooth", block: "center" });
     } catch (actionError: unknown) {
       setError(actionError instanceof Error ? actionError.message : "Could not update notification status.");
     }
+  }
+
+  async function enablePushNotifications() {
+    if (pushBusy) return;
+    setPushBusy(true);
+    setPushError("");
+    try {
+      if (!pushAvailable || !pushPublicKey) {
+        throw new Error("Background push is not configured for this website yet.");
+      }
+      if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) {
+        throw new Error("This browser does not support background push notifications.");
+      }
+      const permission = Notification.permission === "granted"
+        ? "granted"
+        : await Notification.requestPermission();
+      if (permission !== "granted") {
+        throw new Error("Allow notifications in your browser settings to enable push.");
+      }
+      const registration = await navigator.serviceWorker.register("/sw.js");
+      const subscription = await registration.pushManager.getSubscription()
+        ?? await registration.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: decodeVapidPublicKey(pushPublicKey),
+        });
+      const response = await fetch("/api/team/push-subscriptions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...workspaceHeaders },
+        body: JSON.stringify({ subscription: subscription.toJSON() }),
+      });
+      const result = await response.json() as { enabled?: boolean; error?: string };
+      if (!response.ok || !result.enabled) throw new Error(result.error || "Could not enable push notifications.");
+      setPushEnabled(true);
+      setPushEndpoint(subscription.endpoint);
+    } catch (pushActionError: unknown) {
+      setPushError(pushActionError instanceof Error ? pushActionError.message : "Could not enable push notifications.");
+    } finally {
+      setPushBusy(false);
+    }
+  }
+
+  async function disablePushNotifications() {
+    if (pushBusy) return;
+    setPushBusy(true);
+    setPushError("");
+    try {
+      const response = await fetch("/api/team/push-subscriptions", {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json", ...workspaceHeaders },
+        body: JSON.stringify({ endpoint: pushEndpoint }),
+      });
+      const result = await response.json() as { error?: string };
+      if (!response.ok) throw new Error(result.error || "Could not disable push notifications.");
+      setPushEnabled(false);
+      setPushEndpoint("");
+    } catch (pushActionError: unknown) {
+      setPushError(pushActionError instanceof Error ? pushActionError.message : "Could not disable push notifications.");
+    } finally {
+      setPushBusy(false);
+    }
+  }
+
+  function saveCustomSound(file: File | undefined) {
+    if (!file) return;
+    if (!file.type.startsWith("audio/") || file.size < 1 || file.size > 512 * 1024) {
+      setPushError("Choose an audio file smaller than 512 KB.");
+      return;
+    }
+    const reader = new FileReader();
+    reader.onerror = () => setPushError("Could not read the selected notification sound.");
+    reader.onload = () => {
+      if (typeof reader.result !== "string") {
+        setPushError("The selected notification sound could not be saved.");
+        return;
+      }
+      try {
+        window.localStorage.setItem("countadocs-workspace-custom-sound", reader.result);
+        setCustomSound(reader.result);
+        setPushError("");
+      } catch (storageError: unknown) {
+        setPushError(storageError instanceof Error ? storageError.message : "Could not save the selected notification sound.");
+      }
+    };
+    reader.readAsDataURL(file);
   }
 
   async function copyInvitationCode() {
@@ -642,6 +844,10 @@ export default function WorkspaceTeam({
   const activeInvitations = (team?.invitations ?? []).filter(isActiveInvitation);
   const unreadNotifications = notifications.filter((notification) => !notification.is_read).length;
   const currentUserId = team?.currentUserId;
+  const browserPushSupported = typeof window !== "undefined"
+    && "Notification" in window
+    && "PushManager" in window
+    && "serviceWorker" in navigator;
 
   if (loading) {
     return <section aria-busy="true" className="team-workspace"><p role="status">Loading workspace…</p></section>;
@@ -651,13 +857,13 @@ export default function WorkspaceTeam({
     return (
       <section className="team-workspace">
         <div className="team-heading">
-          <div><div className="date-eyebrow">ACCOUNTANT ACCESS</div><h1>Join a manager workspace</h1><p className="page-subtitle">Scan a manager invitation QR code or enter its code to join securely.</p></div>
+          <div><div className="date-eyebrow">ACCOUNTANT ACCESS</div><h1>Join a manager workspace</h1><p className="page-subtitle">Scan a manager invitation QR code or enter its 8-digit code to join securely.</p></div>
         </div>
         {error && <p className="team-error" role="alert">{error}</p>}
         {joinNotice && <p className="team-success" role="status">{joinNotice}</p>}
         <form className="team-card team-join-card" onSubmit={(event) => { event.preventDefault(); void joinWorkspace(); }}>
-          <label>Invitation code
-            <input autoComplete="off" onChange={(event) => setJoinCode(event.target.value)} placeholder="Enter code from your manager" value={joinCode} />
+          <label>8-digit workspace access code
+            <input autoComplete="off" inputMode="numeric" onChange={(event) => setJoinCode(event.target.value)} placeholder="Enter the code from your manager" value={joinCode} />
           </label>
           <div className="team-action-row">
             <button className="primary-button" disabled={working || !joinCode.trim()} type="submit">{working ? "Joining…" : "Join workspace"}</button>
@@ -688,6 +894,17 @@ export default function WorkspaceTeam({
               {joinAnotherOpen ? "Close invitation" : "Join another workspace"}
             </button>
           )}
+          <button
+            aria-expanded={settingsOpen}
+            className="secondary-button"
+            onClick={() => {
+              setPushError("");
+              setSettingsOpen((open) => !open);
+            }}
+            type="button"
+          >
+            {settingsOpen ? "Close settings" : "Settings"}
+          </button>
           <span className="team-member-count">{members.length} {members.length === 1 ? "member" : "members"}</span>
         </div>
       </div>
@@ -696,12 +913,87 @@ export default function WorkspaceTeam({
       {joinNotice && <p className="team-success" role="status">{joinNotice}</p>}
 
       <div className="team-grid">
+        {settingsOpen && (
+          <section aria-labelledby="team-settings-heading" className="team-card team-settings-card">
+            <div className="team-card-heading">
+              <div><h2 id="team-settings-heading">Account settings</h2><p>Notification preferences for this device and workspace.</p></div>
+            </div>
+            <div className="team-settings-grid">
+              <div className="team-settings-summary">
+                <strong>{team.workspace?.name ?? "Workspace"}</strong>
+                <span>Signed in as {role}</span>
+                <span>{members.length} workspace {members.length === 1 ? "member" : "members"}</span>
+              </div>
+              <label className="team-setting-option">
+                <span><strong>In-app notification sound</strong><small>Plays only while this website is open.</small></span>
+                <input
+                  checked={soundEnabled}
+                  onChange={(event) => {
+                    const enabled = event.target.checked;
+                    setSoundEnabled(enabled);
+                    try {
+                      window.localStorage.setItem("countadocs-workspace-sound-enabled", String(enabled));
+                    } catch (storageError: unknown) {
+                      setPushError(storageError instanceof Error ? storageError.message : "Could not save the sound setting.");
+                    }
+                  }}
+                  type="checkbox"
+                />
+              </label>
+              <div className="team-setting-option team-setting-sound">
+                <span><strong>Custom sound</strong><small>Choose an audio file up to 512 KB. Browser playback rules apply.</small></span>
+                <div>
+                  <label className="secondary-button team-file-picker">Choose sound<input accept="audio/*" onChange={(event) => { saveCustomSound(event.target.files?.[0]); event.currentTarget.value = ""; }} type="file" /></label>
+                  {customSound && (
+                    <button
+                      className="team-text-button"
+                      onClick={() => {
+                        try {
+                          window.localStorage.removeItem("countadocs-workspace-custom-sound");
+                          setCustomSound("");
+                          setPushError("");
+                        } catch (storageError: unknown) {
+                          setPushError(storageError instanceof Error ? storageError.message : "Could not remove the custom sound.");
+                        }
+                      }}
+                      type="button"
+                    >
+                      Use default sound
+                    </button>
+                  )}
+                </div>
+              </div>
+              <div className="team-setting-option team-setting-push">
+                <span>
+                  <strong>Browser push notifications</strong>
+                  <small>Receive workspace alerts when the website is closed, if your browser and device support it.</small>
+                </span>
+                {pushAvailable && browserPushSupported ? (
+                  <button
+                    className="secondary-button"
+                    disabled={pushBusy}
+                    onClick={() => void (pushEnabled ? disablePushNotifications() : enablePushNotifications())}
+                    type="button"
+                  >
+                    {pushBusy ? "Saving…" : pushEnabled ? "Disable for this workspace" : "Enable on this device"}
+                  </button>
+                ) : (
+                  <span className="team-muted">
+                    {browserPushSupported ? "Push service is not configured." : "This browser does not support background push."}
+                  </span>
+                )}
+              </div>
+              {pushError && <p className="team-error" role="alert">{pushError}</p>}
+            </div>
+          </section>
+        )}
+
         {role === "accountant" && joinAnotherOpen && (
           <section className="team-card team-join-card">
             <div className="team-card-heading"><div><h2>Join another workspace</h2><p>Use an invitation from another manager to add another authorized workspace.</p></div></div>
             <form onSubmit={(event) => { event.preventDefault(); void joinWorkspace(); }}>
-              <label>Invitation code
-                <input autoComplete="off" onChange={(event) => setJoinCode(event.target.value)} placeholder="Enter code from your manager" value={joinCode} />
+              <label>8-digit workspace access code
+                <input autoComplete="off" inputMode="numeric" onChange={(event) => setJoinCode(event.target.value)} placeholder="Enter the code from your manager" value={joinCode} />
               </label>
               <div className="team-action-row">
                 <button className="primary-button" disabled={working || !joinCode.trim()} type="submit">{working ? "Joining…" : "Join workspace"}</button>
@@ -715,7 +1007,7 @@ export default function WorkspaceTeam({
 
         {role === "manager" && (
           <section className="team-card team-invitation-card">
-            <div className="team-card-heading"><div><h2>Accountant invitations</h2><p>Codes expire after 7 days and allow up to 10 accountants to join.</p></div><button className="primary-button" disabled={working} onClick={() => void createInvitation()} type="button">{working ? "Working…" : "Generate invitation"}</button></div>
+            <div className="team-card-heading"><div><h2>Accountant invitations</h2><p>8-digit codes expire after 7 days and allow up to 10 accountants to join.</p></div><button className="primary-button" disabled={working} onClick={() => void createInvitation()} type="button">{working ? "Working…" : "Generate invitation"}</button></div>
             {invitationCode && (
               <div className="team-new-invitation">
                 {invitationQr && <Image alt="QR code for the accountant invitation" height={160} src={invitationQr} unoptimized width={160} />}
@@ -751,7 +1043,7 @@ export default function WorkspaceTeam({
           </section>
         )}
 
-        <section className="team-card team-messages-card">
+        <section className="team-card team-messages-card" id="team-messages-card">
           <div className="team-card-heading"><div><h2>Workspace messages</h2><p>One shared conversation for your team. {unreadNotifications > 0 ? `${unreadNotifications} unread notification(s).` : ""}</p></div></div>
           <div aria-live="polite" className="team-message-list">
             {messages.map((message) => {
@@ -778,7 +1070,22 @@ export default function WorkspaceTeam({
             <div className="team-card-heading"><div><h2>Send a nudge</h2><p>Send an immediate notification to every accountant in this workspace.</p></div></div>
             <form className="team-nudge-form" onSubmit={(event) => void sendNudge(event)}>
               <textarea maxLength={500} onChange={(event) => setNudgeDraft(event.target.value)} placeholder="Add a short message…" value={nudgeDraft} />
-              <button className="secondary-button" disabled={working || !nudgeDraft.trim()} type="submit">Send nudge</button>
+              <div className="team-nudge-controls">
+                <select onChange={(event) => setNotificationType(event.target.value as "nudge" | "reminder" | "update")} value={notificationType}>
+                  <option value="nudge">Nudge</option>
+                  <option value="reminder">Reminder</option>
+                  <option value="update">Important update</option>
+                </select>
+                <select onChange={(event) => setNotificationRecipientId(event.target.value)} value={notificationRecipientId}>
+                  <option value="">All accountants</option>
+                  {members.filter((member) => member.role === "accountant").map((member) => (
+                    <option key={member.userId} value={member.userId}>{member.name}</option>
+                  ))}
+                </select>
+              </div>
+              <button className="secondary-button" disabled={working || !nudgeDraft.trim()} type="submit">
+                {working ? "Sending…" : notificationType === "reminder" ? "Send reminder" : notificationType === "update" ? "Send update" : "Send nudge"}
+              </button>
             </form>
             {nudgeNotice && <p className="team-success" role="status">{nudgeNotice}</p>}
           </section>

@@ -34,8 +34,8 @@ export async function POST(request: Request) {
 
   const rawCode = isRecord(payload) && typeof payload.code === "string" ? payload.code : "";
   const code = rawCode.replace(/[\s-]/g, "").toUpperCase();
-  if (!/^[0-9A-F]{20}$/.test(code)) {
-    return Response.json({ error: "Enter a valid accountant invitation code." }, { status: 400 });
+  if (!/^(?:\d{8}|[0-9A-F]{20})$/.test(code)) {
+    return Response.json({ error: "Enter the 8-digit accountant invitation code." }, { status: 400 });
   }
 
   const tokenHash = createHash("sha256").update(code, "utf8").digest("hex");

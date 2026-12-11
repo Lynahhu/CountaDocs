@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { checkRateLimit } from "@/lib/rate-limit";
 import { getWorkspaceTeamContext } from "@/lib/workspace-team-server";
+import { sendWorkspacePushNotifications } from "@/lib/workspace-push";
 
 const bucketName = "accountant-workspace-files";
 const maximumFileBytes = 20 * 1024 * 1024;
@@ -117,6 +118,17 @@ export async function POST(request: Request) {
       console.error("Could not remove an orphaned workspace file after metadata insertion failed:", cleanupError);
     }
     return databaseErrorResponse("save metadata for", error);
+  }
+
+  const { data: notifications, error: notificationError } = await adminClient
+    .from("workspace_notifications")
+    .select("id, recipient_id, title, message, related_message_id, related_file_id")
+    .eq("manager_id", managerId)
+    .eq("related_file_id", data.id);
+  if (notificationError) {
+    console.error("Could not load recipients for workspace file push notifications:", notificationError);
+  } else {
+    await sendWorkspacePushNotifications(adminClient, managerId, notifications ?? []);
   }
 
   return Response.json({ data }, { status: 201, headers: { "Cache-Control": "no-store" } });
