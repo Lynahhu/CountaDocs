@@ -11,16 +11,19 @@
    - `supabase/migrations/20261214000000_manager_accountants.sql`
    - `supabase/migrations/20261215000000_secure_roles_memberships_and_subscriptions.sql`
    - `supabase/migrations/20261216000000_accountant_push_notifications.sql`
+   - `supabase/migrations/20261217000000_accountant_targeted_invitations.sql`
    The earlier client and messaging migrations, including `20261210000000_complete_multitenant_messaging.sql`, must already be applied before the Manager/Accountant migrations. Apply each migration once. The manager-email migration is tailored to the hosted database's integer client IDs; do not rerun older baseline migrations against the hosted database without checking its actual schema.
 2. Set `SUPABASE_SERVICE_ROLE_KEY` and `COUNTADOCS_BOOTSTRAP_ADMIN_EMAIL` as server-only website environment variables. Never expose them with a `NEXT_PUBLIC_` prefix or in the phone app.
 3. Sign in once using the bootstrap email. If no platform administrator exists, its first code request adds that address as the initial platform administrator. This still works even if manager accounts have already signed up. Remove `COUNTADOCS_BOOTSTRAP_ADMIN_EMAIL` after this bootstrap.
-4. The platform administrator signs in at the website and is routed to `/admin`, where they can review manager accounts and revoke sessions. Platform administrators are not managers and cannot access manager business data. Managers sign in at `/` and retain the existing dashboard and business operations.
-5. New Manager registration requires a verified checkout claim. Accountants register with email verification, then join a Manager workspace using its QR invitation or 8-digit invitation code. Each manager's records remain isolated by their Supabase user ID; platform administrator privileges remain separately configured.
+4. Platform administrators are provisioned separately from Manager and Accountant accounts and cannot access manager business data. Managers sign in at `/` and retain the existing dashboard and business operations.
+5. New Manager registration requires a verified checkout claim. After the existing six-digit email verification, users entering Accountant mode see the workspace QR/code verification step before the Accountant workspace. A valid Manager invitation adds or confirms only the membership assigned to that verified email. Each manager's records remain isolated by their Supabase user ID; platform administrator privileges remain separately configured.
 6. In Supabase **Authentication → Hooks → Custom Access Token Hook**, enable `public.restrict_manager_email_access`. The hook marks verified email sign-ins as manager sessions and prevents removed or revoked accounts from refreshing an existing session. Platform administrators remain separately configured; password authentication for client accounts remains separate.
 
 The first administrator is provisioned from the server environment. The manager email table is now an account/session registry, not a sign-up allowlist; manager email addresses are not stored in source code.
 
 ## Email codes
+
+Configure Supabase **Authentication → SMTP Settings** with a verified sender domain before production use. Supabase's built-in email service is restricted and should not be used for account-code delivery. The sender must match a verified mailbox/domain, and the recipient must be a real, existing mailbox; an address-not-found bounce is a delivery failure and cannot be resolved by the website code.
 
 In the hosted Supabase project, set **Authentication → Sign In / Providers → Email → Email OTP expiration** to **600 seconds**. Supabase consumes email OTPs when successfully verified, so each code is single-use; requesting another code replaces the previous one. The website waits for a code request to finish and shows a 60-second resend cooldown. Always enter the newest code from your inbox. The website verifies codes server-side and only accepts six digits.
 
@@ -30,13 +33,17 @@ For local Supabase CLI projects, `supabase/config.toml` sets a six-digit OTP wit
 
 Each new manager sign-in requires the six-digit email code, including on a new device. After verification, the server records that Supabase session in a persistent, HttpOnly cookie and refreshes it through Supabase as needed. Apply `20261204000002_remove_manager_session_expiry.sql` so the manager session registry has no fixed expiry; the server and access-token hook still reject revoked sessions. Existing browser sessions from the previous local-storage flow are migrated into the cookie after server-side validation on page reload.
 
-Managers can sign out at any time from Settings. The platform administrator can revoke a manager's active sessions from `/admin`; the manager must verify a new email code to sign in again. This manager-only session policy does not change client-member session durations.
+Managers can sign out at any time from Settings. Revoking a manager's active sessions requires the server-side administrator controls; the manager must verify a new email code to sign in again. This manager-only session policy does not change client-member session durations.
 
 The manager session registry is added by `20261204000001_manager_email_allowlist.sql`. Apply that migration, `20261204000002_remove_manager_session_expiry.sql`, and `20261205000001_allow_verified_email_workspace_signup.sql` before deploying the matching application code. Existing manager sessions are not backfilled into the registry, so managers with sessions from before the registry rollout will need to verify their email once after the migration.
 
 ## Accountant workspace push notifications
 
-Apply `20261214000000_manager_accountants.sql`, `20261215000000_secure_roles_memberships_and_subscriptions.sql`, and `20261216000000_accountant_push_notifications.sql` after their earlier schema dependencies and before deploying the matching website code. The Manager and Accountant use the same seven-day, 8-digit invitation; QR codes carry that opaque invitation, not a manager database ID. Existing 20-character hexadecimal invitation links remain accepted.
+Apply `20261214000000_manager_accountants.sql`, `20261215000000_secure_roles_memberships_and_subscriptions.sql`, `20261216000000_accountant_push_notifications.sql`, `20261217000000_accountant_targeted_invitations.sql`, and `20261218000000_accountant_private_documents.sql` after their earlier schema dependencies and before deploying the matching website code. The Manager generates a seven-day, single-account invitation for a specific Accountant email. Its eight uppercase letters/digits are displayed as `XXXX-XXXX`; the server removes the separator, hashes the exact eight-character value, and checks the verified account email, workspace subscription, expiration, and revocation before adding membership. QR codes embed the same invitation code, not a manager database ID. The invitation migration revokes still-active invitations created before email targeting, so Managers must reissue those invitations to the intended Accountant.
+
+After email verification, accounts without an Accountant workspace membership can upload a PNG/JPG QR image or enter the formatted code. Phones and tablets also offer camera scanning; camera access is requested only when they choose it. Successful invitation redemption creates the persistent `workspace_members` row, which is the database record that the account has completed workspace verification. Later sign-ins use that membership to open the assigned Accountant workspace (or workspace selector) directly; accounts with no membership still see the verification step. A still-active invitation may be verified again by the same email/account; after seven days or revocation, the Manager must issue a replacement invitation.
+
+The Accountant workspace has its own Messages, Documents, and Settings sections. Accountant document uploads are stored in the private `accountant-private-documents` bucket and `accountant_private_documents` table, scoped to the authenticated Accountant user; they do not appear in the Manager's client-document area or shared workspace-file list. Each upload must include one of the supported document types.
 
 To enable background browser push, create one VAPID key pair and configure these server-only website variables:
 

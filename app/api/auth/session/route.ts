@@ -49,7 +49,7 @@ export async function POST(request: Request) {
   const accessCookie = cookieAccessToken ?? legacyAccessToken;
   const refreshCookie = cookieRefreshToken ?? legacyRefreshToken;
   if (!refreshCookie) {
-    const response = NextResponse.json({ error: "No active sign-in session." }, { status: 401 });
+    const response = NextResponse.json({ authenticated: false, error: "No active sign-in session." });
     clearAuthCookies(response);
     return response;
   }
@@ -79,12 +79,12 @@ export async function POST(request: Request) {
       if (error.status === 429 || (typeof error.status === "number" && error.status >= 500)) {
         return Response.json({ error: "Could not refresh the sign-in session. Please try again." }, { status: 503 });
       }
-      const response = NextResponse.json({ error: "The sign-in session is no longer valid." }, { status: 401 });
+      const response = NextResponse.json({ authenticated: false, error: "The sign-in session is no longer valid." });
       clearAuthCookies(response);
       return response;
     }
     if (!data.session) {
-      const response = NextResponse.json({ error: "The sign-in session is no longer valid." }, { status: 401 });
+      const response = NextResponse.json({ authenticated: false, error: "The sign-in session is no longer valid." });
       clearAuthCookies(response);
       return response;
     }
@@ -96,7 +96,7 @@ export async function POST(request: Request) {
   }
 
   if (!accessToken || !userId || !userEmail) {
-    const response = NextResponse.json({ error: "A verified email account is required." }, { status: 401 });
+    const response = NextResponse.json({ authenticated: false, error: "A verified email account is required." });
     clearAuthCookies(response);
     return response;
   }
@@ -109,7 +109,7 @@ export async function POST(request: Request) {
     return Response.json({ error: "Could not verify access. Please try again." }, { status: 500 });
   }
   if (!role) {
-    const response = NextResponse.json({ error: "This email is no longer authorized." }, { status: 401 });
+    const response = NextResponse.json({ authenticated: false, error: "This email is no longer authorized." });
     clearAuthCookies(response);
     return response;
   }

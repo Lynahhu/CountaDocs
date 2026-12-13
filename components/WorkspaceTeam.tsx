@@ -3,8 +3,18 @@
 import QRCode from "qrcode";
 import jsQR from "jsqr";
 import Image from "next/image";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { FormEvent } from "react";
+import AccountantDocumentsView, {
+  type ConnectedAccountantDocument,
+  type ConnectedClientDocument,
+  type ConnectedClientRequest,
+  type SharedDocumentRequest,
+} from "@/components/AccountantDocumentsView";
+import AccountantMessagesView from "@/components/AccountantMessagesView";
+import AccountantSettingsView from "@/components/AccountantSettingsView";
+import { defaultDocumentTypes, parseDocumentTypeOptions } from "@/lib/document-types";
+import type { DocumentTypeOption } from "@/lib/document-types";
 import { getServerManagedAccessToken, getSupabaseClient } from "@/lib/supabase";
 
 type TeamRole = "manager" | "accountant";
@@ -21,6 +31,9 @@ type TeamMessage = {
 };
 type TeamInvitation = {
   id: string;
+  invitee_email: string | null;
+  access_code?: string | null;
+  qr_code?: string | null;
   expires_at: string;
   max_uses: number;
   uses_count: number;
@@ -37,7 +50,8 @@ type TeamFile = {
   created_at: string;
   signed_url?: string;
 };
-type TeamNotification = {
+export type AccountantView = "messages" | "documents" | "settings";
+export type TeamNotification = {
   id: string;
   sender_id: string;
   type: "message" | "nudge" | "reminder" | "update" | "file";
@@ -48,11 +62,28 @@ type TeamNotification = {
   is_read: boolean;
   created_at: string;
 };
+export type AccountantWorkspaceChrome = {
+  publicWorkspaceId: string;
+  workspaceName: string;
+  accessCode: string;
+  qrCode: string;
+  userProfile: { fullName: string; email: string; recoveryPhone: string };
+  notifications: TeamNotification[];
+  onMarkNotificationsRead: (id?: string) => Promise<void>;
+};
 type TeamData = {
   joined: boolean;
   role: TeamRole;
   currentUserId: string;
-  workspace?: { id: string; name: string; conversationId: string };
+  userProfile?: { fullName: string; email: string; recoveryPhone: string };
+  workspace?: {
+    id: string;
+    name: string;
+    conversationId: string;
+    publicWorkspaceId?: string;
+    accessCode?: string;
+    qrCode?: string;
+  };
   members?: TeamMember[];
   messages?: TeamMessage[];
   files?: TeamFile[];
@@ -70,8 +101,11 @@ const allowedTypes = new Set([
   "application/msword",
   "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
 ]);
-const maximumUploadSize = 20 * 1024 * 1024;
+const maximumUploadSize = 25 * 1024 * 1024;
 const maximumQrImageDimension = 1200;
+const allowedQrImageTypes = new Set(["image/jpeg", "image/png"]);
+const subscribeToDeviceChanges = () => () => {};
+const getServerMobileQrSnapshot = () => false;
 
 function decodeQr(source: CanvasImageSource, sourceWidth: number, sourceHeight: number) {
   const scale = Math.min(1, maximumQrImageDimension / Math.max(sourceWidth, sourceHeight));
@@ -95,6 +129,34 @@ function extractInvitationCode(value: string) {
     // A manually entered code is not a URL.
   }
   return text;
+}
+
+function formatInvitationCode(value: string) {
+  const compact = value.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 8);
+  return compact.length > 4 ? `${compact.slice(0, 4)}-${compact.slice(4)}` : compact;
+}
+
+function isCompleteInvitationCode(value: string) {
+  return value.replace(/[^A-Z0-9]/gi, "").length === 8;
+}
+
+function getInvitationCodeFromQr(value: string) {
+  const code = extractInvitationCode(value);
+  if (!isCompleteInvitationCode(code)) {
+    throw new Error("This QR code does not contain a valid 8-character Manager invitation.");
+  }
+  return formatInvitationCode(code);
+}
+
+function isMobileOrTabletDevice() {
+  if (typeof navigator === "undefined") return false;
+  const isAppleTablet = navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1;
+  return /Android|iPhone|iPad|iPod|Mobile|Tablet/i.test(navigator.userAgent) || isAppleTablet;
+}
+
+function supportsQrCamera() {
+  if (typeof navigator === "undefined" || !("mediaDevices" in navigator)) return false;
+  return typeof navigator.mediaDevices.getUserMedia === "function";
 }
 
 function isActiveInvitation(invitation: TeamInvitation) {
@@ -130,29 +192,57 @@ export default function WorkspaceTeam({
   workspaceId,
   joinOnly = false,
   onWorkspaceJoined,
+  accountEmail,
+  onSwitchAccount,
+  onSignOut,
+  signingOut = false,
+  onSwitchWorkspace,
   focusMessageId,
   focusFileId,
+  accountantView: controlledAccountantView,
+  onAccountantViewChange,
+  onWorkspaceChromeChange,
 }: {
   role: TeamRole;
   accessToken?: string;
   workspaceId?: string | null;
   joinOnly?: boolean;
   onWorkspaceJoined?: (managerId: string) => void | Promise<void>;
+  accountEmail?: string;
+  onSwitchAccount?: () => void;
+  onSignOut?: () => void;
+  signingOut?: boolean;
+  onSwitchWorkspace?: () => void;
   focusMessageId?: string | null;
   focusFileId?: string | null;
+  accountantView?: AccountantView;
+  onAccountantViewChange?: (view: AccountantView) => void;
+  onWorkspaceChromeChange?: (chrome: AccountantWorkspaceChrome) => void;
 }) {
   const [accessToken, setAccessToken] = useState(initialAccessToken ?? "");
   const [team, setTeam] = useState<TeamData | null>(null);
   const [notifications, setNotifications] = useState<TeamNotification[]>([]);
   const [files, setFiles] = useState<TeamFile[]>([]);
+  const [clientRequests, setClientRequests] = useState<ConnectedClientRequest[]>([]);
+  const [sharedDocumentRequests, setSharedDocumentRequests] = useState<SharedDocumentRequest[]>([]);
+  const [clientDocuments, setClientDocuments] = useState<ConnectedClientDocument[]>([]);
+  const [accountantDocuments, setAccountantDocuments] = useState<ConnectedAccountantDocument[]>([]);
+  const [accountantDocumentTypes, setAccountantDocumentTypes] = useState<DocumentTypeOption[]>(defaultDocumentTypes);
+  const [accountantDocumentsLoading, setAccountantDocumentsLoading] = useState(false);
+  const [accountantProfile, setAccountantProfile] = useState<{ fullName: string; email: string; recoveryPhone: string }>({
+    fullName: accountEmail?.split("@")[0] || "Accountant",
+    email: accountEmail ?? "",
+    recoveryPhone: "",
+  });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [working, setWorking] = useState(false);
   const [invitationCode, setInvitationCode] = useState("");
   const [invitationQr, setInvitationQr] = useState("");
-  const [joinCode, setJoinCode] = useState(() =>
-    typeof window === "undefined" ? "" : new URLSearchParams(window.location.search).get("invite") ?? ""
-  );
+  const [invitationEmail, setInvitationEmail] = useState("");
+  const [joinCode, setJoinCode] = useState(() => (
+    typeof window === "undefined" ? "" : formatInvitationCode(new URLSearchParams(window.location.search).get("invite") ?? "")
+  ));
   const [joinNotice, setJoinNotice] = useState("");
   const [messageDraft, setMessageDraft] = useState("");
   const [nudgeDraft, setNudgeDraft] = useState("");
@@ -161,8 +251,22 @@ export default function WorkspaceTeam({
   const [notificationRecipientId, setNotificationRecipientId] = useState("");
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
   const [cameraActive, setCameraActive] = useState(false);
+  const showMobileQrOptions = useSyncExternalStore(
+    subscribeToDeviceChanges,
+    isMobileOrTabletDevice,
+    getServerMobileQrSnapshot,
+  );
+  const [joinMethod, setJoinMethod] = useState<"scan" | "code">("scan");
   const [joinAnotherOpen, setJoinAnotherOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [internalAccountantView, setInternalAccountantView] = useState<AccountantView>("messages");
+  const accountantView = controlledAccountantView ?? internalAccountantView;
+  const showAccountantNavigation = role === "accountant" && controlledAccountantView === undefined;
+  function setAccountantView(view: AccountantView) {
+    setInternalAccountantView(view);
+    onAccountantViewChange?.(view);
+  }
+  const [documentType, setDocumentType] = useState("other");
   const [soundEnabled, setSoundEnabled] = useState(() => {
     if (typeof window === "undefined") return false;
     try {
@@ -187,11 +291,11 @@ export default function WorkspaceTeam({
   const [pushEndpoint, setPushEndpoint] = useState("");
   const [pushBusy, setPushBusy] = useState(false);
   const [pushError, setPushError] = useState("");
+  const settingsVisible = role === "manager" ? settingsOpen : accountantView === "settings";
   const seenNotificationIdsRef = useRef(new Set<string>());
   const notificationHistoryInitializedRef = useRef(false);
   const cameraStreamRef = useRef<MediaStream | null>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
-  const autoJoinAttemptedRef = useRef(false);
   const workspaceHeaders = useMemo(() => {
     const headers: Record<string, string> = {};
     if (accessToken) headers.Authorization = `Bearer ${accessToken}`;
@@ -247,6 +351,9 @@ export default function WorkspaceTeam({
 
       const loadedTeam = teamResult.data;
       setTeam(loadedTeam);
+      if (loadedTeam.userProfile) {
+        setAccountantProfile(loadedTeam.userProfile);
+      }
       setError("");
       if (!loadedTeam.joined) {
         setNotifications([]);
@@ -259,20 +366,19 @@ export default function WorkspaceTeam({
           cache: "no-store",
           headers: workspaceHeaders,
         }),
-        fetch("/api/team/files", {
-          cache: "no-store",
-          headers: workspaceHeaders,
-        }),
+        role === "manager"
+          ? fetch("/api/team/files", { cache: "no-store", headers: workspaceHeaders })
+          : Promise.resolve(null),
       ]);
-      const [notificationResult, fileResult] = await Promise.all([
-        notificationResponse.json() as Promise<{ data?: TeamNotification[]; error?: string }>,
-        fileResponse.json() as Promise<{ data?: TeamFile[]; error?: string }>,
-      ]);
+      const notificationResult = await notificationResponse.json() as { data?: TeamNotification[]; error?: string };
+      const fileResult = fileResponse
+        ? await fileResponse.json() as { data?: TeamFile[]; error?: string }
+        : null;
       if (!notificationResponse.ok || !notificationResult.data) {
         throw new Error(notificationResult.error || "Could not load workspace notifications.");
       }
-      if (!fileResponse.ok || !fileResult.data) {
-        throw new Error(fileResult.error || "Could not load shared workspace files.");
+      if (role === "manager" && (!fileResponse?.ok || !fileResult?.data)) {
+        throw new Error(fileResult?.error || "Could not load shared workspace files.");
       }
       const unreadMessageNotifications = notificationResult.data.some((notification) =>
         notification.type === "message" && !notification.is_read
@@ -292,7 +398,7 @@ export default function WorkspaceTeam({
       setNotifications(notificationResult.data.map((notification) =>
         notification.type === "message" ? { ...notification, is_read: true } : notification
       ));
-      setFiles(fileResult.data);
+      setFiles(role === "manager" ? fileResult?.data ?? [] : []);
 
       const unseenMessages = (loadedTeam.messages ?? []).some((message) =>
         message.sender_id !== loadedTeam.currentUserId
@@ -323,7 +429,84 @@ export default function WorkspaceTeam({
     } finally {
       setLoading(false);
     }
-  }, [accessToken, joinOnly, workspaceHeaders]);
+  }, [accessToken, joinOnly, role, workspaceHeaders]);
+
+  const fetchConnectedAccountantRequests = useCallback(async () => {
+    const response = await fetch("/api/accountant/requests", {
+      cache: "no-store",
+      headers: workspaceHeaders,
+    });
+    const result = await response.json() as {
+      data?: {
+        clientRequests?: ConnectedClientRequest[];
+        clientDocuments?: ConnectedClientDocument[];
+        accountantDocuments?: ConnectedAccountantDocument[];
+        userProfile?: { fullName: string; email: string; recoveryPhone: string };
+      };
+      error?: string;
+    };
+    if (!response.ok || !result.data) {
+      throw new Error(result.error || "Could not load your connected requests and documents.");
+    }
+    return result.data;
+  }, [workspaceHeaders]);
+
+  const fetchWorkspaceDocumentTypes = useCallback(async () => {
+    const response = await fetch("/api/workspace/document-types", {
+      cache: "no-store",
+      headers: workspaceHeaders,
+    });
+    const result = await response.json() as { data?: unknown; error?: string };
+    if (!response.ok || !Array.isArray(result.data)) {
+      throw new Error(result.error || "Could not load the workspace document types.");
+    }
+    const types = parseDocumentTypeOptions(result.data);
+    if (!types) throw new Error("The workspace document type list is invalid.");
+    return types;
+  }, [workspaceHeaders]);
+
+  const reloadAccountantDocuments = useCallback(async () => {
+    const [requestData, types] = await Promise.all([
+      fetchConnectedAccountantRequests(),
+      fetchWorkspaceDocumentTypes(),
+    ]);
+    setClientRequests(requestData.clientRequests ?? []);
+    setClientDocuments(requestData.clientDocuments ?? []);
+    setAccountantDocuments(requestData.accountantDocuments ?? []);
+    if (requestData.userProfile) setAccountantProfile(requestData.userProfile);
+    setAccountantDocumentTypes(types);
+    setDocumentType((current) => types.some((type) => type.value === current)
+      ? current
+      : types[0]?.value ?? "other");
+  }, [fetchConnectedAccountantRequests, fetchWorkspaceDocumentTypes]);
+
+  useEffect(() => {
+    if (role !== "accountant" || accountantView !== "documents" || !accessToken || joinOnly) return;
+    let active = true;
+    queueMicrotask(() => {
+      void reloadAccountantDocuments()
+        .then(() => {
+          if (active) setError("");
+        })
+        .catch((loadError: unknown) => {
+          if (active) setError(loadError instanceof Error ? loadError.message : "Could not load your documents.");
+        })
+        .finally(() => {
+          if (active) setAccountantDocumentsLoading(false);
+        });
+    });
+    return () => {
+      active = false;
+    };
+  }, [accessToken, accountantView, joinOnly, reloadAccountantDocuments, role]);
+
+  useEffect(() => {
+    if (role !== "accountant" || accountantView !== "documents" || !accessToken || joinOnly) return;
+    const interval = window.setInterval(() => {
+      void reloadAccountantDocuments().catch(() => {});
+    }, 5000);
+    return () => window.clearInterval(interval);
+  }, [accessToken, accountantView, joinOnly, reloadAccountantDocuments, role]);
 
   useEffect(() => {
     let active = true;
@@ -348,14 +531,16 @@ export default function WorkspaceTeam({
     const targetId = focusMessageId
       ? `team-message-${focusMessageId}`
       : focusFileId
-        ? `team-file-${focusFileId}`
+        ? role === "accountant"
+          ? `accountant-document-${focusFileId}`
+          : `team-file-${focusFileId}`
         : null;
     if (!targetId) return;
     const animationFrame = window.requestAnimationFrame(() => {
       document.getElementById(targetId)?.scrollIntoView({ behavior: "smooth", block: "center" });
     });
     return () => window.cancelAnimationFrame(animationFrame);
-  }, [team?.joined, team?.messages, files, focusMessageId, focusFileId]);
+  }, [team?.joined, team?.messages, files, accountantDocuments, focusMessageId, focusFileId, role]);
 
   useEffect(() => {
     const workspaceId = team?.workspace?.id;
@@ -363,7 +548,7 @@ export default function WorkspaceTeam({
     const supabase = getSupabaseClient();
     if (!supabase) return;
     supabase.realtime.setAuth(accessToken);
-    const channel = supabase
+    let channel = supabase
       .channel(`workspace-team:${workspaceId}:${team.currentUserId}`)
       .on("postgres_changes", {
         event: "*",
@@ -376,20 +561,47 @@ export default function WorkspaceTeam({
         schema: "public",
         table: "workspace_notifications",
         filter: `recipient_id=eq.${team.currentUserId}`,
-      }, () => void loadData())
-      .on("postgres_changes", {
+      }, () => void loadData());
+    if (role === "manager") {
+      channel = channel.on("postgres_changes", {
         event: "*",
         schema: "public",
         table: "workspace_files",
         filter: `manager_id=eq.${workspaceId}`,
-      }, () => void loadData())
-      .on("postgres_changes", {
+      }, () => void loadData());
+    } else {
+      channel = channel
+        .on("postgres_changes", {
+          event: "*",
+          schema: "public",
+          table: "clients",
+          filter: `manager_id=eq.${workspaceId}`,
+        }, () => void reloadAccountantDocuments())
+        .on("postgres_changes", {
+          event: "*",
+          schema: "public",
+          table: "workspace_document_types",
+          filter: `manager_id=eq.${workspaceId}`,
+        }, () => void reloadAccountantDocuments())
+        .on("postgres_changes", {
+          event: "*",
+          schema: "public",
+          table: "client_documents",
+        }, () => void reloadAccountantDocuments())
+        .on("postgres_changes", {
+          event: "*",
+          schema: "public",
+          table: "accountant_private_documents",
+          filter: `accountant_id=eq.${team.currentUserId}`,
+        }, () => void reloadAccountantDocuments());
+    }
+    channel = channel.on("postgres_changes", {
         event: "*",
         schema: "public",
         table: "workspace_members",
         filter: `manager_id=eq.${workspaceId}`,
-      }, () => void loadData())
-      .subscribe((status, subscribeError) => {
+      }, () => void loadData());
+    channel = channel.subscribe((status, subscribeError) => {
         if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
           setError(subscribeError?.message || "Live team updates are unavailable. Refresh to check for changes.");
         }
@@ -398,7 +610,7 @@ export default function WorkspaceTeam({
     return () => {
       void supabase.removeChannel(channel);
     };
-  }, [accessToken, loadData, team?.currentUserId, team?.joined, team?.workspace?.id]);
+  }, [accessToken, loadData, reloadAccountantDocuments, role, team?.currentUserId, team?.joined, team?.workspace?.id]);
 
   useEffect(() => () => {
     cameraStreamRef.current?.getTracks().forEach((track) => track.stop());
@@ -444,7 +656,7 @@ export default function WorkspaceTeam({
   }, [customSound, loading, notifications, soundEnabled]);
 
   useEffect(() => {
-    if (!settingsOpen || !team?.joined || !team.workspace?.id || !accessToken) return;
+    if (!settingsVisible || !team?.joined || !team.workspace?.id || !accessToken) return;
     let active = true;
     void fetch("/api/team/push-subscriptions", {
       cache: "no-store",
@@ -474,7 +686,7 @@ export default function WorkspaceTeam({
     return () => {
       active = false;
     };
-  }, [accessToken, settingsOpen, team?.joined, team?.workspace?.id, workspaceHeaders]);
+  }, [accessToken, settingsVisible, team?.joined, team?.workspace?.id, workspaceHeaders]);
 
   async function createInvitation() {
     setWorking(true);
@@ -482,16 +694,18 @@ export default function WorkspaceTeam({
     try {
       const response = await fetch("/api/team/invitations", {
         method: "POST",
-        headers: workspaceHeaders,
+        headers: { "Content-Type": "application/json", ...workspaceHeaders },
+        body: JSON.stringify({ email: invitationEmail }),
       });
-      const result = await response.json() as { code?: string; invitationUrl?: string; error?: string };
+      const result = await response.json() as { code?: string; qrCode?: string; invitationUrl?: string; error?: string };
       if (!response.ok || !result.code || !result.invitationUrl) {
         throw new Error(result.error || "Could not create an invitation.");
       }
-      const qr = await QRCode.toDataURL(result.invitationUrl, {
+      const qr = result.qrCode || await QRCode.toDataURL(result.invitationUrl, {
         errorCorrectionLevel: "M",
         margin: 2,
         width: 240,
+        color: { dark: "#163826", light: "#FFFFFF" },
       });
       setInvitationCode(result.code);
       setInvitationQr(qr);
@@ -523,7 +737,11 @@ export default function WorkspaceTeam({
   }
 
   const joinWorkspace = useCallback(async (codeValue = joinCode) => {
-    const code = extractInvitationCode(codeValue);
+    const code = formatInvitationCode(extractInvitationCode(codeValue));
+    if (!isCompleteInvitationCode(code)) {
+      setError("Enter the 8-character Manager code in XXXX-XXXX format.");
+      return;
+    }
     setWorking(true);
     setError("");
     setJoinNotice("");
@@ -551,14 +769,6 @@ export default function WorkspaceTeam({
       setWorking(false);
     }
   }, [joinCode, loadData, onWorkspaceJoined, workspaceHeaders]);
-
-  useEffect(() => {
-    if (role !== "accountant" || !team || autoJoinAttemptedRef.current) return;
-    const invite = new URLSearchParams(window.location.search).get("invite");
-    if (!invite) return;
-    autoJoinAttemptedRef.current = true;
-    void Promise.resolve().then(() => joinWorkspace(invite));
-  }, [joinWorkspace, role, team]);
 
   async function sendMessage(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -612,18 +822,24 @@ export default function WorkspaceTeam({
     }
   }
 
+  const markNotificationsRead = useCallback(async (notificationId?: string) => {
+    const response = await fetch("/api/team/notifications", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json", ...workspaceHeaders },
+      body: JSON.stringify(notificationId ? { id: notificationId } : {}),
+    });
+    const result = await response.json() as { error?: string };
+    if (!response.ok) throw new Error(result.error || "Could not update notification status.");
+    setNotifications((current) => current.map((item) =>
+      !notificationId || item.id === notificationId ? { ...item, is_read: true } : item
+    ));
+  }, [workspaceHeaders]);
+
   async function markNotificationRead(notification: TeamNotification) {
     if (notification.is_read) return;
     setError("");
     try {
-      const response = await fetch("/api/team/notifications", {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json", ...workspaceHeaders },
-        body: JSON.stringify({ id: notification.id }),
-      });
-      const result = await response.json() as { error?: string };
-      if (!response.ok) throw new Error(result.error || "Could not update notification status.");
-      setNotifications((current) => current.map((item) => item.id === notification.id ? { ...item, is_read: true } : item));
+      await markNotificationsRead(notification.id);
       const targetId = notification.related_message_id
         ? `team-message-${notification.related_message_id}`
         : notification.related_file_id
@@ -636,6 +852,19 @@ export default function WorkspaceTeam({
       setError(actionError instanceof Error ? actionError.message : "Could not update notification status.");
     }
   }
+
+  useEffect(() => {
+    if (role !== "accountant" || !onWorkspaceChromeChange || !team?.joined || !team.workspace) return;
+    onWorkspaceChromeChange({
+      publicWorkspaceId: team.workspace.publicWorkspaceId || "WS-00001",
+      workspaceName: team.workspace.name,
+      accessCode: team.workspace.accessCode || "",
+      qrCode: team.workspace.qrCode || "",
+      userProfile: accountantProfile,
+      notifications,
+      onMarkNotificationsRead: markNotificationsRead,
+    });
+  }, [accountantProfile, markNotificationsRead, notifications, onWorkspaceChromeChange, role, team]);
 
   async function enablePushNotifications() {
     if (pushBusy) return;
@@ -724,7 +953,7 @@ export default function WorkspaceTeam({
   async function copyInvitationCode() {
     try {
       if (!navigator.clipboard?.writeText) throw new Error("Clipboard access is unavailable in this browser.");
-      await navigator.clipboard.writeText(invitationCode.replace(/-/g, ""));
+      await navigator.clipboard.writeText(invitationCode);
       setJoinNotice("Invitation code copied.");
     } catch (copyError: unknown) {
       setError(copyError instanceof Error ? copyError.message : "Could not copy the invitation code.");
@@ -738,8 +967,9 @@ export default function WorkspaceTeam({
   }
 
   async function scanWithCamera() {
+    if (!isMobileOrTabletDevice()) return;
     setError("");
-    if (!navigator.mediaDevices?.getUserMedia) {
+    if (!supportsQrCamera()) {
       setError("QR scanning is not supported in this browser. Enter the invitation code manually.");
       return;
     }
@@ -761,7 +991,7 @@ export default function WorkspaceTeam({
           }
           const code = decodeQr(currentVideo, currentVideo.videoWidth, currentVideo.videoHeight);
           if (code) {
-            setJoinCode(extractInvitationCode(code));
+            setJoinCode(getInvitationCodeFromQr(code));
             stopCamera();
             return;
           }
@@ -780,12 +1010,16 @@ export default function WorkspaceTeam({
   }
 
   async function scanUploadedQr(file: File) {
+    if (!allowedQrImageTypes.has(file.type.toLowerCase())) {
+      setError("Choose a PNG or JPG image containing the workspace QR code.");
+      return;
+    }
     let image: ImageBitmap | null = null;
     try {
       image = await createImageBitmap(file);
       const code = decodeQr(image, image.width, image.height);
       if (!code) throw new Error("No invitation QR code was found in that image.");
-      setJoinCode(extractInvitationCode(code));
+      setJoinCode(getInvitationCodeFromQr(code));
       setError("");
     } catch (scanError: unknown) {
       setError(scanError instanceof Error ? scanError.message : "Could not scan the selected QR image.");
@@ -794,9 +1028,56 @@ export default function WorkspaceTeam({
     }
   }
 
-  function uploadFile(file: File) {
+  async function uploadAccountantDocument(file: File, type: string, clientId: string | null) {
+    const formData = new FormData();
+    formData.set("file", file);
+    formData.set("document_type", type);
+    if (clientId) formData.set("client_id", clientId);
+    const response = await fetch("/api/accountant/documents", {
+      method: "POST",
+      headers: workspaceHeaders,
+      body: formData,
+    });
+    const result = await response.json() as { data?: unknown; error?: string };
+    if (!response.ok || !result.data) {
+      throw new Error(result.error || `Could not upload ${file.name}.`);
+    }
+    await reloadAccountantDocuments();
+  }
+
+  async function deleteAccountantDocument(id: string) {
+    const response = await fetch("/api/accountant/documents", {
+      method: "DELETE",
+      headers: { "Content-Type": "application/json", ...workspaceHeaders },
+      body: JSON.stringify({ id }),
+    });
+    const result = await response.json() as { error?: string };
+    if (!response.ok) {
+      throw new Error(result.error || "Could not remove this document.");
+    }
+    setAccountantDocuments((current) => current.filter((item) => item.id !== id));
+  }
+
+  async function saveAccountantProfile(values: { fullName: string; recoveryPhone: string }) {
+    const response = await fetch("/api/accountant/profile", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json", ...workspaceHeaders },
+      body: JSON.stringify(values),
+    });
+    const result = await response.json() as { data?: { fullName: string; recoveryPhone: string }; error?: string };
+    if (!response.ok || !result.data) {
+      throw new Error(result.error || "Could not save your profile.");
+    }
+    setAccountantProfile((current) => ({
+      ...current,
+      fullName: result.data!.fullName,
+      recoveryPhone: result.data!.recoveryPhone,
+    }));
+  }
+
+  function uploadFile(file: File, type = "other") {
     if (file.size < 1 || file.size > maximumUploadSize) {
-      setError("Files must be between 1 byte and 20 MB.");
+      setError("Files must be between 1 byte and 25 MB.");
       return;
     }
     if (!allowedTypes.has(file.type.toLowerCase())) {
@@ -807,8 +1088,9 @@ export default function WorkspaceTeam({
     setUploadProgress(0);
     const formData = new FormData();
     formData.set("file", file);
+    if (role === "accountant") formData.set("document_type", type);
     const xhr = new XMLHttpRequest();
-    xhr.open("POST", "/api/team/files");
+    xhr.open("POST", role === "accountant" ? "/api/accountant/documents" : "/api/team/files");
     xhr.setRequestHeader("Authorization", `Bearer ${accessToken}`);
     if (workspaceId) xhr.setRequestHeader("x-workspace-id", workspaceId);
     xhr.upload.onprogress = (event) => {
@@ -826,7 +1108,19 @@ export default function WorkspaceTeam({
       if (xhr.status < 200 || xhr.status >= 300 || !result.data) {
         setError(result.error || "Could not upload the selected file.");
       } else {
-        void loadData();
+        if (role === "accountant") {
+          setAccountantDocumentsLoading(true);
+          void reloadAccountantDocuments()
+            .then(() => {
+              setError("");
+            })
+            .catch((loadError: unknown) => {
+              setError(loadError instanceof Error ? loadError.message : "Could not load your documents.");
+            })
+            .finally(() => setAccountantDocumentsLoading(false));
+        } else {
+          void loadData();
+        }
       }
       setUploadProgress(null);
     };
@@ -843,7 +1137,6 @@ export default function WorkspaceTeam({
 
   const activeInvitations = (team?.invitations ?? []).filter(isActiveInvitation);
   const unreadNotifications = notifications.filter((notification) => !notification.is_read).length;
-  const currentUserId = team?.currentUserId;
   const browserPushSupported = typeof window !== "undefined"
     && "Notification" in window
     && "PushManager" in window
@@ -854,151 +1147,340 @@ export default function WorkspaceTeam({
   }
 
   if (!team?.joined) {
+    if (role === "manager") {
+      return (
+        <section className="team-workspace">
+          <div className="team-heading">
+            <div><div className="date-eyebrow">WORKSPACE TEAM</div><h1>Manage Accountants</h1><p className="page-subtitle">Invite accountants and keep your team’s messages and files together.</p></div>
+          </div>
+          {error
+            ? <p className="team-error" role="alert">{error}</p>
+            : <p className="team-error" role="alert">Your Manager workspace could not be loaded. Sign in with an authorized Manager account and try again.</p>}
+          <button className="secondary-button" onClick={() => void loadData(true)} type="button">Retry</button>
+        </section>
+      );
+    }
+
     return (
-      <section className="team-workspace">
-        <div className="team-heading">
-          <div><div className="date-eyebrow">ACCOUNTANT ACCESS</div><h1>Join a manager workspace</h1><p className="page-subtitle">Scan a manager invitation QR code or enter its 8-digit code to join securely.</p></div>
+      <section className="team-workspace team-accountant-join">
+        <div className="team-join-account-row">
+          <span>Signed in as <strong>{accountEmail || "your verified email"}</strong></span>
+          {onSwitchAccount && <button className="team-text-button" onClick={onSwitchAccount} type="button">Switch</button>}
+        </div>
+        <div className="team-join-heading">
+          <div><div className="date-eyebrow">ACCOUNTANT ACCESS</div><h1>Verify Workspace Access</h1><p className="page-subtitle">Verify with the QR code or 8-character code provided by your manager.</p></div>
+          <span className="team-join-step">Step 2 of 3</span>
         </div>
         {error && <p className="team-error" role="alert">{error}</p>}
         {joinNotice && <p className="team-success" role="status">{joinNotice}</p>}
         <form className="team-card team-join-card" onSubmit={(event) => { event.preventDefault(); void joinWorkspace(); }}>
-          <label>8-digit workspace access code
-            <input autoComplete="off" inputMode="numeric" onChange={(event) => setJoinCode(event.target.value)} placeholder="Enter the code from your manager" value={joinCode} />
-          </label>
-          <div className="team-action-row">
-            <button className="primary-button" disabled={working || !joinCode.trim()} type="submit">{working ? "Joining…" : "Join workspace"}</button>
-            <button className="secondary-button" disabled={working || cameraActive} onClick={() => void scanWithCamera()} type="button">Scan QR</button>
-            <label className="secondary-button team-file-picker">Upload QR image<input accept="image/*" onChange={(event) => { const file = event.target.files?.[0]; if (file) void scanUploadedQr(file); event.currentTarget.value = ""; }} type="file" /></label>
+          <div className="team-mobile-qr-options">
+              <div aria-label="Workspace invitation method" className="team-join-method-tabs" role="tablist">
+                <button aria-selected={joinMethod === "scan"} onClick={() => setJoinMethod("scan")} role="tab" type="button">Scan QR Photo</button>
+                <button aria-selected={joinMethod === "code"} onClick={() => { stopCamera(); setJoinMethod("code"); }} role="tab" type="button">Enter Code</button>
+              </div>
+              {joinMethod === "scan" && (
+                <div className="team-mobile-qr-panel">
+                  <label
+                    className="team-qr-drop team-file-picker"
+                    onDragOver={(event) => event.preventDefault()}
+                    onDrop={(event) => {
+                      event.preventDefault();
+                      const file = event.dataTransfer.files[0];
+                      if (file) void scanUploadedQr(file);
+                    }}
+                  >
+                    <svg aria-hidden="true" fill="none" height="36" viewBox="0 0 24 24" width="36">
+                      <path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h2v2h-2zM18 14h2v2h-2zM14 18h2v2h-2zM18 18h2v2h-2z" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" />
+                    </svg>
+                    <strong>Drop a QR image here or browse</strong>
+                    <small>Supports PNG, JPG, screenshots, and camera photos</small>
+                    <input accept="image/png,image/jpeg" aria-label="Browse for a QR invitation image" onChange={(event) => { const file = event.target.files?.[0]; if (file) void scanUploadedQr(file); event.currentTarget.value = ""; }} type="file" />
+                  </label>
+                  <div className="team-qr-actions">
+                    <label className="primary-button team-file-picker">
+                      Upload QR Picture
+                      <input accept="image/png,image/jpeg" onChange={(event) => { const file = event.target.files?.[0]; if (file) void scanUploadedQr(file); event.currentTarget.value = ""; }} type="file" />
+                    </label>
+                    {showMobileQrOptions && supportsQrCamera() && (
+                      <button className="secondary-button" disabled={working || cameraActive} onClick={() => void scanWithCamera()} type="button">
+                        {cameraActive ? "Camera active" : "Take Photo"}
+                      </button>
+                    )}
+                  </div>
+                  {cameraActive && <div className="team-camera"><video autoPlay muted playsInline ref={videoRef} /><button className="secondary-button" onClick={stopCamera} type="button">Stop camera</button></div>}
+                  {isCompleteInvitationCode(joinCode) && <button className="primary-button" disabled={working} type="submit">{working ? "Verifying…" : "Verify & Sign In"}</button>}
+                </div>
+              )}
+              {joinMethod === "code" && (
+                <div className="team-code-panel">
+                  <label>Website Access Code
+                    <input autoCapitalize="characters" autoComplete="off" inputMode="text" maxLength={9} onChange={(event) => setJoinCode(formatInvitationCode(event.target.value))} placeholder="XXXX-XXXX" spellCheck={false} value={joinCode} />
+                    <small>Enter the code generated for you on the CountaDocs accountant website.</small>
+                  </label>
+                  <div className="team-action-row">
+                    <button className="primary-button" disabled={working || !isCompleteInvitationCode(joinCode)} type="submit">{working ? "Verifying…" : "Verify & Sign In"}</button>
+                  </div>
+                </div>
+              )}
           </div>
-          {cameraActive && <div className="team-camera"><video autoPlay muted playsInline ref={videoRef} /><button className="secondary-button" onClick={stopCamera} type="button">Stop camera</button></div>}
         </form>
       </section>
     );
   }
 
+  const currentUserId = team.currentUserId;
   const messages = team.messages ?? [];
   const members = team.members ?? [];
+  const managerMember = members.find((member) => member.role === "manager");
+  const managerName = managerMember?.name ?? team.workspace?.name ?? "Manager";
   const messageName = (userId: string) => members.find((member) => member.userId === userId)?.name ?? "Workspace member";
 
   return (
     <section className="team-workspace">
       <div className="team-heading">
         <div>
-          <div className="date-eyebrow">{role === "manager" ? "WORKSPACE TEAM" : "YOUR WORKSPACE"}</div>
-          <h1>{role === "manager" ? "Manage Accountants" : team.workspace?.name ?? "Workspace"}</h1>
-          <p className="page-subtitle">{role === "manager" ? "Invite accountants and keep your team’s messages and files together." : "Your shared workspace with its manager and accountants."}</p>
+          <div className="date-eyebrow">
+            {role === "manager" ? "WORKSPACE TEAM" : accountantView === "settings" ? "WORKSPACE PREFERENCES" : "YOUR WORKSPACE"}
+          </div>
+          <h1>
+            {role === "manager"
+              ? "Manage Accountants"
+              : accountantView === "settings"
+                ? "Settings"
+                : accountantView === "documents"
+                  ? "Documents"
+                  : accountantView === "messages"
+                    ? "Messages"
+                    : team.workspace?.name ?? "Workspace"}
+          </h1>
+          <p className="page-subtitle">
+            {role === "manager"
+              ? "Invite accountants and keep your team’s messages and files together."
+              : accountantView === "settings"
+                ? "Manage your CountaDocs workspace and profile."
+                : accountantView === "documents"
+                  ? "Browse and submit requested documents connected to your workspace."
+                  : "Keep client conversations and document coordination together."}
+          </p>
         </div>
         <div className="team-heading-actions">
-          {role === "accountant" && (
-            <button className="secondary-button" onClick={() => setJoinAnotherOpen((open) => !open)} type="button">
-              {joinAnotherOpen ? "Close invitation" : "Join another workspace"}
+          {role === "manager" && (
+            <button
+              aria-expanded={settingsOpen}
+              className="secondary-button"
+              onClick={() => {
+                setPushError("");
+                setSettingsOpen((open) => !open);
+              }}
+              type="button"
+            >
+              {settingsOpen ? "Close settings" : "Settings"}
             </button>
           )}
-          <button
-            aria-expanded={settingsOpen}
-            className="secondary-button"
-            onClick={() => {
-              setPushError("");
-              setSettingsOpen((open) => !open);
-            }}
-            type="button"
-          >
-            {settingsOpen ? "Close settings" : "Settings"}
-          </button>
-          <span className="team-member-count">{members.length} {members.length === 1 ? "member" : "members"}</span>
+          {role === "manager" && <span className="team-member-count">{members.length} {members.length === 1 ? "member" : "members"}</span>}
         </div>
       </div>
 
       {error && <p className="team-error" role="alert">{error}</p>}
       {joinNotice && <p className="team-success" role="status">{joinNotice}</p>}
 
-      <div className="team-grid">
-        {settingsOpen && (
-          <section aria-labelledby="team-settings-heading" className="team-card team-settings-card">
-            <div className="team-card-heading">
-              <div><h2 id="team-settings-heading">Account settings</h2><p>Notification preferences for this device and workspace.</p></div>
-            </div>
-            <div className="team-settings-grid">
-              <div className="team-settings-summary">
-                <strong>{team.workspace?.name ?? "Workspace"}</strong>
-                <span>Signed in as {role}</span>
-                <span>{members.length} workspace {members.length === 1 ? "member" : "members"}</span>
-              </div>
-              <label className="team-setting-option">
-                <span><strong>In-app notification sound</strong><small>Plays only while this website is open.</small></span>
-                <input
-                  checked={soundEnabled}
-                  onChange={(event) => {
-                    const enabled = event.target.checked;
-                    setSoundEnabled(enabled);
-                    try {
-                      window.localStorage.setItem("countadocs-workspace-sound-enabled", String(enabled));
-                    } catch (storageError: unknown) {
-                      setPushError(storageError instanceof Error ? storageError.message : "Could not save the sound setting.");
-                    }
-                  }}
-                  type="checkbox"
-                />
-              </label>
-              <div className="team-setting-option team-setting-sound">
-                <span><strong>Custom sound</strong><small>Choose an audio file up to 512 KB. Browser playback rules apply.</small></span>
-                <div>
-                  <label className="secondary-button team-file-picker">Choose sound<input accept="audio/*" onChange={(event) => { saveCustomSound(event.target.files?.[0]); event.currentTarget.value = ""; }} type="file" /></label>
-                  {customSound && (
+      <div className={`team-grid${showAccountantNavigation ? " team-grid-accountant" : role === "accountant" ? " team-grid-accountant-content" : ""}`}>
+        {showAccountantNavigation && (
+          <nav aria-label="Accountant workspace sections" className="team-accountant-nav">
+            <button aria-pressed={accountantView === "messages"} className={accountantView === "messages" ? "active" : ""} onClick={() => setAccountantView("messages")} type="button">Messages</button>
+            <button aria-pressed={accountantView === "documents"} className={accountantView === "documents" ? "active" : ""} onClick={() => { setAccountantDocumentsLoading(true); setAccountantView("documents"); }} type="button">Documents</button>
+            <button aria-pressed={accountantView === "settings"} className={accountantView === "settings" ? "active" : ""} onClick={() => { setPushError(""); setAccountantView("settings"); }} type="button">Settings</button>
+          </nav>
+        )}
+        {settingsVisible && (
+          role === "accountant" ? (
+            <AccountantSettingsView
+              accessCode={team.workspace?.accessCode || ""}
+              email={accountantProfile.email || accountEmail || ""}
+              fullName={accountantProfile.fullName}
+              onSaveProfile={saveAccountantProfile}
+              onSignOut={() => onSignOut?.()}
+              onSwitchWorkspace={onSwitchWorkspace}
+              publicWorkspaceId={team.workspace?.publicWorkspaceId || "WS-00001"}
+              qrCode={team.workspace?.qrCode || ""}
+              recoveryPhone={accountantProfile.recoveryPhone}
+              signingOut={signingOut}
+              workspaceName={team.workspace?.name || "Accounting workspace"}
+            >
+              <section aria-labelledby="team-settings-heading" className="content-card settings-card" style={{ marginTop: "20px" }}>
+                <div className="card-heading">
+                  <div>
+                    <h2 id="team-settings-heading">Notification preferences</h2>
+                    <p>Notification preferences for this device and workspace.</p>
+                  </div>
+                </div>
+                <div className="settings-fields">
+                  <div className="team-settings-grid">
+                    <label className="team-setting-option">
+                      <span><strong>In-app notification sound</strong><small>Plays only while this website is open.</small></span>
+                      <input
+                        checked={soundEnabled}
+                        onChange={(event) => {
+                          const enabled = event.target.checked;
+                          setSoundEnabled(enabled);
+                          try {
+                            window.localStorage.setItem("countadocs-workspace-sound-enabled", String(enabled));
+                          } catch (storageError: unknown) {
+                            setPushError(storageError instanceof Error ? storageError.message : "Could not save the sound setting.");
+                          }
+                        }}
+                        type="checkbox"
+                      />
+                    </label>
+                    <div className="team-setting-option team-setting-sound">
+                      <span><strong>Custom sound</strong><small>Choose an audio file up to 512 KB. Browser playback rules apply.</small></span>
+                      <div>
+                        <label className="secondary-button team-file-picker">Choose sound<input accept="audio/*" onChange={(event) => { saveCustomSound(event.target.files?.[0]); event.currentTarget.value = ""; }} type="file" /></label>
+                        {customSound && (
+                          <button
+                            className="team-text-button"
+                            onClick={() => {
+                              try {
+                                window.localStorage.removeItem("countadocs-workspace-custom-sound");
+                                setCustomSound("");
+                                setPushError("");
+                              } catch (storageError: unknown) {
+                                setPushError(storageError instanceof Error ? storageError.message : "Could not remove the custom sound.");
+                              }
+                            }}
+                            type="button"
+                          >
+                            Use default sound
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    <div className="team-setting-option team-setting-push">
+                      <span>
+                        <strong>Browser push notifications</strong>
+                        <small>Receive workspace alerts when the website is closed, if your browser and device support it.</small>
+                      </span>
+                      {pushAvailable && browserPushSupported ? (
+                        <button
+                          className="secondary-button"
+                          disabled={pushBusy}
+                          onClick={() => void (pushEnabled ? disablePushNotifications() : enablePushNotifications())}
+                          type="button"
+                        >
+                          {pushBusy ? "Saving…" : pushEnabled ? "Disable for this workspace" : "Enable on this device"}
+                        </button>
+                      ) : (
+                        <span className="team-muted">
+                          {browserPushSupported ? "Push service is not configured." : "This browser does not support background push."}
+                        </span>
+                      )}
+                    </div>
+                    {pushError && <p className="team-error" role="alert">{pushError}</p>}
+                  </div>
+                  <div>
                     <button
-                      className="team-text-button"
-                      onClick={() => {
-                        try {
-                          window.localStorage.removeItem("countadocs-workspace-custom-sound");
-                          setCustomSound("");
-                          setPushError("");
-                        } catch (storageError: unknown) {
-                          setPushError(storageError instanceof Error ? storageError.message : "Could not remove the custom sound.");
-                        }
-                      }}
+                      className="secondary-button"
+                      onClick={() => setJoinAnotherOpen((open) => !open)}
                       type="button"
                     >
-                      Use default sound
+                      {joinAnotherOpen ? "Close invitation" : "Join another workspace"}
                     </button>
+                  </div>
+                </div>
+              </section>
+            </AccountantSettingsView>
+          ) : (
+            <section aria-labelledby="team-settings-heading" className="team-card team-settings-card">
+              <div className="team-card-heading">
+                <div><h2 id="team-settings-heading">Account settings</h2><p>Notification preferences for this device and workspace.</p></div>
+              </div>
+              <div className="team-settings-grid">
+                <div className="team-settings-summary">
+                  <strong>{team.workspace?.name ?? "Workspace"}</strong>
+                  <span>Signed in as {role}</span>
+                  <span>{members.length} workspace {members.length === 1 ? "member" : "members"}</span>
+                </div>
+                <label className="team-setting-option">
+                  <span><strong>In-app notification sound</strong><small>Plays only while this website is open.</small></span>
+                  <input
+                    checked={soundEnabled}
+                    onChange={(event) => {
+                      const enabled = event.target.checked;
+                      setSoundEnabled(enabled);
+                      try {
+                        window.localStorage.setItem("countadocs-workspace-sound-enabled", String(enabled));
+                      } catch (storageError: unknown) {
+                        setPushError(storageError instanceof Error ? storageError.message : "Could not save the sound setting.");
+                      }
+                    }}
+                    type="checkbox"
+                  />
+                </label>
+                <div className="team-setting-option team-setting-sound">
+                  <span><strong>Custom sound</strong><small>Choose an audio file up to 512 KB. Browser playback rules apply.</small></span>
+                  <div>
+                    <label className="secondary-button team-file-picker">Choose sound<input accept="audio/*" onChange={(event) => { saveCustomSound(event.target.files?.[0]); event.currentTarget.value = ""; }} type="file" /></label>
+                    {customSound && (
+                      <button
+                        className="team-text-button"
+                        onClick={() => {
+                          try {
+                            window.localStorage.removeItem("countadocs-workspace-custom-sound");
+                            setCustomSound("");
+                            setPushError("");
+                          } catch (storageError: unknown) {
+                            setPushError(storageError instanceof Error ? storageError.message : "Could not remove the custom sound.");
+                          }
+                        }}
+                        type="button"
+                      >
+                        Use default sound
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <div className="team-setting-option team-setting-push">
+                  <span>
+                    <strong>Browser push notifications</strong>
+                    <small>Receive workspace alerts when the website is closed, if your browser and device support it.</small>
+                  </span>
+                  {pushAvailable && browserPushSupported ? (
+                    <button
+                      className="secondary-button"
+                      disabled={pushBusy}
+                      onClick={() => void (pushEnabled ? disablePushNotifications() : enablePushNotifications())}
+                      type="button"
+                    >
+                      {pushBusy ? "Saving…" : pushEnabled ? "Disable for this workspace" : "Enable on this device"}
+                    </button>
+                  ) : (
+                    <span className="team-muted">
+                      {browserPushSupported ? "Push service is not configured." : "This browser does not support background push."}
+                    </span>
                   )}
                 </div>
+                {pushError && <p className="team-error" role="alert">{pushError}</p>}
               </div>
-              <div className="team-setting-option team-setting-push">
-                <span>
-                  <strong>Browser push notifications</strong>
-                  <small>Receive workspace alerts when the website is closed, if your browser and device support it.</small>
-                </span>
-                {pushAvailable && browserPushSupported ? (
-                  <button
-                    className="secondary-button"
-                    disabled={pushBusy}
-                    onClick={() => void (pushEnabled ? disablePushNotifications() : enablePushNotifications())}
-                    type="button"
-                  >
-                    {pushBusy ? "Saving…" : pushEnabled ? "Disable for this workspace" : "Enable on this device"}
-                  </button>
-                ) : (
-                  <span className="team-muted">
-                    {browserPushSupported ? "Push service is not configured." : "This browser does not support background push."}
-                  </span>
-                )}
-              </div>
-              {pushError && <p className="team-error" role="alert">{pushError}</p>}
-            </div>
-          </section>
+            </section>
+          )
         )}
 
-        {role === "accountant" && joinAnotherOpen && (
+        {role === "accountant" && accountantView === "settings" && joinAnotherOpen && (
           <section className="team-card team-join-card">
             <div className="team-card-heading"><div><h2>Join another workspace</h2><p>Use an invitation from another manager to add another authorized workspace.</p></div></div>
             <form onSubmit={(event) => { event.preventDefault(); void joinWorkspace(); }}>
-              <label>8-digit workspace access code
-                <input autoComplete="off" inputMode="numeric" onChange={(event) => setJoinCode(event.target.value)} placeholder="Enter the code from your manager" value={joinCode} />
+              <label>8-character workspace access code
+                <input autoCapitalize="characters" autoComplete="off" inputMode="text" maxLength={9} onChange={(event) => setJoinCode(formatInvitationCode(event.target.value))} placeholder="XXXX-XXXX" spellCheck={false} value={joinCode} />
               </label>
               <div className="team-action-row">
-                <button className="primary-button" disabled={working || !joinCode.trim()} type="submit">{working ? "Joining…" : "Join workspace"}</button>
-                <button className="secondary-button" disabled={working || cameraActive} onClick={() => void scanWithCamera()} type="button">Scan QR</button>
-                <label className="secondary-button team-file-picker">Upload QR image<input accept="image/*" onChange={(event) => { const file = event.target.files?.[0]; if (file) void scanUploadedQr(file); event.currentTarget.value = ""; }} type="file" /></label>
+                <button className="primary-button" disabled={working || !isCompleteInvitationCode(joinCode)} type="submit">{working ? "Joining…" : "Join workspace"}</button>
+                {showMobileQrOptions && <div className="team-mobile-qr-options">
+                  <>
+                    {supportsQrCamera() && <button className="secondary-button" disabled={working || cameraActive} onClick={() => void scanWithCamera()} type="button">Scan QR</button>}
+                    <label className="secondary-button team-file-picker">Upload QR image<input accept="image/png,image/jpeg" onChange={(event) => { const file = event.target.files?.[0]; if (file) void scanUploadedQr(file); event.currentTarget.value = ""; }} type="file" /></label>
+                  </>
+                </div>}
               </div>
               {cameraActive && <div className="team-camera"><video autoPlay muted playsInline ref={videoRef} /><button className="secondary-button" onClick={stopCamera} type="button">Stop camera</button></div>}
             </form>
@@ -1007,20 +1489,40 @@ export default function WorkspaceTeam({
 
         {role === "manager" && (
           <section className="team-card team-invitation-card">
-            <div className="team-card-heading"><div><h2>Accountant invitations</h2><p>8-digit codes expire after 7 days and allow up to 10 accountants to join.</p></div><button className="primary-button" disabled={working} onClick={() => void createInvitation()} type="button">{working ? "Working…" : "Generate invitation"}</button></div>
+            <div className="team-card-heading"><div><h2>Accountant invitations</h2><p>Generate one permanent XXXX-XXXX code and QR code for a specific accountant. It stays saved and can be revoked anytime.</p></div></div>
+            <form className="team-invitation-form" onSubmit={(event) => { event.preventDefault(); void createInvitation(); }}>
+              <label htmlFor="accountant-invitation-email">Accountant email</label>
+              <div>
+                <input autoComplete="email" id="accountant-invitation-email" onChange={(event) => setInvitationEmail(event.target.value)} placeholder="accountant@example.com" required type="email" value={invitationEmail} />
+                <button className="primary-button" disabled={working} type="submit">{working ? "Working…" : "Generate invitation"}</button>
+              </div>
+            </form>
             {invitationCode && (
               <div className="team-new-invitation">
                 {invitationQr && <Image alt="QR code for the accountant invitation" height={160} src={invitationQr} unoptimized width={160} />}
                 <div className="team-invitation-code"><strong>{invitationCode}</strong><button className="secondary-button" onClick={() => void copyInvitationCode()} type="button">Copy code</button></div>
                 {invitationQr && <a className="secondary-button" download="accountant-invitation.png" href={invitationQr}>Download QR</a>}
-                <p>Share the QR code or invitation code only with the accountant you want to add.</p>
+                <p>Share this permanent QR code or code only with the accountant you want to add.</p>
               </div>
             )}
             <div className="team-invitation-list">
               {activeInvitations.map((invitation) => (
                 <div className="team-invitation-row" key={invitation.id}>
-                  <span><strong>{invitation.uses_count}/{invitation.max_uses} joined</strong><small>Expires {formatTime(invitation.expires_at)}</small></span>
-                  <button className="team-text-button" disabled={working} onClick={() => void revokeInvitation(invitation.id)} type="button">Revoke</button>
+                  <span>
+                    <strong>
+                      {invitation.invitee_email ?? "Unassigned invitation"}
+                      {invitation.access_code ? ` · ${invitation.access_code}` : ""}
+                    </strong>
+                    <small>{invitation.uses_count}/{invitation.max_uses} verified · Permanent</small>
+                  </span>
+                  <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+                    {invitation.qr_code && (
+                      <a className="team-text-button" download={`accountant-invitation-${invitation.access_code || invitation.id}.png`} href={invitation.qr_code}>
+                        Download QR
+                      </a>
+                    )}
+                    <button className="team-text-button" disabled={working} onClick={() => void revokeInvitation(invitation.id)} type="button">Revoke</button>
+                  </div>
                 </div>
               ))}
               {activeInvitations.length === 0 && <p className="team-muted">No active invitations.</p>}
@@ -1043,27 +1545,42 @@ export default function WorkspaceTeam({
           </section>
         )}
 
-        <section className="team-card team-messages-card" id="team-messages-card">
-          <div className="team-card-heading"><div><h2>Workspace messages</h2><p>One shared conversation for your team. {unreadNotifications > 0 ? `${unreadNotifications} unread notification(s).` : ""}</p></div></div>
-          <div aria-live="polite" className="team-message-list">
-            {messages.map((message) => {
-              const isOwnMessage = message.sender_id === currentUserId;
-              const readBy = message.read_by.filter((name) => name !== message.sender_name);
-              return (
-                <article className={`team-message${isOwnMessage ? " own" : ""}`} id={`team-message-${message.id}`} key={message.id}>
-                  <div className="team-message-meta"><strong>{message.sender_name}</strong><time dateTime={message.created_at}>{formatTime(message.created_at)}</time></div>
-                  <p>{message.content}</p>
-                  {isOwnMessage && <small className="team-read-status">{readBy.length ? `Read by ${readBy.join(", ")}` : "Unread"}</small>}
-                </article>
-              );
-            })}
-            {messages.length === 0 && <p className="team-muted">No team messages yet. Send the first message.</p>}
-          </div>
-          <form className="team-compose" onSubmit={(event) => void sendMessage(event)}>
-            <textarea maxLength={4000} onChange={(event) => setMessageDraft(event.target.value)} placeholder="Write a message to your team…" value={messageDraft} />
-            <button className="primary-button" disabled={working || !messageDraft.trim()} type="submit">Send message</button>
-          </form>
-        </section>
+        {(role === "manager" || accountantView === "messages") && (
+          role === "accountant" ? (
+            <AccountantMessagesView
+              currentUserId={currentUserId}
+              managerName={managerName}
+              messages={messages}
+              messageDraft={messageDraft}
+              onMessageDraftChange={setMessageDraft}
+              onSend={(event) => void sendMessage(event)}
+              sending={working}
+              workspaceName={team.workspace?.name ?? "Workspace"}
+            />
+          ) : (
+            <section className="team-card team-messages-card" id="team-messages-card">
+              <div className="team-card-heading"><div><h2>Workspace messages</h2><p>One shared conversation for your team. {unreadNotifications > 0 ? `${unreadNotifications} unread notification(s).` : ""}</p></div></div>
+              <div aria-live="polite" className="team-message-list">
+                {messages.map((message) => {
+                  const isOwnMessage = message.sender_id === currentUserId;
+                  const readBy = message.read_by.filter((name) => name !== message.sender_name);
+                  return (
+                    <article className={`team-message${isOwnMessage ? " own" : ""}`} id={`team-message-${message.id}`} key={message.id}>
+                      <div className="team-message-meta"><strong>{message.sender_name}</strong><time dateTime={message.created_at}>{formatTime(message.created_at)}</time></div>
+                      <p>{message.content}</p>
+                      {isOwnMessage && <small className="team-read-status">{readBy.length ? `Read by ${readBy.join(", ")}` : "Unread"}</small>}
+                    </article>
+                  );
+                })}
+                {messages.length === 0 && <p className="team-muted">No team messages yet. Send the first message.</p>}
+              </div>
+              <form className="team-compose" onSubmit={(event) => void sendMessage(event)}>
+                <textarea maxLength={4000} onChange={(event) => setMessageDraft(event.target.value)} placeholder="Write a message to your team…" value={messageDraft} />
+                <button className="primary-button" disabled={working || !messageDraft.trim()} type="submit">Send message</button>
+              </form>
+            </section>
+          )
+        )}
 
         {role === "manager" && (
           <section className="team-card">
@@ -1091,24 +1608,41 @@ export default function WorkspaceTeam({
           </section>
         )}
 
-        <section className="team-card team-files-card">
-          <div className="team-card-heading"><div><h2>Shared workspace files</h2><p>Private files available only to this workspace.</p></div>
-            <label className={`secondary-button team-file-picker${uploadProgress !== null ? " disabled" : ""}`}>Upload file<input accept={Array.from(allowedTypes).join(",")} disabled={uploadProgress !== null} onChange={(event) => { const file = event.target.files?.[0]; if (file) uploadFile(file); event.currentTarget.value = ""; }} type="file" /></label>
-          </div>
-          {uploadProgress !== null && <div aria-label={`Upload progress: ${uploadProgress}%`} aria-valuemax={100} aria-valuemin={0} aria-valuenow={uploadProgress} className="team-progress" role="progressbar"><span style={{ width: `${uploadProgress}%` }} /></div>}
-          <div className="team-file-list">
-            {files.map((file) => (
-              <div className="team-file-row" id={`team-file-${file.id}`} key={file.id}>
-                <span className="team-file-icon" aria-hidden="true">▤</span>
-                <span><strong>{file.file_name}</strong><small>{messageName(file.uploaded_by)} · {formatFileSize(Number(file.size_bytes))} · {formatTime(file.created_at)}</small></span>
-                {file.signed_url && <a className="team-text-button" href={file.signed_url} rel="noreferrer" target="_blank">Download</a>}
+        {(role === "manager" || accountantView === "documents") && (
+          role === "accountant" ? (
+            <AccountantDocumentsView
+              accountantDocuments={accountantDocuments}
+              clientDocuments={clientDocuments}
+              clientRequests={clientRequests}
+              documentTypes={accountantDocumentTypes}
+              focusFileId={focusFileId}
+              loading={accountantDocumentsLoading}
+              onDeleteAccountantDocument={deleteAccountantDocument}
+              onSelectDocumentType={setDocumentType}
+              onUploadFile={uploadAccountantDocument}
+              selectedDocumentType={documentType}
+            />
+          ) : (
+            <section className="team-card team-files-card">
+              <div className="team-card-heading"><div><h2>Shared workspace files</h2><p>Private files available only to this workspace.</p></div>
+                <label className={`secondary-button team-file-picker${uploadProgress !== null ? " disabled" : ""}`}>Upload file<input accept={Array.from(allowedTypes).join(",")} disabled={uploadProgress !== null} onChange={(event) => { const file = event.target.files?.[0]; if (file) uploadFile(file); event.currentTarget.value = ""; }} type="file" /></label>
               </div>
-            ))}
-            {files.length === 0 && <p className="team-muted">No shared workspace files yet.</p>}
-          </div>
-        </section>
+              {uploadProgress !== null && <div aria-label={`Upload progress: ${uploadProgress}%`} aria-valuemax={100} aria-valuemin={0} aria-valuenow={uploadProgress} className="team-progress" role="progressbar"><span style={{ width: `${uploadProgress}%` }} /></div>}
+              <div className="team-file-list">
+                {files.map((file) => (
+                  <div className="team-file-row" id={`team-file-${file.id}`} key={file.id}>
+                    <span className="team-file-icon" aria-hidden="true">▤</span>
+                    <span><strong>{file.file_name}</strong><small>{messageName(file.uploaded_by)} · {formatFileSize(Number(file.size_bytes))} · {formatTime(file.created_at)}</small></span>
+                    {file.signed_url && <a className="team-text-button" href={file.signed_url} rel="noreferrer" target="_blank">Download</a>}
+                  </div>
+                ))}
+                {files.length === 0 && <p className="team-muted">No shared workspace files yet.</p>}
+              </div>
+            </section>
+          )
+        )}
 
-        <section className="team-card">
+        {role === "manager" && <section className="team-card">
           <div className="team-card-heading"><div><h2>Notifications</h2><p>Messages, nudges, and file updates for this account.</p></div></div>
           <div className="team-notification-list">
             {notifications.map((notification) => (
@@ -1118,7 +1652,7 @@ export default function WorkspaceTeam({
             ))}
             {notifications.length === 0 && <p className="team-muted">No workspace notifications.</p>}
           </div>
-        </section>
+        </section>}
       </div>
     </section>
   );

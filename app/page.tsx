@@ -12,7 +12,6 @@ import {
   getServerManagedAccessToken,
   getSupabaseClient,
   restoreServerManagedSession,
-  setServerManagedSession,
 } from "@/lib/supabase";
 import {
   getSubscriptionAmountEur,
@@ -21,9 +20,17 @@ import {
   type SubscriptionBillingCycle,
   type SubscriptionPlanId,
 } from "@/lib/subscription-plans";
+import {
+  createDocumentTypeValue,
+  defaultDocumentTypes,
+  documentTypeColors,
+  parseDocumentTypeOptions,
+} from "@/lib/document-types";
+import type { DocumentTypeOption } from "@/lib/document-types";
+import { saveLocalePreference, useLocale } from "@/lib/locale";
+import type { Locale } from "@/lib/locale";
 
 type RequestStatus = "Awaiting client action" | "Nudge sent" | "Documents submitted" | "Deadline set" | "Overdue";
-type Locale = "en" | "fr" | "ar";
 type Screen = "landing" | "role-selection" | "plans" | "checkout" | "auth" | "restoring" | "app";
 type PersistedScreen = Exclude<Screen, "restoring">;
 type BillingCycle = SubscriptionBillingCycle;
@@ -31,6 +38,26 @@ type DisplayCurrency = "DZD" | "USD" | "EUR";
 type Greeting = "Good morning" | "Good afternoon" | "Good evening";
 type PlanId = SubscriptionPlanId;
 const otpResendCooldownSeconds = 60;
+const otpStateStorageKey = "countadocs-auth-otp-state";
+type AuthWorkspace = { managerId?: unknown; role?: unknown };
+
+function getAccountantPostAuthPath(workspaces: AuthWorkspace[], invite: string) {
+  if (invite) return `/accountant?join=1&invite=${encodeURIComponent(invite)}`;
+
+  const accountantWorkspaceIds = Array.from(new Set(
+    workspaces.flatMap((workspace) =>
+      workspace.role === "accountant" && typeof workspace.managerId === "string"
+        ? [workspace.managerId]
+        : []
+    ),
+  ));
+  if (accountantWorkspaceIds.length > 1) return "/accountant?switcher=1";
+  if (accountantWorkspaceIds.length === 1) {
+    return `/accountant?workspaceId=${encodeURIComponent(accountantWorkspaceIds[0])}`;
+  }
+  return "/accountant?join=1";
+}
+
 type DocumentRequest = {
   id: string;
   clientId: string;
@@ -43,14 +70,6 @@ type DocumentRequest = {
   deadlineNotificationError?: string | null;
 };
 type DocumentCategory = string;
-type DocumentTypeColor = "teal" | "blue" | "violet" | "amber";
-type DocumentTypeOption = {
-  value: string;
-  label: string;
-  description?: string;
-  color?: DocumentTypeColor;
-  isDefault?: boolean;
-};
 type ClientDocument = {
   id: string;
   clientId: string;
@@ -231,6 +250,24 @@ const workspaceViews = new Set<string>([
   "Manage Accountants",
   "Settings",
 ]);
+const workspaceViewSlugs: Record<View, string> = {
+  Dashboard: "dashboard",
+  Clients: "clients",
+  Messages: "messages",
+  Documents: "documents",
+  "Document Types": "document-types",
+  "Manage Accountants": "manage-accountants",
+  Settings: "settings",
+};
+const workspaceViewBySlug = new Map(
+  Object.entries(workspaceViewSlugs).map(([view, slug]) => [slug, view as View]),
+);
+
+function readWorkspaceViewFromUrl(savedView: View): View {
+  if (typeof window === "undefined") return savedView;
+  const slug = new URLSearchParams(window.location.search).get("view");
+  return (slug && workspaceViewBySlug.get(slug)) || savedView;
+}
 const persistedScreens = new Set<string>(["landing", "role-selection", "plans", "checkout", "auth", "app"]);
 const messageRequestTimeoutMs = 60_000;
 
@@ -264,12 +301,51 @@ function savePersistedScreen(screen: Screen) {
   }
 }
 
+function readPersistedOtpState(): { email: string; sent: boolean; cooldown: number } | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const parsed = JSON.parse(window.sessionStorage.getItem(otpStateStorageKey) || "null") as {
+      email?: unknown;
+      sent?: unknown;
+      cooldown?: unknown;
+    } | null;
+    if (!parsed || typeof parsed.email !== "string" || typeof parsed.sent !== "boolean") return null;
+    return {
+      email: parsed.email,
+      sent: parsed.sent,
+      cooldown: typeof parsed.cooldown === "number" && parsed.cooldown >= 0 ? parsed.cooldown : 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function savePersistedOtpState(email: string, sent: boolean, cooldown: number) {
+  if (typeof window === "undefined") return;
+  try {
+    window.sessionStorage.setItem(otpStateStorageKey, JSON.stringify({ email, sent, cooldown }));
+  } catch {
+    // OTP state is optional; authentication still works without it.
+  }
+}
+
+function clearPersistedOtpState() {
+  if (typeof window === "undefined") return;
+  try {
+    window.sessionStorage.removeItem(otpStateStorageKey);
+  } catch {
+    // The optional browser state may already be unavailable.
+  }
+}
+
 const pageScreenListeners = new Set<() => void>();
 let transientPageScreen: Screen | null = null;
 
 function getPageScreenSnapshot(): Screen {
   if (typeof window === "undefined") return "landing";
-  if (new URLSearchParams(window.location.search).get("invite")?.trim()) return "auth";
+  const search = new URLSearchParams(window.location.search);
+  if (search.get("invite")?.trim()) return "auth";
+  if (search.get("role") === "accountant") return "auth";
   if (transientPageScreen) return transientPageScreen;
   return readPersistedScreen() ?? (readWorkspaceUiState() ? "app" : "landing");
 }
@@ -343,34 +419,10 @@ const phoneCountries = getCountries()
   .map((country) => ({ country, callingCode: getCountryCallingCode(country) }))
   .sort((a, b) => b.callingCode.length - a.callingCode.length);
 
-const documentTypeColors: DocumentTypeColor[] = ["teal", "blue", "violet", "amber"];
-const defaultDocumentTypes: DocumentTypeOption[] = [
-  { value: "bank_statements", label: "Bank Statements", description: "Monthly bank account statements and transaction summaries.", color: "teal", isDefault: true },
-  { value: "invoices", label: "Invoices", description: "Sales invoices, supplier bills, and credit notes.", color: "blue", isDefault: true },
-  { value: "tax_forms", label: "Tax Forms", description: "Tax declarations, filings, and official tax notices.", color: "violet", isDefault: true },
-  { value: "payroll", label: "Payroll", description: "Employee payslips, timesheets, and social contributions.", color: "amber", isDefault: true },
-  { value: "receipts", label: "Receipts", description: "Expense receipts, proof of payment, and petty cash.", color: "teal", isDefault: true },
-  { value: "other", label: "Other", description: "Additional supporting documents and miscellaneous files.", color: "blue", isDefault: true },
-];
 const defaultDocumentTypesByValue = new Map(defaultDocumentTypes.map((item) => [item.value, item]));
 const defaultDocumentTypeLabels: Record<string, string> = Object.fromEntries(
   defaultDocumentTypes.map((item) => [item.value, item.label]),
 );
-
-function createDocumentTypeValue(label: string, existing: DocumentTypeOption[]) {
-  const asciiSlug = label
-    .trim()
-    .toLowerCase()
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .replace(/[^a-z0-9]+/g, "_")
-    .replace(/^_+|_+$/g, "");
-  const base = asciiSlug || "custom_type";
-  if (!existing.some((item) => item.value === base)) return base;
-  let suffix = 2;
-  while (existing.some((item) => item.value === `${base}_${suffix}`)) suffix += 1;
-  return `${base}_${suffix}`;
-}
 
 function readDocumentTypes(userId: string): DocumentTypeOption[] {
   try {
@@ -398,6 +450,14 @@ function readDocumentTypes(userId: string): DocumentTypeOption[] {
     return valid;
   } catch {
     return defaultDocumentTypes;
+  }
+}
+
+function hasStoredDocumentTypes(userId: string) {
+  try {
+    return window.localStorage.getItem(`autolyn-document-types-${userId}`) !== null;
+  } catch {
+    return false;
   }
 }
 
@@ -1483,13 +1543,14 @@ export default function Home() {
   const [pendingAccountantInvite] = useState(() =>
     typeof window === "undefined" ? "" : new URLSearchParams(window.location.search).get("invite")?.trim() ?? ""
   );
+  const [restoredOtpState] = useState(readPersistedOtpState);
   useEffect(() => {
     if (authRole === "accountant") setScreen("auth");
   }, [authRole, setScreen]);
-  const [authIdentifier, setAuthIdentifier] = useState("");
+  const [authIdentifier, setAuthIdentifier] = useState(restoredOtpState?.email ?? "");
   const [otpCode, setOtpCode] = useState("");
-  const [otpSent, setOtpSent] = useState(false);
-  const [otpCooldown, setOtpCooldown] = useState(0);
+  const [otpSent, setOtpSent] = useState(restoredOtpState?.sent ?? false);
+  const [otpCooldown, setOtpCooldown] = useState(restoredOtpState?.cooldown ?? 0);
   const [otpRequestPending, setOtpRequestPending] = useState(false);
   const [authNotice, setAuthNotice] = useState("");
   const [authRestoreAttempt, setAuthRestoreAttempt] = useState(0);
@@ -1502,9 +1563,11 @@ export default function Home() {
   const [workspacePlanUnavailable, setWorkspacePlanUnavailable] = useState(false);
   const [awaitingPlanVerification, setAwaitingPlanVerification] = useState(false);
   const authUserIdRef = useRef<string | null>(null);
-  const [locale, setLocale] = useState<Locale>("en");
+  const locale = useLocale();
   const [greeting, setGreeting] = useState<Greeting>("Good morning");
-  const [view, setView] = useState<View>(restoredWorkspaceUiState?.view ?? "Dashboard");
+  const [view, setView] = useState<View>(() =>
+    readWorkspaceViewFromUrl(restoredWorkspaceUiState?.view ?? "Dashboard")
+  );
   const [clients, setClients] = useState<Client[]>([]);
   const [currentTime, setCurrentTime] = useState<number | null>(null);
   const [clientsLoading, setClientsLoading] = useState(true);
@@ -1625,6 +1688,7 @@ export default function Home() {
   const [newDocumentTypeDescription, setNewDocumentTypeDescription] = useState("");
   const [documentTypeFormError, setDocumentTypeFormError] = useState("");
   const [documentTypeToDelete, setDocumentTypeToDelete] = useState<DocumentTypeOption | null>(null);
+  const [editingDocumentType, setEditingDocumentType] = useState<DocumentTypeOption | null>(null);
   const [documentCategory, setDocumentCategory] = useState<string>(restoredWorkspaceUiState?.documentCategory ?? "all");
   const [documentClientId, setDocumentClientId] = useState<string | null>(
     restoredWorkspaceUiState?.documentClientId ?? null,
@@ -1724,6 +1788,14 @@ export default function Home() {
     selectedDocumentId,
     clientFilter,
   ]);
+
+  useEffect(() => {
+    if (screen !== "app" || typeof window === "undefined") return;
+    const url = new URL(window.location.href);
+    url.pathname = "/";
+    url.searchParams.set("view", workspaceViewSlugs[view]);
+    window.history.replaceState(null, "", `${url.pathname}?${url.searchParams.toString()}`);
+  }, [screen, view]);
 
   useEffect(() => {
     const saveCurrentScroll = () => {
@@ -1870,6 +1942,14 @@ export default function Home() {
     return () => window.clearTimeout(timer);
   }, [otpCooldown]);
 
+  useEffect(() => {
+    if (otpSent) {
+      savePersistedOtpState(authIdentifier, true, otpCooldown);
+    } else if (!otpRequestPending) {
+      clearPersistedOtpState();
+    }
+  }, [authIdentifier, otpCooldown, otpRequestPending, otpSent]);
+
   const copyWorkspaceCode = async () => {
     if (!workspaceCode) return;
     try {
@@ -1947,6 +2027,11 @@ export default function Home() {
       document.removeEventListener("keydown", handleKeyDown);
     };
   }, [showNotifications]);
+
+  const handleLocaleChange = (value: string) => {
+    const nextLocale = value as Locale;
+    saveLocalePreference(nextLocale);
+  };
 
   const t = useCallback((text: string) => locale === "en" ? text : translations[locale][text] ?? text, [locale]);
 
@@ -2074,6 +2159,14 @@ export default function Home() {
 
     let validationSequence = 0;
     const acceptSession = async (session: Session, event: string) => {
+      if (readPersistedOtpState()?.sent) {
+        setScreen("auth");
+        setClientsLoading(false);
+        return;
+      }
+      if (otpVerificationInFlightRef.current) {
+        return;
+      }
       const currentValidation = ++validationSequence;
       try {
         const accessResponse = await fetch("/api/auth/manager-access", {
@@ -2082,11 +2175,19 @@ export default function Home() {
         });
         if (disposed || currentValidation !== validationSequence) return;
         if (accessResponse.status === 401 || accessResponse.status === 403) {
+          const pendingOtpState = readPersistedOtpState();
+          if (pendingOtpState?.sent) {
+            setScreen("auth");
+            setClientsLoading(false);
+            setAuthNotice(t("The session is still reconnecting. Enter the newest code sent to your email."));
+            return;
+          }
           await supabase.auth.signOut({ scope: "local" });
           syncAuthUser(null);
           setOtpSent(false);
           setOtpCode("");
           setOtpCooldown(0);
+          clearPersistedOtpState();
           setAuthNotice("");
           setScreen("auth");
           setClientsLoading(false);
@@ -2108,25 +2209,16 @@ export default function Home() {
           || new URLSearchParams(window.location.search).get("invite")
           || "";
         const inviteQuery = invite ? `&invite=${encodeURIComponent(invite)}` : "";
-        if (workspaces.length > 1) {
-          router.replace(`/accountant?switcher=1${inviteQuery}`);
+        if (authRole === "accountant" || accessResult.role === "accountant") {
+          window.location.assign(getAccountantPostAuthPath(workspaces, invite));
           return;
         }
         if (accessResult.role === "manager" && invite) {
-          router.replace(`/accountant?join=1&invite=${encodeURIComponent(invite)}`);
+          router.replace("/");
           return;
         }
-        if (accessResult.role === "accountant" && invite) {
-          router.replace(`/accountant?join=1&invite=${encodeURIComponent(invite)}`);
-          return;
-        }
-        if (accessResult.role === "accountant") {
-          const membership = workspaces.find((workspace) => workspace.role === "accountant");
-          const workspaceQuery = typeof membership?.managerId === "string"
-            ? `&workspaceId=${encodeURIComponent(membership.managerId)}`
-            : "";
-          const query = (workspaceQuery + inviteQuery).replace(/^&/, "?");
-          router.replace(`/accountant${query}`);
+        if (workspaces.length > 1) {
+          router.replace(`/accountant?switcher=1${inviteQuery}`);
           return;
         }
         if (accessResult.role !== "manager" && accessResult.role !== "platform_admin") {
@@ -2158,6 +2250,20 @@ export default function Home() {
     };
 
     const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
+      if (readPersistedOtpState()?.sent) {
+        setScreen("auth");
+        return;
+      }
+      if (otpVerificationInFlightRef.current) {
+        return;
+      }
+      if (!session && otpVerificationInFlightRef.current) {
+        return;
+      }
+      if (!session && readPersistedOtpState()?.sent) {
+        setScreen("auth");
+        return;
+      }
       if (session && event === "SIGNED_IN") {
         void acceptSession(session, event);
         return;
@@ -2227,10 +2333,25 @@ export default function Home() {
 
     void restoreServerManagedSession(supabase).then(async ({ authenticated }) => {
       if (disposed) return;
+      if (readPersistedOtpState()?.sent) {
+        setScreen("auth");
+        setClientsLoading(false);
+        return;
+      }
+      if (otpVerificationInFlightRef.current) return;
+      const restoreSearch = new URLSearchParams(window.location.search);
+      if (restoreSearch.get("role") === "accountant" || restoreSearch.has("invite")) {
+        setScreen("auth");
+      }
       if (!authenticated) {
         syncAuthUser(null);
         setClientsLoading(false);
         setClientsLoadFailed(false);
+        const restoreSearch = new URLSearchParams(window.location.search);
+        if (restoreSearch.get("role") === "accountant" || restoreSearch.has("invite") || readPersistedOtpState()?.sent) {
+          setScreen("auth");
+          return;
+        }
         const savedScreen = readPersistedScreen();
         if (!savedScreen || savedScreen === "app") setScreen("landing");
         return;
@@ -2264,7 +2385,7 @@ export default function Home() {
       disposed = true;
       subscription.unsubscribe();
     };
-  }, [t, authRestoreAttempt, pendingAccountantInvite, router, setScreen]);
+  }, [t, authRestoreAttempt, authRole, pendingAccountantInvite, router, setScreen]);
 
   useEffect(() => {
     const userId = authUser?.id;
@@ -2611,9 +2732,56 @@ export default function Home() {
     let channel: ReturnType<typeof activeSupabase.channel> | null = null;
     requestedMessageClientIdRef.current = new URLSearchParams(window.location.search).get("clientId");
     async function loadWorkspaceRecords() {
-      setDocumentTypes(readDocumentTypes(activeUser.id));
+      const localDocumentTypes = readDocumentTypes(activeUser.id);
+      setDocumentTypes(localDocumentTypes);
       const accessToken = await getServerManagedAccessToken(activeSupabase);
       if (disposed) return;
+      if (accessToken) {
+        try {
+          const headers = { Authorization: `Bearer ${accessToken}` };
+          const response = await fetch("/api/workspace/document-types", { cache: "no-store", headers });
+          const result = await response.json() as {
+            data?: unknown;
+            legacyImported?: boolean;
+            error?: string;
+          };
+          if (!response.ok || !Array.isArray(result.data)) {
+            throw new Error(result.error || "Could not load workspace document types.");
+          }
+
+          let sharedTypes = parseDocumentTypeOptions(result.data);
+          if (!sharedTypes) throw new Error("The shared document type list is invalid.");
+          if (result.legacyImported === false) {
+            const importTypes = hasStoredDocumentTypes(activeUser.id)
+              ? localDocumentTypes
+              : defaultDocumentTypes;
+            const importResponse = await fetch("/api/workspace/document-types", {
+              method: "POST",
+              headers: { ...headers, "Content-Type": "application/json" },
+              body: JSON.stringify({ types: importTypes, replace: true, legacyImport: true }),
+            });
+            const imported = await importResponse.json() as { data?: unknown; error?: string };
+            if (!importResponse.ok || !Array.isArray(imported.data)) {
+              throw new Error(imported.error || "Could not migrate document types to the shared workspace catalog.");
+            }
+            sharedTypes = parseDocumentTypeOptions(imported.data);
+            if (!sharedTypes) throw new Error("The shared document type list is invalid.");
+          }
+          if (disposed) return;
+          setDocumentTypes(sharedTypes);
+          try {
+            window.localStorage.setItem(`autolyn-document-types-${activeUser.id}`, JSON.stringify(sharedTypes));
+          } catch (storageError: unknown) {
+            console.warn("Could not cache shared workspace document types:", storageError);
+          }
+        } catch (typeError: unknown) {
+          if (!disposed) {
+            setDocumentNotice(typeError instanceof Error
+              ? `Could not load shared document types. ${typeError.message}`
+              : "Could not load shared document types.");
+          }
+        }
+      }
       const messagesRequest = (async (): Promise<{
         messageRows: unknown[];
         systemEventRows: unknown[];
@@ -2857,6 +3025,14 @@ export default function Home() {
         .on("postgres_changes", {
           event: "*",
           schema: "public",
+          table: "clients",
+          filter: `manager_id=eq.${activeUser.id}`,
+        }, () => {
+          void loadWorkspaceRecords();
+        })
+        .on("postgres_changes", {
+          event: "*",
+          schema: "public",
           table: "client_documents",
         }, (payload) => {
           if (payload.eventType === "DELETE") {
@@ -3044,10 +3220,12 @@ export default function Home() {
       return;
     }
     const requestSequence = ++otpRequestSequenceRef.current;
-    setOtpSent(true);
+    clearPersistedOtpState();
     setOtpCode("");
     setOtpCooldown(0);
     setOtpRequestPending(true);
+    setOtpSent(true);
+    savePersistedOtpState(email, true, 0);
     void (async () => {
       try {
         const response = await fetch("/api/auth/request-code", {
@@ -3059,26 +3237,35 @@ export default function Home() {
         const result = await response.json() as { message?: unknown; error?: unknown };
         if (requestSequence !== otpRequestSequenceRef.current) return;
         if (!response.ok) {
-          setOtpSent(false);
           if (response.status === 429) {
             const retryAfterSeconds = Number(response.headers.get("Retry-After"));
             if (Number.isSafeInteger(retryAfterSeconds) && retryAfterSeconds > 0) {
               setOtpCooldown(retryAfterSeconds);
+              savePersistedOtpState(email, true, retryAfterSeconds);
+            } else {
+              savePersistedOtpState(email, true, otpResendCooldownSeconds);
             }
             setAuthNotice(t("Please wait a moment before requesting another code."));
+            setOtpSent(true);
           } else {
+            setOtpSent(false);
+            clearPersistedOtpState();
             setAuthNotice(typeof result.error === "string"
               ? result.error
               : t("Could not send the verification code. Please try again later."));
           }
           return;
         }
-        setAuthNotice(t("A six-digit code has been requested. Check your inbox and spam folder."));
+        setOtpSent(true);
+        setOtpCode("");
         setOtpCooldown(otpResendCooldownSeconds);
+        savePersistedOtpState(email, true, otpResendCooldownSeconds);
+        setAuthNotice(t("A six-digit code has been requested. Check your inbox and spam folder."));
       } catch (error: unknown) {
         if (requestSequence !== otpRequestSequenceRef.current) return;
-        setOtpSent(false);
         setOtpCooldown(otpResendCooldownSeconds);
+        setOtpSent(true);
+        savePersistedOtpState(email, true, otpResendCooldownSeconds);
         setAuthNotice(error instanceof Error ? error.message : t("Authentication request failed. Please try again."));
       } finally {
         if (requestSequence === otpRequestSequenceRef.current) setOtpRequestPending(false);
@@ -3123,31 +3310,47 @@ export default function Home() {
         setAuthNotice(typeof result.error === "string" ? result.error : t("Invalid or expired 6-digit code. Please check and try again."));
         return;
       }
-      await setServerManagedSession(supabase, result.accessToken);
+      const workspaces = Array.isArray(result.workspaces) ? result.workspaces : [];
+      const verifiedRole = typeof result.role === "string" ? result.role : null;
+      window.sessionStorage.setItem("countadocs-accountant-auth-complete", "1");
       const invite = pendingAccountantInvite
         || new URLSearchParams(window.location.search).get("invite")
         || "";
       const inviteQuery = invite ? `&invite=${encodeURIComponent(invite)}` : "";
-      const workspaces = Array.isArray(result.workspaces) ? result.workspaces : [];
-      if (workspaces.length > 1) {
-        router.replace(`/accountant?switcher=1${inviteQuery}`);
+      const accountantMembership = workspaces.some((workspace) =>
+        String(workspace.role) === "accountant"
+      );
+      if (authRole === "accountant" || verifiedRole === "accountant" || accountantMembership) {
+        clearPersistedOtpState();
+        setOtpSent(false);
+        setOtpCode("");
+        setOtpCooldown(0);
+        window.location.replace(getAccountantPostAuthPath(workspaces, invite));
         return;
       }
       if (result.role === "manager" && invite) {
-        router.replace(`/accountant?join=1&invite=${encodeURIComponent(invite)}`);
+        clearPersistedOtpState();
+        setOtpSent(false);
+        setOtpCode("");
+        setOtpCooldown(0);
+        router.replace("/");
         return;
       }
-      if (result.role === "accountant" && invite) {
-        router.replace(`/accountant?join=1&invite=${encodeURIComponent(invite)}`);
+      if (workspaces.length > 1) {
+        clearPersistedOtpState();
+        setOtpSent(false);
+        setOtpCode("");
+        setOtpCooldown(0);
+        router.replace(`/accountant?switcher=1${inviteQuery}`);
         return;
       }
-      if (result.role === "accountant") {
-        const membership = workspaces.find((workspace) => workspace.role === "accountant");
-        const workspaceQuery = typeof membership?.managerId === "string"
-          ? `&workspaceId=${encodeURIComponent(membership.managerId)}`
-          : "";
-        router.replace(`/accountant${(workspaceQuery + inviteQuery).replace(/^&/, "?")}`);
-        return;
+      if (result.role === "manager" || result.role === "platform_admin") {
+        const sessionResult = await supabase.auth.getSession();
+        if (sessionResult.data.session) {
+          clearPersistedOtpState();
+          setAuthUser(sessionResult.data.session.user);
+          setScreen("app");
+        }
       }
       setOtpSent(false);
       setOtpCode("");
@@ -3179,6 +3382,7 @@ export default function Home() {
     setOtpCode("");
     setOtpCooldown(0);
     setAuthNotice("");
+    clearPersistedOtpState();
   }
 
   async function signOut() {
@@ -3346,17 +3550,62 @@ export default function Home() {
       .includes(messageSearch.trim().toLocaleLowerCase(locale));
   });
 
-  function persistDocumentTypes(nextTypes: DocumentTypeOption[]) {
-    setDocumentTypes(nextTypes);
-    if (!authUser) return;
+  async function persistDocumentTypeOption(option: DocumentTypeOption) {
+    const supabase = getSupabaseClient();
+    if (!supabase) throw new Error("Supabase is not configured.");
+    const accessToken = await getServerManagedAccessToken(supabase);
+    if (!accessToken) throw new Error("Sign in again to manage workspace document types.");
+    const response = await fetch("/api/workspace/document-types", {
+      method: "POST",
+      cache: "no-store",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ type: option }),
+    });
+    const result = await response.json() as { data?: unknown; error?: string };
+    if (!response.ok || !Array.isArray(result.data)) {
+      throw new Error(result.error || "Could not save this workspace document type.");
+    }
+    const sharedTypes = parseDocumentTypeOptions(result.data);
+    if (!sharedTypes) throw new Error("The shared document type list is invalid.");
+    setDocumentTypes(sharedTypes);
+  }
+
+  async function persistDocumentTypes(nextTypes: DocumentTypeOption[]) {
+    const newType = nextTypes.find((option) => !documentTypes.some((current) => current.value === option.value));
+    if (!newType) return;
+    const supabase = getSupabaseClient();
+    if (!supabase) throw new Error("Supabase is not configured.");
+    const accessToken = await getServerManagedAccessToken(supabase);
+    if (!accessToken) throw new Error("Sign in again to manage workspace document types.");
+    const response = await fetch("/api/workspace/document-types", {
+      method: "POST",
+      cache: "no-store",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ type: newType }),
+    });
+    const result = await response.json() as { data?: unknown; error?: string };
+    if (!response.ok || !Array.isArray(result.data)) {
+      throw new Error(result.error || "Could not save this workspace document type.");
+    }
+    const sharedTypes = parseDocumentTypeOptions(result.data);
+    if (!sharedTypes) throw new Error("The shared document type list is invalid.");
+    setDocumentTypes(sharedTypes);
     try {
-      window.localStorage.setItem(`autolyn-document-types-${authUser.id}`, JSON.stringify(nextTypes));
-    } catch {
-      // Ignore storage quota errors so in-session management still works.
+      if (authUser) {
+        window.localStorage.setItem(`autolyn-document-types-${authUser.id}`, JSON.stringify(sharedTypes));
+      }
+    } catch (storageError: unknown) {
+      console.warn("Could not cache shared workspace document types:", storageError);
     }
   }
 
-  function addDocumentType(event: FormEvent<HTMLFormElement>) {
+  async function addDocumentType(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const label = newDocumentTypeName.trim();
     if (!label) return;
@@ -3364,6 +3613,7 @@ export default function Home() {
     const duplicate = normalized === "all"
       || normalized === t("All").toLocaleLowerCase(locale)
       || documentTypes.some((item) =>
+        item.value !== editingDocumentType?.value &&
         item.label.toLocaleLowerCase(locale) === normalized
         || (item.isDefault && t(item.label).toLocaleLowerCase(locale) === normalized));
     if (duplicate) {
@@ -3372,23 +3622,66 @@ export default function Home() {
     }
     const description = newDocumentTypeDescription.trim();
     const nextOption: DocumentTypeOption = {
-      value: createDocumentTypeValue(label, documentTypes),
+      value: editingDocumentType?.value ?? createDocumentTypeValue(label, documentTypes),
       label,
       ...(description ? { description } : {}),
       color: documentTypeColors[documentTypes.length % documentTypeColors.length],
     };
-    persistDocumentTypes([...documentTypes, nextOption]);
-    setNewDocumentTypeName("");
-    setNewDocumentTypeDescription("");
-    setDocumentTypeFormError("");
-    setShowAddTypeModal(false);
-    setDocumentNotice("");
+    try {
+      if (editingDocumentType) {
+        await persistDocumentTypeOption(nextOption);
+      } else {
+        await persistDocumentTypes([...documentTypes, nextOption]);
+      }
+      setNewDocumentTypeName("");
+      setNewDocumentTypeDescription("");
+      setDocumentTypeFormError("");
+      setShowAddTypeModal(false);
+      setEditingDocumentType(null);
+      setDocumentNotice("");
+    } catch (saveError: unknown) {
+      setDocumentTypeFormError(saveError instanceof Error
+        ? saveError.message
+        : "Could not save this workspace document type.");
+    }
   }
 
-  function removeDocumentType(value: string) {
+  async function removeDocumentType(value: string) {
     const removedType = documentTypes.find((item) => item.value === value);
-    const nextTypes = documentTypes.filter((item) => item.value !== value);
-    persistDocumentTypes(nextTypes);
+    try {
+      const supabase = getSupabaseClient();
+      if (!supabase) throw new Error("Supabase is not configured.");
+      const accessToken = await getServerManagedAccessToken(supabase);
+      if (!accessToken) throw new Error("Sign in again to manage workspace document types.");
+      const response = await fetch("/api/workspace/document-types", {
+        method: "DELETE",
+        cache: "no-store",
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ value }),
+      });
+      const result = await response.json() as { data?: unknown; error?: string };
+      if (!response.ok || !Array.isArray(result.data)) {
+        throw new Error(result.error || "Could not remove this workspace document type.");
+      }
+      const sharedTypes = parseDocumentTypeOptions(result.data);
+      if (!sharedTypes) throw new Error("The shared document type list is invalid.");
+      setDocumentTypes(sharedTypes);
+      try {
+        if (authUser) {
+          window.localStorage.setItem(`autolyn-document-types-${authUser.id}`, JSON.stringify(sharedTypes));
+        }
+      } catch (storageError: unknown) {
+        console.warn("Could not cache shared workspace document types:", storageError);
+      }
+    } catch (removeError: unknown) {
+      setDocumentNotice(removeError instanceof Error
+        ? `Could not remove this document type. ${removeError.message}`
+        : "Could not remove this document type.");
+      return;
+    }
     if (documentCategory === value) setDocumentCategory("all");
     if (removedType && clientFilter === removedType.label) setClientFilter("all");
     if (removedType && newService === removedType.label && !showRequestForm) setNewService("");
@@ -4583,7 +4876,7 @@ export default function Home() {
       <div className="public-actions">
         <label className="language-picker">
           <span className="language-globe"><Icon name="globe" size={16} /></span>
-          <select aria-label="Language / Langue / اللغة" onChange={(event) => setLocale(event.target.value as Locale)} value={locale}>
+          <select aria-label="Language / Langue / اللغة" onChange={(event) => handleLocaleChange(event.target.value)} value={locale}>
             <option value="en">EN</option><option value="fr">FR</option><option value="ar">عربي</option>
           </select>
         </label>
@@ -4632,7 +4925,7 @@ export default function Home() {
           <div className="public-actions">
             <label className="language-picker">
               <span className="language-globe"><Icon name="globe" size={16} /></span>
-              <select aria-label="Language / Langue / اللغة" onChange={(event) => setLocale(event.target.value as Locale)} value={locale}>
+              <select aria-label="Language / Langue / اللغة" onChange={(event) => handleLocaleChange(event.target.value)} value={locale}>
                 <option value="en">EN</option><option value="fr">FR</option><option value="ar">عربي</option>
               </select>
             </label>
@@ -5381,24 +5674,17 @@ export default function Home() {
         <header className="auth-header">
           <a className="public-brand" href="#" onClick={(event) => { event.preventDefault(); setScreen("landing"); }}><span className="brand-mark"><Image alt="" height={1315} priority src="/countadocs-mark.png" unoptimized width={1600} /></span><span>Counta<strong>Docs</strong></span></a>
           <div className="public-actions">
-            <label className="language-picker"><span className="language-globe"><Icon name="globe" size={16} /></span><select aria-label="Language / Langue / اللغة" onChange={(event) => setLocale(event.target.value as Locale)} value={locale}><option value="en">EN</option><option value="fr">FR</option><option value="ar">عربي</option></select></label>
+            <label className="language-picker"><span className="language-globe"><Icon name="globe" size={16} /></span><select aria-label="Language / Langue / اللغة" onChange={(event) => handleLocaleChange(event.target.value)} value={locale}><option value="en">EN</option><option value="fr">FR</option><option value="ar">عربي</option></select></label>
             <button className="back-home" onClick={() => setScreen("landing")} type="button">← {t("Back to home")}</button>
           </div>
         </header>
-        <main className="auth-main">
-          <aside className="auth-aside">
-            <div className="auth-aside-art"><Icon name="file" size={54} /><span>+</span><Icon name="check" size={30} /></div>
-            <p className="auth-kicker">{t("COUNTADOCS · YOUR ACCOUNTING WORKSPACE")}</p>
-            <h1>{t("Your work,")}<br />{t("beautifully in order.")}</h1>
-            <p>{t("Bookkeeping, tax documents, and client requests—organized in one calm workspace.")}</p>
-            <div className="auth-paper-note"><Icon name="check" size={17} /> {t("Tax forms · Receipts · Statements")}</div>
-          </aside>
+        <main className="auth-main auth-main-centered">
           <div className="auth-panel">
             <section className="auth-card">
             <div className="auth-card-heading">
               <div className="auth-heading-title">
                 <h2>{t("Access your workspace")}</h2>
-                {authIntent === "registration" && !otpSent && (
+                {(authRole === "accountant" || (authIntent === "registration" && !otpSent)) && (
                   <span aria-label={t(authRole === "manager" ? "Manager" : "Accountant")} className="auth-role-badge">
                     <Icon name={authRole === "manager" ? "dashboard" : "clients"} size={13} />
                     {t(authRole === "manager" ? "Manager" : "Accountant")}
@@ -5513,6 +5799,17 @@ export default function Home() {
               </button>
             </form>
             </section>
+            {process.env.NODE_ENV === "development" && authRole === "accountant" && (
+              <button
+                className="accountant-developer-skip"
+                onClick={() => {
+                  router.push("/accountant?developer=1&view=messages");
+                }}
+                type="button"
+              >
+                Developer: Open full Accountant workspace
+              </button>
+            )}
             {authIntent === "registration" && !otpSent && (
               <button
                 className="subscription-back"
@@ -5599,7 +5896,7 @@ export default function Home() {
           <div className="topbar-actions">
             <label className="language-picker">
               <span className="language-globe"><Icon name="globe" size={16} /></span>
-              <select aria-label="Language / Langue / اللغة" onChange={(event) => setLocale(event.target.value as Locale)} value={locale}>
+              <select aria-label="Language / Langue / اللغة" onChange={(event) => handleLocaleChange(event.target.value)} value={locale}>
                 <option value="en">EN</option>
                 <option value="fr">FR</option>
                 <option value="ar">عربي</option>
@@ -5728,8 +6025,8 @@ export default function Home() {
               <span style={{ width: "1px", height: "16px", background: "#166534", opacity: 0.35 }} />
               <span>{t("Connect Clients")}</span>
             </button>
-            <button aria-label={t("Open profile settings")} className="top-profile flex items-center gap-2" onClick={() => setView("Settings")} type="button">
-              <ProfileAvatar className="avatar-photo" imageUrl={profileImage} key={profileImage} name={profileName} /><span>{profileName}</span><span className="down-chevron">⌄</span>
+            <button aria-label={t("Open profile settings")} className="top-profile" onClick={() => setView("Settings")} type="button">
+              <ProfileAvatar className="avatar-photo" imageUrl={profileImage} key={profileImage} name={profileName} /><span className="top-profile-name">{profileName}</span><span className="down-chevron">⌄</span>
             </button>
           </div>
         </header>
@@ -6577,6 +6874,7 @@ export default function Home() {
                     setNewDocumentTypeName("");
                     setNewDocumentTypeDescription("");
                     setDocumentTypeFormError("");
+                    setEditingDocumentType(null);
                     setShowAddTypeModal(true);
                   }}
                   type="button"
@@ -6599,9 +6897,27 @@ export default function Home() {
                         key={option.value}
                       >
                         <button
+                          aria-label={`${t("Edit")} ${label}`}
+                          className="edit-type-button"
+                          onClick={() => {
+                            setEditingDocumentType(option);
+                            setNewDocumentTypeName(option.isDefault ? t(option.label) : option.label);
+                            setNewDocumentTypeDescription(option.description ?? "");
+                            setDocumentTypeFormError("");
+                            setShowAddTypeModal(true);
+                          }}
+                          title={`${t("Edit")} ${label}`}
+                          type="button"
+                        >
+                          <Icon name="pencil" size={15} />
+                        </button>
+                        <button
                           aria-label={`${t("Delete")} ${label}`}
                           className="delete-type-button"
-                          onClick={() => setDocumentTypeToDelete(option)}
+                          onClick={() => {
+                            setDocumentNotice("");
+                            setDocumentTypeToDelete(option);
+                          }}
                           title={`${t("Delete")} ${label}`}
                           type="button"
                         >
@@ -7189,15 +7505,18 @@ export default function Home() {
         <div
           className="modal-backdrop"
           onMouseDown={(event) => {
-            if (event.target === event.currentTarget) setShowAddTypeModal(false);
+            if (event.target === event.currentTarget) {
+              setShowAddTypeModal(false);
+              setEditingDocumentType(null);
+            }
           }}
         >
           <section aria-labelledby="add-type-modal-title" aria-modal="true" className="request-modal" role="dialog">
             <div className="modal-heading">
               <div>
                 <span className="modal-icon"><Icon name="templates" size={19} /></span>
-                <h2 id="add-type-modal-title">{t("Add document type")}</h2>
-                <p>{t("Add a new document type for your requests and uploads.")}</p>
+                <h2 id="add-type-modal-title">{editingDocumentType ? t("Edit document type") : t("Add document type")}</h2>
+                <p>{editingDocumentType ? t("Update this shared workspace document request.") : t("Add a new document type for your requests and uploads.")}</p>
               </div>
               <button
                 aria-label={t("Close dialog")}
@@ -7236,11 +7555,11 @@ export default function Home() {
               </label>
               {documentTypeFormError && <p className="form-error" role="alert">{documentTypeFormError}</p>}
               <div className="modal-actions">
-                <button className="cancel-button" onClick={() => setShowAddTypeModal(false)} type="button">
+                <button className="cancel-button" onClick={() => { setShowAddTypeModal(false); setEditingDocumentType(null); }} type="button">
                   {t("Cancel")}
                 </button>
                 <button className="primary-button" disabled={!newDocumentTypeName.trim()} type="submit">
-                  <Icon name="plus" size={16} /> {t("Add type")}
+                  <Icon name={editingDocumentType ? "check" : "plus"} size={16} /> {editingDocumentType ? t("Save type") : t("Add type")}
                 </button>
               </div>
             </form>
@@ -7265,6 +7584,7 @@ export default function Home() {
                   <strong>{documentTypeToDelete.isDefault ? t(documentTypeToDelete.label) : documentTypeToDelete.label}</strong>?{" "}
                   {t("Existing uploaded files will remain accessible under All.")}
                 </p>
+                {documentNotice && <p className="form-error" role="alert">{documentNotice}</p>}
               </div>
               <button
                 aria-label={t("Close dialog")}

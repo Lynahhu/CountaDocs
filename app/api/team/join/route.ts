@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 import { getRequestAuthContext } from "@/lib/manager-auth-server";
+import { resolveTrustedOrigin } from "@/lib/security";
+import { buildWorkspaceQrDataUrl, isMissingColumnError } from "@/lib/workspace-access-server";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -34,25 +36,55 @@ export async function POST(request: Request) {
 
   const rawCode = isRecord(payload) && typeof payload.code === "string" ? payload.code : "";
   const code = rawCode.replace(/[\s-]/g, "").toUpperCase();
-  if (!/^(?:\d{8}|[0-9A-F]{20})$/.test(code)) {
-    return Response.json({ error: "Enter the 8-digit accountant invitation code." }, { status: 400 });
+  if (!/^[A-Z0-9]{8}$/.test(code)) {
+    return Response.json({ error: "Enter the 8-character Manager code in XXXX-XXXX format." }, { status: 400 });
   }
 
   const tokenHash = createHash("sha256").update(code, "utf8").digest("hex");
-  const { data: managerId, error } = await adminClient.rpc("redeem_manager_accountant_invitation", {
+  const targeted = await adminClient.rpc("redeem_manager_accountant_invitation", {
     p_user_id: user.id,
     p_token_hash: tokenHash,
   });
-  if (error) {
-    console.error("Could not redeem an accountant invitation:", error);
-    const status = error.code === "42501" ? 403 : 400;
-    return Response.json(
-      { error: "This invitation is invalid, expired, revoked, fully used, or belongs to a different workspace." },
-      { status },
-    );
+  let managerId = targeted.data;
+  if (targeted.error) {
+    const permanent = await adminClient.rpc("redeem_workspace_accountant_access", {
+      p_code: `${code.slice(0, 4)}-${code.slice(4)}`,
+    });
+    if (permanent.error) {
+      console.error("Could not redeem accountant workspace access:", targeted.error, permanent.error);
+      return Response.json(
+        { error: "This invitation or workspace code is invalid, expired, revoked, or belongs to another workspace." },
+        { status: 400 },
+      );
+    }
+    managerId = permanent.data;
   }
   if (typeof managerId !== "string") {
     return Response.json({ error: "The database did not confirm the workspace membership." }, { status: 500 });
+  }
+
+  const formattedCode = `${code.slice(0, 4)}-${code.slice(4)}`;
+  const invitationUrl = new URL("/", resolveTrustedOrigin(request));
+  invitationUrl.searchParams.set("role", "accountant");
+  invitationUrl.searchParams.set("invite", formattedCode);
+  const { data: storedInvite } = await adminClient
+    .from("manager_accountant_invitations")
+    .select("qr_code")
+    .eq("manager_id", managerId)
+    .eq("token_hash", tokenHash)
+    .maybeSingle();
+  const qrCode = storedInvite?.qr_code || await buildWorkspaceQrDataUrl(invitationUrl.toString());
+
+  const { error: memberUpdateError } = await adminClient
+    .from("workspace_members")
+    .update({
+      joined_access_code: formattedCode,
+      joined_qr_code: qrCode,
+    })
+    .eq("manager_id", managerId)
+    .eq("user_id", user.id);
+  if (memberUpdateError && !isMissingColumnError(memberUpdateError)) {
+    console.warn("Could not store the connected access code on workspace_members:", memberUpdateError);
   }
 
   return Response.json({ data: { managerId } }, { status: 200, headers: { "Cache-Control": "no-store" } });

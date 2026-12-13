@@ -23,7 +23,15 @@ import PermissionScreen from "./components/PermissionScreen";
 import { getPushPermissionDetails, hasPushPermission, registerPushToken, requestPushPermission } from "./lib/notifications";
 
 type SoundKey = "bell" | "soft_chime" | "double_bell";
-type ClientAccount = { id: string; company_name: string; document_set: string; deadline_at: string | null };
+type ClientAccount = { id: string; company_name: string; document_set: string; deadline_at: string | null; manager_id?: string };
+type SharedDocumentRequest = {
+  id: string;
+  manager_id: string;
+  document_type: string;
+  label: string;
+  description: string | null;
+  sort_order: number;
+};
 type ClientMessage = {
   id: string;
   client_id: string;
@@ -56,16 +64,6 @@ const documentMimeTypes: Record<string, string> = {
   webp: "image/webp",
   heic: "image/heic",
 };
-
-function documentCategory(fileName: string) {
-  const name = fileName.toLowerCase();
-  if (/bank|statement/.test(name)) return "bank_statements";
-  if (/invoice|facture/.test(name)) return "invoices";
-  if (/tax|fiscal|impot|impôt/.test(name)) return "tax_forms";
-  if (/payroll|salary|salaire|paie/.test(name)) return "payroll";
-  if (/receipt|reçu|recu|expense|dépense|depense/.test(name)) return "receipts";
-  return "other";
-}
 
 function storageFileName(fileName: string) {
   return fileName.normalize("NFKC").replace(/[^\w.-]+/g, "_").replace(/^\.|\.+$/g, "").slice(-120) || "document";
@@ -134,9 +132,11 @@ export default function App() {
   const [signingUp, setSigningUp] = useState(false);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [workspaceCode, setWorkspaceCode] = useState("");
   const [notice, setNotice] = useState("");
   const [clients, setClients] = useState<ClientAccount[]>([]);
   const [submittedClientIds, setSubmittedClientIds] = useState<Set<string>>(() => new Set());
+  const [sharedRequests, setSharedRequests] = useState<SharedDocumentRequest[]>([]);
   const [notifications, setNotifications] = useState<ClientNotification[]>([]);
   const [focusedClientId, setFocusedClientId] = useState<string | null>(null);
   const [soundKey, setSoundKey] = useState<SoundKey>("bell");
@@ -269,7 +269,7 @@ export default function App() {
 
       const { data: memberships, error: membershipError } = await activeClient
         .from("client_members")
-        .select("client_id, clients(id, company_name, document_set, deadline_at)")
+        .select("client_id, clients(id, company_name, document_set, deadline_at, manager_id)")
         .eq("user_id", activeUser.id);
       if (membershipError) throw new Error(membershipError.message);
 
@@ -279,6 +279,21 @@ export default function App() {
       const clientIds = linkedMemberships.map((membership) => membership.client_id);
       if (disposed) return;
       setClients(linkedClients);
+      const managerIds = Array.from(new Set(linkedClients
+        .map((client) => client.manager_id)
+        .filter((managerId): managerId is string => typeof managerId === "string")));
+      if (managerIds.length > 0) {
+        const { data: requests, error: requestsError } = await activeClient
+          .from("workspace_document_requests")
+          .select("id, manager_id, document_type, label, description, sort_order")
+          .in("manager_id", managerIds)
+          .eq("is_enabled", true)
+          .order("sort_order", { ascending: true });
+        if (requestsError) throw new Error(requestsError.message);
+        if (!disposed) setSharedRequests((requests ?? []) as SharedDocumentRequest[]);
+      } else if (!disposed) {
+        setSharedRequests([]);
+      }
       setSelectedMessageClientId((current) => current && linkedClients.some((item) => item.id === current)
         ? current
         : linkedClients[0]?.id ?? null);
@@ -318,6 +333,13 @@ export default function App() {
 
       channel = activeClient
         .channel(`client-inbox-${activeUser.id}`)
+        .on("postgres_changes", {
+          event: "*",
+          schema: "public",
+          table: "workspace_document_requests",
+        }, () => {
+          void loadClientInbox(activeClient, activeUser);
+        })
         .on("postgres_changes", {
           event: "INSERT",
           schema: "public",
@@ -534,6 +556,16 @@ export default function App() {
     setShowPermissionScreen(false);
     setUser(session.user);
     setNotice("");
+    if (workspaceCode.trim()) {
+      const { error } = await supabase?.rpc("redeem_workspace_client_access", {
+        p_code: workspaceCode.trim(),
+      }) ?? { error: null };
+      if (error) {
+        setNotice(error.message);
+      } else {
+        setNotice("Workspace connected.");
+      }
+    }
   }
 
   async function submitAuth() {
@@ -618,12 +650,13 @@ export default function App() {
     }
   }
 
-  async function uploadClientDocument(clientId: string) {
+  async function uploadClientDocument(clientId: string, request: SharedDocumentRequest) {
     if (uploadingClientId) return;
     if (!supabase || !user) {
       setNotice("Sign in again before uploading a document.");
       return;
     }
+    const clientManagerId = clients.find((client) => client.id === clientId)?.manager_id ?? null;
     setNotice("");
     try {
       const result = await DocumentPicker.getDocumentAsync({
@@ -664,11 +697,14 @@ export default function App() {
         .insert({
           client_id: clientId,
           uploaded_by: user.id,
+          manager_id: clientManagerId,
+          request_id: request.id,
+          submission_status: "submitted",
           storage_path: storagePath,
           file_name: asset.name,
           mime_type: mimeType,
           size_bytes: fileBody.byteLength,
-          category: documentCategory(asset.name),
+          category: request.document_type,
         });
       if (recordError) {
         const { error: cleanupError } = await supabase.storage.from("client-documents").remove([storagePath]);
@@ -801,6 +837,15 @@ export default function App() {
             secureTextEntry
             style={styles.input}
             value={password}
+          />
+          <TextInput
+            autoCapitalize="characters"
+            autoCorrect={false}
+            onChangeText={(value) => setWorkspaceCode(value.toUpperCase())}
+            placeholder="Workspace access code (optional)"
+            placeholderTextColor="#8b9691"
+            style={styles.input}
+            value={workspaceCode}
           />
           {notice ? <Text accessibilityRole="alert" style={styles.notice}>{notice}</Text> : null}
           <Pressable
@@ -941,19 +986,22 @@ export default function App() {
                     {focusedClientId === client.id && (
                       <Text style={styles.requestFocusNotice}>Submission deadline alert — upload your required documents below.</Text>
                     )}
-                    <Pressable
-                      accessibilityRole="button"
-                      disabled={uploadingClientId !== null}
-                      onPress={() => {
-                        setFocusedClientId(null);
-                        void uploadClientDocument(client.id);
-                      }}
-                      style={({ pressed }) => [styles.uploadButton, pressed && styles.pressed, uploadingClientId !== null && styles.disabled]}
-                    >
-                      {uploadingClientId === client.id
-                        ? <ActivityIndicator color="#0d716b" size="small" />
-                        : <Text style={styles.uploadButtonText}>Upload a document</Text>}
-                    </Pressable>
+                    {sharedRequests.filter((request) => request.manager_id === client.manager_id).map((request) => (
+                      <Pressable
+                        accessibilityRole="button"
+                        disabled={uploadingClientId !== null}
+                        key={request.id}
+                        onPress={() => {
+                          setFocusedClientId(null);
+                          void uploadClientDocument(client.id, request);
+                        }}
+                        style={({ pressed }) => [styles.uploadButton, pressed && styles.pressed, uploadingClientId !== null && styles.disabled]}
+                      >
+                        {uploadingClientId === client.id
+                          ? <ActivityIndicator color="#0d716b" size="small" />
+                          : <Text style={styles.uploadButtonText}>Upload {request.label}</Text>}
+                      </Pressable>
+                    ))}
                   </View>
                 ))}
               </View>

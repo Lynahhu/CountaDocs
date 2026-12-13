@@ -90,7 +90,13 @@ async function applyRestoredServerSession(
   response: Response,
 ): Promise<ServerManagedSessionRestore> {
   if (response.status === 401) return { authenticated: false, expiresAt: null };
-  const result = await response.json() as { accessToken?: unknown; expiresAt?: unknown; error?: unknown };
+  const result = await response.json() as {
+    authenticated?: unknown;
+    accessToken?: unknown;
+    expiresAt?: unknown;
+    error?: unknown;
+  };
+  if (result.authenticated === false) return { authenticated: false, expiresAt: null };
   if (!response.ok || typeof result.accessToken !== "string") {
     throw new Error(typeof result.error === "string" ? result.error : "Could not restore your sign-in session.");
   }

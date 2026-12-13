@@ -23,6 +23,12 @@ const plusJakartaSans = Plus_Jakarta_Sans({
 
 const restoreAppScreenScript = `(() => {
   try {
+    const params = new URLSearchParams(location.search);
+    if (params.get("role") === "accountant" || params.get("invite")) {
+      sessionStorage.setItem("countadocs-page-screen", "auth");
+      document.documentElement.removeAttribute("data-app-restore");
+      return;
+    }
     const savedScreen = sessionStorage.getItem("countadocs-page-screen");
     const workspace = JSON.parse(sessionStorage.getItem("countadocs-workspace-ui-state") || "null");
     const views = ["Dashboard", "Clients", "Messages", "Documents", "Document Types", "Settings"];

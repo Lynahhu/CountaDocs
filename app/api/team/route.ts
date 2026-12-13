@@ -1,4 +1,9 @@
 import { getRequestAuthContext } from "@/lib/manager-auth-server";
+import {
+  getConnectedAccountantWorkspaceAccess,
+  getOrCreatePermanentWorkspaceCode,
+  isMissingColumnError,
+} from "@/lib/workspace-access-server";
 
 function databaseErrorResponse(operation: string, error: { code?: string; message: string }) {
   console.error(`Could not ${operation} accountant workspace data:`, error);
@@ -46,6 +51,7 @@ export async function GET(request: Request) {
     conversationResult,
     fileResult,
     invitationResult,
+    workspaceAccess,
   ] = await Promise.all([
     adminClient
       .from("managers")
@@ -72,17 +78,28 @@ export async function GET(request: Request) {
     role === "manager"
       ? adminClient
         .from("manager_accountant_invitations")
-        .select("id, expires_at, max_uses, uses_count, revoked_at, created_at")
+        .select("id, invitee_email, access_code, qr_code, expires_at, max_uses, uses_count, revoked_at, created_at")
         .eq("manager_id", managerId)
         .order("created_at", { ascending: false })
         .limit(25)
       : Promise.resolve({ data: [], error: null }),
+    role === "accountant"
+      ? getConnectedAccountantWorkspaceAccess(adminClient, managerId, user.id, user.email)
+      : getOrCreatePermanentWorkspaceCode(adminClient, managerId),
   ]);
+  const resolvedInvitationResult = invitationResult.error && isMissingColumnError(invitationResult.error)
+    ? await adminClient
+      .from("manager_accountant_invitations")
+      .select("id, invitee_email, expires_at, max_uses, uses_count, revoked_at, created_at")
+      .eq("manager_id", managerId)
+      .order("created_at", { ascending: false })
+      .limit(25)
+    : invitationResult;
   if (managerResult.error) return databaseErrorResponse("load manager details for", managerResult.error);
   if (memberResult.error) return databaseErrorResponse("load accountant memberships for", memberResult.error);
   if (conversationResult.error) return databaseErrorResponse("load the shared conversation for", conversationResult.error);
   if (fileResult.error) return databaseErrorResponse("load shared documents for", fileResult.error);
-  if (invitationResult.error) return databaseErrorResponse("load invitations for", invitationResult.error);
+  if (resolvedInvitationResult.error) return databaseErrorResponse("load invitations for", resolvedInvitationResult.error);
   if (!conversationResult.data) {
     return Response.json({ error: "The shared workspace conversation is unavailable. Apply the latest database migration." }, { status: 503 });
   }
@@ -134,15 +151,31 @@ export async function GET(request: Request) {
     readIdsByMessage.set(read.message_id, userIdsForMessage);
   }
 
+  const normalizedAccess = "accessCode" in workspaceAccess
+    ? workspaceAccess
+    : {
+      accessCode: workspaceAccess.code,
+      qrCode: workspaceAccess.qrCode,
+      publicWorkspaceId: workspaceAccess.publicWorkspaceId,
+    };
+
   return Response.json({
     data: {
       joined: true,
       role,
       currentUserId: user.id,
+      userProfile: {
+        fullName: profileById.get(user.id)?.fullName || (typeof user.user_metadata?.full_name === "string" ? user.user_metadata.full_name : user.email?.split("@")[0] || "Accountant"),
+        email: user.email ?? "",
+        recoveryPhone: typeof user.user_metadata?.recovery_phone === "string" ? user.user_metadata.recovery_phone : "",
+      },
       workspace: {
         id: managerId,
         name: managerResult.data?.name || "Accounting workspace",
         conversationId: conversationResult.data.id,
+        publicWorkspaceId: normalizedAccess.publicWorkspaceId,
+        accessCode: normalizedAccess.accessCode,
+        qrCode: normalizedAccess.qrCode,
       },
       members: [
         {
@@ -164,7 +197,7 @@ export async function GET(request: Request) {
         read_by_ids: readIdsByMessage.get(message.id) ?? [],
       })),
       files: fileResult.data ?? [],
-      invitations: invitationResult.data ?? [],
+      invitations: resolvedInvitationResult.data ?? [],
     },
   }, { headers: { "Cache-Control": "no-store" } });
 }
