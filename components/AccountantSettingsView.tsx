@@ -1,7 +1,6 @@
 "use client";
 
 import { useState, type ReactNode } from "react";
-import WorkspaceAccessPanel from "@/components/WorkspaceAccessPanel";
 
 export default function AccountantSettingsView({
   publicWorkspaceId,
@@ -9,10 +8,6 @@ export default function AccountantSettingsView({
   fullName,
   email,
   recoveryPhone,
-  accessCode,
-  qrCode,
-  accessLoading = false,
-  accessError = "",
   signingOut = false,
   onSaveProfile,
   onSignOut,
@@ -24,10 +19,6 @@ export default function AccountantSettingsView({
   fullName: string;
   email: string;
   recoveryPhone: string;
-  accessCode: string;
-  qrCode: string;
-  accessLoading?: boolean;
-  accessError?: string;
   signingOut?: boolean;
   onSaveProfile: (values: { fullName: string; recoveryPhone: string }) => Promise<void>;
   onSignOut: () => void;
@@ -132,24 +123,6 @@ export default function AccountantSettingsView({
               </button>
             )}
           </div>
-        </div>
-      </section>
-
-      <section className="content-card settings-card" style={{ marginTop: "20px" }}>
-        <div className="card-heading">
-          <div>
-            <h2>Workspace Access Password &amp; QR Code</h2>
-          </div>
-        </div>
-        <div style={{ padding: "20px", textAlign: "center" }}>
-          <WorkspaceAccessPanel
-            accessCode={accessCode}
-            error={accessError}
-            loading={accessLoading}
-            publicWorkspaceId={publicWorkspaceId}
-            qrCode={qrCode}
-            qrSize={185}
-          />
         </div>
       </section>
 

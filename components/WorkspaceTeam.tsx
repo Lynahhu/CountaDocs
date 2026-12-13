@@ -1296,14 +1296,12 @@ export default function WorkspaceTeam({
         {settingsVisible && (
           role === "accountant" ? (
             <AccountantSettingsView
-              accessCode={team.workspace?.accessCode || ""}
               email={accountantProfile.email || accountEmail || ""}
               fullName={accountantProfile.fullName}
               onSaveProfile={saveAccountantProfile}
               onSignOut={() => onSignOut?.()}
               onSwitchWorkspace={onSwitchWorkspace}
               publicWorkspaceId={team.workspace?.publicWorkspaceId || "WS-00001"}
-              qrCode={team.workspace?.qrCode || ""}
               recoveryPhone={accountantProfile.recoveryPhone}
               signingOut={signingOut}
               workspaceName={team.workspace?.name || "Accounting workspace"}

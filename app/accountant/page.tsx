@@ -12,7 +12,6 @@ import AccountantDocumentsView, {
 } from "@/components/AccountantDocumentsView";
 import AccountantMessagesView, { type AccountantConversationMessage } from "@/components/AccountantMessagesView";
 import AccountantSettingsView from "@/components/AccountantSettingsView";
-import WorkspaceAccessPanel from "@/components/WorkspaceAccessPanel";
 import WorkspaceTeam, {
   type AccountantView,
   type AccountantWorkspaceChrome,
@@ -106,6 +105,7 @@ function AccountantWorkspaceFrame({
 }) {
   const [showNotifications, setShowNotifications] = useState(false);
   const [showWorkspaceAccessModal, setShowWorkspaceAccessModal] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState(true);
   const [bellAnimationVersion, setBellAnimationVersion] = useState(0);
   const notificationRef = useRef<HTMLDivElement>(null);
 
@@ -153,12 +153,17 @@ function AccountantWorkspaceFrame({
   const sections: AccountantView[] = ["messages", "documents", "settings"];
 
   return (
-    <div className="app-shell accountant-workspace-shell" dir={locale === "ar" ? "rtl" : "ltr"} lang={locale}>
-      <aside className="sidebar">
-        <Link aria-label="CountaDocs home" className="brand" href="/?role=accountant">
-          <span className="brand-mark"><Image alt="" height={1315} priority src="/countadocs-mark.png" unoptimized width={1600} /></span>
-          <span>Counta<strong>Docs</strong></span>
-        </Link>
+    <div className={`app-shell accountant-workspace-shell${sidebarOpen ? "" : " sidebar-collapsed"}`} dir={locale === "ar" ? "rtl" : "ltr"} lang={locale}>
+      <aside className={`sidebar${sidebarOpen ? "" : " collapsed"}`}>
+        <div className="sidebar-top-row">
+          <Link aria-label="CountaDocs home" className="brand" href="/?role=accountant">
+            <span className="brand-mark"><Image alt="" height={1315} priority src="/countadocs-mark.png" unoptimized width={1600} /></span>
+            <span>Counta<strong>Docs</strong></span>
+          </Link>
+          <button className="hamburger-button" aria-label="Toggle sidebar" onClick={() => setSidebarOpen((open) => !open)} type="button">
+            <svg viewBox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18" /></svg>
+          </button>
+        </div>
         <div className="workspace-label">WORKSPACE</div>
         <nav aria-label="Accountant workspace sections" className="side-nav">
           {sections.slice(0, 2).map((item) => (
@@ -179,7 +184,7 @@ function AccountantWorkspaceFrame({
           </div>
         </div>
       </aside>
-      <main className="main-area">
+      <main className={`main-area${sidebarOpen ? "" : " collapsed"}`}>
         <header className="topbar">
           <div className="breadcrumbs">
             <span>Workspace</span>
@@ -358,15 +363,6 @@ function AccountantWorkspaceFrame({
                   <path d="m18 6-12 12M6 6l12 12" />
                 </svg>
               </button>
-            </div>
-
-            <div style={{ padding: "4px 0" }}>
-              <WorkspaceAccessPanel
-                accessCode={chrome?.accessCode || ""}
-                publicWorkspaceId={publicWorkspaceId}
-                qrCode={chrome?.qrCode || ""}
-                qrSize={170}
-              />
             </div>
           </section>
         </div>
@@ -704,14 +700,11 @@ function AccountantDeveloperPreview({
 
       {section === "settings" && (
         <AccountantSettingsView
-          accessCode={accessCode}
-          accessLoading={documentsLoading}
           email={userProfile.email || accountEmail}
           fullName={userProfile.fullName}
           onSaveProfile={handleSaveProfile}
           onSignOut={onSignOut}
           publicWorkspaceId={publicWorkspaceId}
-          qrCode={qrCode}
           recoveryPhone={userProfile.recoveryPhone}
           signingOut={signingOut}
           workspaceName={workspaceName}
@@ -821,21 +814,6 @@ export default function AccountantPage() {
     url.searchParams.set("workspaceId", managerId);
     url.searchParams.set("view", accountantView);
     window.history.replaceState(null, "", `${url.pathname}?${url.searchParams.toString()}`);
-  }
-
-  async function skipDeveloperVerification() {
-    if (process.env.NODE_ENV !== "development") return;
-    setError("");
-    setJoinOnly(false);
-    setRestrictedWorkspace(null);
-    setWorkspaceId(null);
-    setWorkspaceRole("accountant");
-    setAccountantView("messages");
-    window.sessionStorage.setItem("accountant-workspace-view", "messages");
-    window.localStorage.setItem("accountant-workspace-view", "messages");
-    window.history.replaceState(null, "", "/accountant?developer=1&view=messages");
-    setDeveloperPreview(true);
-    setPageState("workspace");
   }
 
   useEffect(() => {
@@ -1222,11 +1200,6 @@ export default function AccountantPage() {
               role="accountant"
               workspaceId={null}
             />
-            {process.env.NODE_ENV === "development" && (
-              <button className="accountant-developer-skip" onClick={() => void skipDeveloperVerification()} type="button">
-                Developer: Open full workspace (skip QR/code)
-              </button>
-            )}
           </div>
         </main>
         <footer className="public-footer">

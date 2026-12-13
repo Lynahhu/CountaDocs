@@ -1565,6 +1565,7 @@ export default function Home() {
   const authUserIdRef = useRef<string | null>(null);
   const locale = useLocale();
   const [greeting, setGreeting] = useState<Greeting>("Good morning");
+  const [sidebarOpen, setSidebarOpen] = useState(true);
   const [view, setView] = useState<View>(() =>
     readWorkspaceViewFromUrl(restoredWorkspaceUiState?.view ?? "Dashboard")
   );
@@ -3385,35 +3386,6 @@ export default function Home() {
     clearPersistedOtpState();
   }
 
-  async function skipManagerDevAuth() {
-    if (process.env.NODE_ENV !== "development") return;
-    const supabase = getSupabaseClient();
-    if (!supabase) {
-      setAuthNotice(t("Supabase isn’t configured. Add the project URL and publishable key to .env.local, then restart the app."));
-      return;
-    }
-    clearPersistedOtpState();
-    setOtpSent(false);
-    setOtpCode("");
-    setAuthNotice("");
-    try {
-      const restored = await restoreServerManagedSession(supabase);
-      if (!restored.authenticated) {
-        setAuthNotice(t("Developer manager preview requires signing in once with the verification code first."));
-        return;
-      }
-      const { data: sessionData } = await supabase.auth.getSession();
-      if (sessionData.session?.user) {
-        setAuthUser(sessionData.session.user);
-        setScreen("app");
-      } else {
-        setAuthNotice(t("Could not restore manager session."));
-      }
-    } catch (error) {
-      setAuthNotice(error instanceof Error ? error.message : t("Developer manager preview failed."));
-    }
-  }
-
   async function signOut() {
     const supabase = getSupabaseClient();
     if (!supabase) {
@@ -4908,7 +4880,6 @@ export default function Home() {
             <option value="en">EN</option><option value="fr">FR</option><option value="ar">عربي</option>
           </select>
         </label>
-        <button className="public-signin" onClick={() => { setAuthIntent("login"); setOtpSent(false); setOtpCode(""); setAuthNotice(""); setScreen("auth"); }} type="button">{t("Sign in")}</button>
         <button className="primary-button" onClick={() => setScreen("role-selection")} type="button">{t("Get started")} <Icon name="chevron" size={15} /></button>
       </div>
     </header>
@@ -5001,7 +4972,6 @@ export default function Home() {
                 <span className="role-choice-action">{t("Continue to sign in")} <Icon name="chevron" size={15} /></span>
               </button>
             </div>
-            <button className="subscription-back" onClick={() => setScreen("landing")} type="button">← {t("Back to home")}</button>
           </section>
         </main>
       </div>
@@ -5703,7 +5673,6 @@ export default function Home() {
           <a className="public-brand" href="#" onClick={(event) => { event.preventDefault(); setScreen("landing"); }}><span className="brand-mark"><Image alt="" height={1315} priority src="/countadocs-mark.png" unoptimized width={1600} /></span><span>Counta<strong>Docs</strong></span></a>
           <div className="public-actions">
             <label className="language-picker"><span className="language-globe"><Icon name="globe" size={16} /></span><select aria-label="Language / Langue / اللغة" onChange={(event) => handleLocaleChange(event.target.value)} value={locale}><option value="en">EN</option><option value="fr">FR</option><option value="ar">عربي</option></select></label>
-            <button className="back-home" onClick={() => setScreen("landing")} type="button">← {t("Back to home")}</button>
           </div>
         </header>
         <main className="auth-main auth-main-centered">
@@ -5827,26 +5796,6 @@ export default function Home() {
               </button>
             </form>
             </section>
-            {process.env.NODE_ENV === "development" && authRole === "accountant" && (
-              <button
-                className="accountant-developer-skip"
-                onClick={() => {
-                  router.push("/accountant?developer=1&view=messages");
-                }}
-                type="button"
-              >
-                Developer: Open full Accountant workspace
-              </button>
-            )}
-            {process.env.NODE_ENV === "development" && authRole === "manager" && (
-              <button
-                className="manager-developer-skip"
-                onClick={() => void skipManagerDevAuth()}
-                type="button"
-              >
-                Developer: Open Manager workspace (skip code)
-              </button>
-            )}
             {authIntent === "registration" && !otpSent && (
               <button
                 className="subscription-back"
@@ -5867,12 +5816,17 @@ export default function Home() {
   }
 
   return (
-    <div className="app-shell" dir={locale === "ar" ? "rtl" : "ltr"} lang={locale}>
-      <aside className="sidebar">
-        <a className="brand" href="#" onClick={(event) => { event.preventDefault(); setView("Dashboard"); }}>
-          <span className="brand-mark"><Image alt="" height={1315} priority src="/countadocs-mark.png" unoptimized width={1600} /></span>
-          <span>Counta<strong>Docs</strong></span>
-        </a>
+    <div className={`app-shell${sidebarOpen ? "" : " sidebar-collapsed"}`} dir={locale === "ar" ? "rtl" : "ltr"} lang={locale}>
+      <aside className={`sidebar${sidebarOpen ? "" : " collapsed"}`}>
+        <div className="sidebar-top-row">
+          <a className="brand" href="#" onClick={(event) => { event.preventDefault(); setView("Dashboard"); }}>
+            <span className="brand-mark"><Image alt="" height={1315} priority src="/countadocs-mark.png" unoptimized width={1600} /></span>
+            <span>Counta<strong>Docs</strong></span>
+          </a>
+          <button className="hamburger-button" aria-label="Toggle sidebar" onClick={() => setSidebarOpen((open) => !open)} type="button">
+            <svg viewBox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18" /></svg>
+          </button>
+        </div>
         <div className="workspace-label">{t("WORKSPACE")}</div>
         <nav className="side-nav" aria-label={t("Main navigation")}>
           {primaryNavItems.map((item) => (
@@ -5927,7 +5881,7 @@ export default function Home() {
         </div>
       </aside>
 
-      <main className="main-area">
+      <main className={`main-area${sidebarOpen ? "" : " collapsed"}`}>
         <header className="topbar">
           <div className="breadcrumbs"><span>{t("Workspace")}</span><span style={{ background: "rgba(255,255,255,0.2)", padding: "1px 7px", borderRadius: "4px", fontSize: "11px", fontWeight: 700, letterSpacing: "0.5px" }}>{publicWorkspaceId}</span><Icon name="chevron" size={14} /><strong>{localizedView(view)}</strong></div>
           <div className="topbar-actions">
