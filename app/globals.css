@@ -197,8 +197,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .page-title-row { display: flex; align-items: center; justify-content: space-between; gap: 20px; margin-bottom: 26px; }
 .date-eyebrow { margin-bottom: 9px; color: #84908c; font-size: 9px; font-weight: 750; letter-spacing: 1.05px; }
 h1, h2, h3, p { margin-top: 0; }
-.page-title-row h1 { margin-bottom: 7px; color: #1d2825; font-size: clamp(25px, 2.25vw, 31px); font-weight: 650; letter-spacing: -1.2px; }
-.home-page-title-row h1, .messages-page-title-row h1, .client-page-title-row h1 { margin-bottom: 6px; font-size: clamp(25px, 2vw, 27px); letter-spacing: -.8px; }
+.page-title-row h1, .home-page-title-row h1, .messages-page-title-row h1, .client-page-title-row h1 { margin-bottom: 6px; color: #1d2825; font-size: 26px !important; font-weight: 650; letter-spacing: -.8px; }
 .page-title-row h1 .greeting-name { color: #00A86B; }
 .page-subtitle { margin: 0; color: #7c8884; font-size: 12px; }
 .primary-button { display: inline-flex; min-height: 38px; flex: 0 0 auto; align-items: center; justify-content: center; gap: 8px; padding: 0 14px; border: 1px solid var(--teal); border-radius: 6px; color: #fff; background: var(--teal); cursor: pointer; font-size: 11px; font-weight: 650; transition: background .16s, transform .16s; }
@@ -734,8 +733,7 @@ h1, h2, h3, p { margin-top: 0; }
   .top-profile .avatar { width: 29px; height: 29px; }
   .page-content { padding: 20px 14px 20px; }
   .page-title-row { flex-wrap: wrap; align-items: flex-start; gap: 12px; margin-bottom: 18px; }
-  .page-title-row h1 { font-size: clamp(21px, 6vw, 26px); }
-  .home-page-title-row h1, .messages-page-title-row h1, .client-page-title-row h1 { font-size: clamp(25px, 6vw, 27px); }
+  .page-title-row h1, .home-page-title-row h1, .messages-page-title-row h1, .client-page-title-row h1 { font-size: 26px !important; }
   .page-subtitle { max-width: 100%; font-size: 11px; line-height: 1.5; }
   .home-page-title-row .page-subtitle, .messages-page-title-row .page-subtitle, .client-page-title-row .page-subtitle { font-size: 12px; }
   .page-title-row > .primary-button { min-height: 36px; gap: 5px; padding: 0 11px; font-size: 10px; }
@@ -1884,7 +1882,7 @@ h1, h2, h3, p { margin-top: 0; }
   box-shadow: 0 4px 16px rgba(24, 53, 42, 0.04);
 }
 .accountant-upload-header { margin-bottom: 20px; }
-.accountant-upload-header h2 { margin: 0 0 5px; color: #17211d; font-size: 25px; font-weight: 700; letter-spacing: -0.6px; }
+.accountant-upload-header h2 { margin: 0 0 5px; color: #17211d; font-size: 26px !important; font-weight: 700; letter-spacing: -0.6px; }
 .accountant-upload-header p { margin: 0; color: #68716e; font-size: 13px; line-height: 1.45; }
 .accountant-upload-grid {
   display: grid;
@@ -1897,15 +1895,16 @@ h1, h2, h3, p { margin-top: 0; }
   overflow: hidden;
   border: 1px solid #e5ece8;
   border-radius: 10px;
-  background: #ffffff;
+  background: #F2F8F4;
 }
 .accountant-requested-card > h3 {
   margin: 0;
   padding: 13px 16px;
-  border-bottom: 1px solid #edf2ef;
+  border-bottom: 1px solid #b9d8c3;
   color: #17211d;
-  font-size: 14px;
-  font-weight: 700;
+  background: #cfe8d6;
+  font-size: 18px !important;
+  font-weight: 600;
 }
 .accountant-requested-list { display: grid; }
 .accountant-requested-item { border-bottom: 1px solid #eef2ef; transition: background-color 0.14s ease; }
@@ -1960,6 +1959,106 @@ h1, h2, h3, p { margin-top: 0; }
   white-space: nowrap;
 }
 .accountant-requested-deadline { color: #b45309 !important; font-weight: 500; }
+
+/* Accountant workspace table - coloured top header (#cfe8d6) and bottom body (#f0f8f3) */
+.acc-table {
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid #e8edeb;
+  border-radius: 8px;
+  background: transparent;
+  box-shadow: 0 2px 5px #18352a04;
+}
+
+.acc-table-header {
+  padding: 12px 20px;
+  border-bottom: 1px solid #b9d8c3;
+  background: #cfe8d6;
+  color: #17211d;
+}
+
+.acc-table-title {
+  margin: 0 0 3px;
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: -0.2px;
+}
+
+.acc-table-subtitle {
+  margin: 0;
+  color: #5f6e67;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.acc-table-body {
+  display: grid;
+  background: #f0f8f3;
+}
+
+.acc-table-headrow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+  border-bottom: 1px solid #e8edeb;
+  background: #f0f8f3;
+  font-size: 12px;
+  font-weight: 700;
+  color: #34433b;
+  letter-spacing: -0.2px;
+}
+
+.acc-table-headcell {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.acc-table-headcell--center { justify-self: center; text-align: center; }
+.acc-table-headcell--right { justify-self: end; text-align: right; }
+
+.acc-table-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: center;
+  gap: 15px;
+  padding: 12px 14px;
+  border-bottom: 1px solid #f0f3f2;
+  background: #ffffff;
+}
+
+.acc-table-row:last-child { border-bottom: 0; }
+.acc-table-row:hover { background: #f7fbf8; }
+
+.acc-table-cell {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #1f2d27;
+  font-size: 13px;
+}
+
+.acc-table-cell--center { justify-self: center; text-align: center; }
+.acc-table-cell--right { justify-self: end; text-align: right; }
+
+.acc-table-empty {
+  padding: 24px 16px;
+  color: #77837d;
+  font-size: 12px;
+  text-align: center;
+  background: #f0f8f3;
+}
+
+.acc-table-footer {
+  padding: 11px 16px;
+  border-top: 1px solid #e8edeb;
+  background: #cfe8d6;
+  color: #17211d;
+  font-size: 12px;
+  font-weight: 600;
+}
 .accountant-requested-status {
   display: inline-flex;
   flex: 0 0 auto;

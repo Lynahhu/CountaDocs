@@ -3385,6 +3385,35 @@ export default function Home() {
     clearPersistedOtpState();
   }
 
+  async function skipManagerDevAuth() {
+    if (process.env.NODE_ENV !== "development") return;
+    const supabase = getSupabaseClient();
+    if (!supabase) {
+      setAuthNotice(t("Supabase isn’t configured. Add the project URL and publishable key to .env.local, then restart the app."));
+      return;
+    }
+    clearPersistedOtpState();
+    setOtpSent(false);
+    setOtpCode("");
+    setAuthNotice("");
+    try {
+      const restored = await restoreServerManagedSession(supabase);
+      if (!restored.authenticated) {
+        setAuthNotice(t("Developer manager preview requires signing in once with the verification code first."));
+        return;
+      }
+      const { data: sessionData } = await supabase.auth.getSession();
+      if (sessionData.session?.user) {
+        setAuthUser(sessionData.session.user);
+        setScreen("app");
+      } else {
+        setAuthNotice(t("Could not restore manager session."));
+      }
+    } catch (error) {
+      setAuthNotice(error instanceof Error ? error.message : t("Developer manager preview failed."));
+    }
+  }
+
   async function signOut() {
     const supabase = getSupabaseClient();
     if (!supabase) {
@@ -4861,7 +4890,6 @@ export default function Home() {
     { label: "Messages", icon: "message" },
     { label: "Documents", icon: "fileStack" },
     { label: "Document Types", icon: "templates" },
-    { label: "Manage Accountants", icon: "clients" },
   ];
 
   const publicHeader = (
@@ -5808,6 +5836,15 @@ export default function Home() {
                 type="button"
               >
                 Developer: Open full Accountant workspace
+              </button>
+            )}
+            {process.env.NODE_ENV === "development" && authRole === "manager" && (
+              <button
+                className="manager-developer-skip"
+                onClick={() => void skipManagerDevAuth()}
+                type="button"
+              >
+                Developer: Open Manager workspace (skip code)
               </button>
             )}
             {authIntent === "registration" && !otpSent && (

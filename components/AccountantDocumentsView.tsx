@@ -145,9 +145,11 @@ export default function AccountantDocumentsView({
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const typeLabelByValue = new Map(documentTypes.map((type) => [type.value, type.label]));
-  const requestedTypes = documentTypes.filter((type) =>
-    sharedDocumentRequests.some((request) => request.document_type === type.value)
-  );
+  const requestedTypes = sharedDocumentRequests.length > 0
+    ? documentTypes.filter((type) =>
+        sharedDocumentRequests.some((request) => request.document_type === type.value)
+      )
+    : documentTypes;
   const selectedRequest = clientRequests.find((request) => request.id === selectedRequestId) ?? null;
 
   function addFilesToQueue(fileList: FileList | File[]) {
