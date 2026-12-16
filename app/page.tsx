@@ -594,18 +594,35 @@ function getDeviceTimeZone() {
   return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
 }
 
+function formatUtcOffset(value: string | number, timeZone = getDeviceTimeZone()) {
+  const date = new Date(value);
+  const timeZoneName = new Intl.DateTimeFormat("en-US", {
+    timeZone,
+    timeZoneName: "shortOffset",
+  }).formatToParts(date).find((part) => part.type === "timeZoneName")?.value;
+  if (!timeZoneName) throw new RangeError(`Unable to determine UTC offset for ${timeZone}.`);
+  return timeZoneName === "GMT" ? "UTC+0" : timeZoneName.replace(/^GMT/u, "UTC");
+}
+
 function formatDateTime24(value: string | number, locale: Locale, timeZone = getDeviceTimeZone()) {
   const date = new Date(value);
   if (!Number.isFinite(date.getTime())) return String(value);
-  return new Intl.DateTimeFormat(locale, {
+  const dateLocale = locale === "fr" ? "fr-DZ" : locale === "ar" ? "ar-DZ" : "en-GB";
+  const parts = new Intl.DateTimeFormat(dateLocale, {
     timeZone,
     year: "numeric",
-    month: "numeric",
-    day: "numeric",
+    month: "short",
+    day: "2-digit",
     hour: "2-digit",
     minute: "2-digit",
     hourCycle: "h23",
-  }).format(date);
+  }).formatToParts(date);
+  const part = (type: Intl.DateTimeFormatPartTypes) => {
+    const value = parts.find((item) => item.type === type)?.value;
+    if (!value) throw new RangeError(`Unable to format deadline part: ${type}.`);
+    return value;
+  };
+  return `${part("day")} ${part("month")} ${part("year")}, ${part("hour")}:${part("minute")} (${formatUtcOffset(date.getTime(), timeZone)})`;
 }
 
 function DeadlineCurrentSummary({
@@ -634,8 +651,10 @@ function DeadlineCurrentSummary({
   const minutes = String(Math.floor((totalSeconds % 3600) / 60)).padStart(2, "0");
   const seconds = String(totalSeconds % 60).padStart(2, "0");
   const timeZone = getDeviceTimeZone();
+  const utcOffset = formatUtcOffset(parsedDeadline, timeZone);
   const formattedDeadline = formatDateTime24(parsedDeadline, locale, timeZone);
-  const formattedDeadlineParts = formattedDeadline.split(/([,،])/u);
+  const formattedDeadlineValue = formattedDeadline.slice(0, -` (${utcOffset})`.length);
+  const formattedDeadlineParts = formattedDeadlineValue.split(/([,،])/u);
 
   return (
     <div className="deadline-current-summary">
@@ -649,6 +668,7 @@ function DeadlineCurrentSummary({
                 ? <span className="deadline-current-separator" key={index}>{part}</span>
                 : <span key={index}>{part}</span>
             ))}
+            {" "}<span className="deadline-current-value-timezone">({utcOffset})</span>
           </span>
         </span>
       </p>
@@ -657,7 +677,6 @@ function DeadlineCurrentSummary({
           <Icon name="clock" size={14} />
           {isOverdue ? "+" : ""}{hours}h {minutes}m {seconds}s {t(isOverdue ? "Overdue" : "remaining")}
         </span>
-        <span className="deadline-current-timezone">({timeZone})</span>
       </div>
     </div>
   );
@@ -688,7 +707,7 @@ function DeadlineTimerPreview({
   const ringKnobX = 42 + 34 * Math.cos(ringAngle);
   const ringKnobY = 42 + 34 * Math.sin(ringAngle);
   const timeZone = getDeviceTimeZone();
-  const endText = `${timeZone} · ${t("Ends on")} ${formatDateTime24(deadlineAt, locale, timeZone)}`;
+  const endText = `${t("Ends on")} ${formatDateTime24(deadlineAt, locale, timeZone)}`;
 
   return (
     <aside aria-label={t("Deadline Tracker")} className={`deadline-timer-preview${isOverdue ? " overdue" : ""}`}>
@@ -734,7 +753,7 @@ function DeadlineTimerPreview({
         </div>
         <div aria-hidden="true" className="deadline-timer-progress-wrap">
           <div className="deadline-timer-progress-bar">
-            <span style={{ width: `${isOverdue ? 100 : progressPercent}%` }} />
+            <span style={{ width: `${progressPercent}%` }} />
           </div>
           <span
             className="deadline-timer-progress-knob"
@@ -7506,8 +7525,8 @@ export default function Home() {
                     <DeadlineCurrentSummary
                       deadlineAt={deadlineClient.deadlineAt}
                       draftDeadlineAt={deadlineDraftChanged ? deadlinePreviewAt : undefined}
-                      locale={locale}
                       now={deadlineClockTime}
+                      locale={locale}
                       t={t}
                     />
                   )}
@@ -7692,8 +7711,8 @@ export default function Home() {
         {showDeadlineCountdown && Number.isFinite(deadlinePreviewAt) && (
           <DeadlineTimerPreview
             deadlineAt={deadlinePreviewAt}
-            locale={locale}
             now={deadlineClockTime}
+            locale={locale}
             onClose={() => setShowDeadlineCountdown(false)}
             t={t}
           />
