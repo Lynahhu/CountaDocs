@@ -28,22 +28,6 @@ export async function GET(request: Request) {
   }
 
   const managerId = workspaceManagerId;
-  const { data: subscription, error: subscriptionError } = await adminClient
-    .from("workspace_subscriptions")
-    .select("plan")
-    .eq("manager_id", managerId)
-    .eq("is_active", true)
-    .gt("expires_at", new Date().toISOString())
-    .order("created_at", { ascending: false })
-    .limit(1)
-    .maybeSingle();
-  if (subscriptionError) return databaseErrorResponse("verify team access for", subscriptionError);
-  if (subscription?.plan !== "pro") {
-    return Response.json(
-      { error: "This manager subscription does not include team access. Upgrade to Pro to continue." },
-      { status: 402 },
-    );
-  }
 
   const [
     managerResult,
@@ -84,22 +68,31 @@ export async function GET(request: Request) {
         .limit(25)
       : Promise.resolve({ data: [], error: null }),
     role === "accountant"
-      ? getConnectedAccountantWorkspaceAccess(adminClient, managerId, user.id, user.email)
+      ? getConnectedAccountantWorkspaceAccess(adminClient, managerId)
       : getOrCreatePermanentWorkspaceCode(adminClient, managerId),
   ]);
-  const resolvedInvitationResult = invitationResult.error && isMissingColumnError(invitationResult.error)
-    ? await adminClient
+  let invitations = invitationResult.data ?? [];
+  let invitationError = invitationResult.error;
+  if (invitationError && isMissingColumnError(invitationError)) {
+    const legacyInvitationResult = await adminClient
       .from("manager_accountant_invitations")
-      .select("id, invitee_email, expires_at, max_uses, uses_count, revoked_at, created_at")
+      .select("id, expires_at, max_uses, uses_count, revoked_at, created_at")
       .eq("manager_id", managerId)
       .order("created_at", { ascending: false })
-      .limit(25)
-    : invitationResult;
+      .limit(25);
+    invitationError = legacyInvitationResult.error;
+    invitations = (legacyInvitationResult.data ?? []).map((invitation) => ({
+      ...invitation,
+      invitee_email: null,
+      access_code: null,
+      qr_code: null,
+    }));
+  }
   if (managerResult.error) return databaseErrorResponse("load manager details for", managerResult.error);
   if (memberResult.error) return databaseErrorResponse("load accountant memberships for", memberResult.error);
   if (conversationResult.error) return databaseErrorResponse("load the shared conversation for", conversationResult.error);
   if (fileResult.error) return databaseErrorResponse("load shared documents for", fileResult.error);
-  if (resolvedInvitationResult.error) return databaseErrorResponse("load invitations for", resolvedInvitationResult.error);
+  if (invitationError) return databaseErrorResponse("load invitations for", invitationError);
   if (!conversationResult.data) {
     return Response.json({ error: "The shared workspace conversation is unavailable. Apply the latest database migration." }, { status: 503 });
   }
@@ -197,7 +190,7 @@ export async function GET(request: Request) {
         read_by_ids: readIdsByMessage.get(message.id) ?? [],
       })),
       files: fileResult.data ?? [],
-      invitations: resolvedInvitationResult.data ?? [],
+      invitations,
     },
   }, { headers: { "Cache-Control": "no-store" } });
 }

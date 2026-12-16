@@ -1,12 +1,14 @@
 "use client";
 
 import Image from "next/image";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { getCountries, getCountryCallingCode, parsePhoneNumberFromString, type CountryCode } from "libphonenumber-js";
 import type { Session, User } from "@supabase/supabase-js";
+import DeadlineTimerPreview from "@/components/DeadlineTimerPreview";
 import WorkspaceTeam from "@/components/WorkspaceTeam";
 import {
   getServerManagedAccessToken,
@@ -40,10 +42,23 @@ type Greeting = "Good morning" | "Good afternoon" | "Good evening";
 type PlanId = SubscriptionPlanId;
 const otpResendCooldownSeconds = 60;
 const otpStateStorageKey = "countadocs-auth-otp-state";
+const accountantAuthHandoffKey = "countadocs-accountant-auth-complete";
 type AuthWorkspace = { managerId?: unknown; role?: unknown };
 
-function getAccountantPostAuthPath(workspaces: AuthWorkspace[], invite: string) {
+function clearStoredAccountantWorkspace() {
+  try {
+    window.sessionStorage.removeItem("accountant-workspace-active");
+    window.sessionStorage.removeItem("accountant-workspace-id");
+    window.localStorage.removeItem("accountant-workspace-active");
+    window.localStorage.removeItem("accountant-workspace-id");
+  } catch (error: unknown) {
+    console.warn("Could not clear the previous accountant workspace selection.", error);
+  }
+}
+
+function getAccountantPostAuthPath(workspaces: AuthWorkspace[], invite: string, requireJoin = false) {
   if (invite) return `/accountant?join=1&invite=${encodeURIComponent(invite)}`;
+  if (requireJoin) return "/accountant?join=1";
 
   const accountantWorkspaceIds = Array.from(new Set(
     workspaces.flatMap((workspace) =>
@@ -52,6 +67,21 @@ function getAccountantPostAuthPath(workspaces: AuthWorkspace[], invite: string) 
         : []
     ),
   ));
+  let activeWorkspaceId = "";
+  let hasActiveWorkspace = false;
+  try {
+    activeWorkspaceId = window.sessionStorage.getItem("accountant-workspace-id")
+      || window.localStorage.getItem("accountant-workspace-id")
+      || "";
+    hasActiveWorkspace = window.sessionStorage.getItem("accountant-workspace-active") === "1"
+      || window.localStorage.getItem("accountant-workspace-active") === "1";
+  } catch (error: unknown) {
+    console.warn("Could not restore the previous accountant workspace selection.", error);
+  }
+  if (!hasActiveWorkspace) return "/accountant?join=1";
+  if (accountantWorkspaceIds.includes(activeWorkspaceId)) {
+    return `/accountant?workspaceId=${encodeURIComponent(activeWorkspaceId)}`;
+  }
   if (accountantWorkspaceIds.length > 1) return "/accountant?switcher=1";
   if (accountantWorkspaceIds.length === 1) {
     return `/accountant?workspaceId=${encodeURIComponent(accountantWorkspaceIds[0])}`;
@@ -73,14 +103,17 @@ type DocumentRequest = {
 type DocumentCategory = string;
 type ClientDocument = {
   id: string;
-  clientId: string;
+  clientId: string | null;
   uploadedBy: string;
+  uploadedByName?: string;
   storagePath: string;
+  signedUrl?: string;
   fileName: string;
   mimeType: string;
   sizeBytes: number;
   category: DocumentCategory;
   createdAt: string;
+  source?: "client" | "accountant";
 };
 // Shape of a row coming from the database. `category` is optional because
 // older databases don't have that column yet (fallback query omits it).
@@ -94,6 +127,22 @@ type StoredClientDocument = {
   size_bytes: number | string;
   category?: string | null;
   created_at: string;
+};
+type StoredAccountantDocument = {
+  id: string;
+  accountant_id: string;
+  accountant_name: string;
+  manager_id: string;
+  client_id: string | null;
+  request_id: string | null;
+  submission_status: string;
+  document_type: string;
+  storage_path: string;
+  file_name: string;
+  mime_type: string;
+  size_bytes: number | string;
+  created_at: string;
+  signed_url: string;
 };
 type Client = {
   id: string | null;
@@ -535,6 +584,55 @@ function documentCategoryFromDatabase(category: string): DocumentCategory {
   return trimmed;
 }
 
+function isStoredAccountantDocument(value: unknown): value is StoredAccountantDocument {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const row = value as Record<string, unknown>;
+  return typeof row.id === "string"
+    && typeof row.accountant_id === "string"
+    && typeof row.accountant_name === "string"
+    && typeof row.manager_id === "string"
+    && (typeof row.client_id === "string" || row.client_id === null)
+    && (typeof row.request_id === "string" || row.request_id === null)
+    && typeof row.submission_status === "string"
+    && typeof row.document_type === "string"
+    && typeof row.storage_path === "string"
+    && typeof row.file_name === "string"
+    && typeof row.mime_type === "string"
+    && (typeof row.size_bytes === "number" || typeof row.size_bytes === "string")
+    && typeof row.created_at === "string"
+    && typeof row.signed_url === "string";
+}
+
+async function fetchManagerAccountantDocuments(accessToken: string): Promise<ClientDocument[]> {
+  const response = await fetch("/api/accountant/documents", {
+    cache: "no-store",
+    headers: { Authorization: `Bearer ${accessToken}` },
+    signal: AbortSignal.timeout(30_000),
+  });
+  const result = await response.json() as { data?: unknown; error?: string };
+  if (!response.ok || !Array.isArray(result.data)) {
+    throw new Error(result.error || `Accountant document request failed (HTTP ${response.status}).`);
+  }
+  if (!result.data.every(isStoredAccountantDocument)) {
+    throw new Error("The database returned invalid accountant document records.");
+  }
+
+  return result.data.map((document): ClientDocument => ({
+    id: `accountant:${document.id}`,
+    clientId: document.client_id,
+    uploadedBy: document.accountant_id,
+    uploadedByName: document.accountant_name,
+    storagePath: document.storage_path,
+    signedUrl: document.signed_url,
+    fileName: document.file_name,
+    mimeType: document.mime_type,
+    sizeBytes: Number(document.size_bytes),
+    category: documentCategoryFromDatabase(document.document_type),
+    createdAt: document.created_at,
+    source: "accountant",
+  }));
+}
+
 function isMissingClientDocumentCategory(error: { code?: string; message: string }) {
   return error.code === "42703"
     || error.code === "PGRST204"
@@ -682,93 +780,6 @@ function DeadlineCurrentSummary({
   );
 }
 
-function DeadlineTimerPreview({
-  deadlineAt,
-  now,
-  locale,
-  t,
-  onClose,
-}: {
-  deadlineAt: number;
-  now: number;
-  locale: Locale;
-  t: (text: string) => string;
-  onClose: () => void;
-}) {
-  const isOverdue = deadlineAt <= now;
-  const totalSeconds = Math.floor(Math.abs(deadlineAt - now) / 1000);
-  const hours = String(Math.floor(totalSeconds / 3600)).padStart(2, "0");
-  const minutes = String(Math.floor((totalSeconds % 3600) / 60)).padStart(2, "0");
-  const seconds = String(totalSeconds % 60).padStart(2, "0");
-  const days = String(Math.floor(totalSeconds / 86_400)).padStart(2, "0");
-  const progressPercent = isOverdue ? 0 : Math.min(100, Math.round((totalSeconds / 86_400) * 100));
-  const ringCircumference = 2 * Math.PI * 34;
-  const ringAngle = (progressPercent / 100) * 2 * Math.PI;
-  const ringKnobX = 42 + 34 * Math.cos(ringAngle);
-  const ringKnobY = 42 + 34 * Math.sin(ringAngle);
-  const timeZone = getDeviceTimeZone();
-  const endText = `${t("Ends on")} ${formatDateTime24(deadlineAt, locale, timeZone)}`;
-
-  return (
-    <aside aria-label={t("Deadline Tracker")} className={`deadline-timer-preview${isOverdue ? " overdue" : ""}`}>
-      <div className="deadline-timer-preview-heading">
-        <h3>{t("Deadline Tracker")}</h3>
-        <button aria-label={t("Close countdown")} className="icon-button" onClick={onClose} type="button">
-          <Icon name="close" />
-        </button>
-      </div>
-      <p className="deadline-timer-help">{t("The countdown automatically switches to overdue tracking when the deadline passes.")}</p>
-      <div className="deadline-timer-card">
-        <div className="deadline-timer-main">
-          <span className="deadline-timer-status">{t(isOverdue ? "Overdue" : "On time")}</span>
-          <span className="deadline-timer-label">{t(isOverdue ? "Time overdue" : "Time remaining")}</span>
-          <div aria-label={`${progressPercent}%`} className="deadline-timer-ring" role="img">
-            <svg aria-hidden="true" viewBox="0 0 84 84">
-              <circle className="deadline-timer-ring-track" cx="42" cy="42" r="34" />
-              <circle
-                className="deadline-timer-ring-progress"
-                cx="42"
-                cy="42"
-                r="34"
-                style={{
-                  strokeDasharray: ringCircumference,
-                  strokeDashoffset: ringCircumference * (1 - progressPercent / 100),
-                }}
-              />
-              <circle className="deadline-timer-ring-knob" cx={ringKnobX} cy={ringKnobY} r="4.5" />
-            </svg>
-            <strong>{progressPercent}%</strong>
-          </div>
-          <div className="deadline-timer-clock">
-            <time
-              aria-label={`${hours} ${t("Hours")}, ${minutes} ${t("Minutes")}, ${seconds} ${t("Seconds")}`}
-              className={`deadline-timer-digits deadline-timer-number${isOverdue ? " overdue" : ""}`}
-              dateTime={`PT${hours}H${minutes}M${seconds}S`}
-              dir="ltr"
-            >
-              {hours}:{minutes}:{seconds}
-            </time>
-          </div>
-          <p className="deadline-timer-days">Days: <strong>{days}</strong></p>
-        </div>
-        <div aria-hidden="true" className="deadline-timer-progress-wrap">
-          <div className="deadline-timer-progress-bar">
-            <span style={{ width: `${progressPercent}%` }} />
-          </div>
-          <span
-            className="deadline-timer-progress-knob"
-            style={{ left: `clamp(6px, ${progressPercent}%, calc(100% - 6px))` }}
-          />
-        </div>
-        <p className="deadline-timer-end">
-          <Icon name="globe" size={13} />
-          <span>{endText}</span>
-        </p>
-      </div>
-    </aside>
-  );
-}
-
 function recognizePhoneCountry(value: string, selectedCountry: CountryCode) {
   const trimmed = value.trim();
   const internationalNumber = trimmed.startsWith("00")
@@ -807,7 +818,7 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
     Filters: "Filtres",
     Documents: "Documents", "Browse and manage files shared by your clients.": "Parcourez et gérez les fichiers partagés par vos clients.",
     "Filter documents by client": "Filtrer les documents par client", "Filter documents by category": "Filtrer les documents par catégorie",
-    "Documents uploaded by your clients will appear here.": "Les documents déposés par vos clients apparaîtront ici.",
+    "Files submitted to your workspace will appear here.": "Les fichiers envoyés à votre espace de travail apparaîtront ici.",
     "View client uploads": "Voir les fichiers du client", clients: "clients",
     "Client conversations": "Conversations clients", "Search conversations...": "Rechercher des conversations...",
     "Select a conversation": "Sélectionnez une conversation", "No messages yet. Send the first message.": "Aucun message. Envoyez le premier.",
@@ -852,7 +863,7 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
     "Are you sure you want to delete": "Voulez-vous vraiment supprimer",
     "This will also permanently remove all their uploaded documents.": "Tous ses documents téléversés seront également supprimés définitivement.",
     "You are all caught up!": "Vous êtes à jour !", "Loading notifications…": "Chargement des notifications…",
-    "Clients documents will show here.": "Les documents de vos clients s’afficheront ici.",
+    "Workspace uploads will show here.": "Les fichiers déposés dans votre espace de travail s’afficheront ici.",
     "New document received": "Nouveau document reçu",
     "The clients uploads will appear here.": "Les fichiers déposés par vos clients apparaîtront ici.", "YOUR ACCOUNTING WORKSPACE": "VOTRE ESPACE COMPTABLE",
     "Good morning": "Bonjour", "Good afternoon": "Bon après-midi", "Good evening": "Bonsoir", "Here’s what’s happening with your client documents.": "Voici l’activité récente de vos documents clients.",
@@ -868,7 +879,7 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
     "No uploads match": "Aucun document ne correspond à", "Showing": "Affichage de", "active requests": "demandes actives",
     "recent uploads": "documents récents", "See all activity": "Voir toute l’activité", "Recent activity": "Activité récente",
     "The latest updates from your workspace.": "Les dernières nouveautés de votre espace.", "More activity options": "Plus d’options d’activité",
-    "uploaded": "a téléversé", "12 minutes ago": "il y a 12 minutes", "Reminder sent to": "Rappel envoyé à",
+    "uploaded": "a téléversé", "Uploaded by": "Déposé par", "12 minutes ago": "il y a 12 minutes", "Reminder sent to": "Rappel envoyé à",
     "1 hour ago": "il y a 1 heure", "completed": "a terminé", "Payroll documents": "Documents de paie", Yesterday: "Hier",
     "Set up a request template once and reuse it for every client.": "Créez un modèle de demande et réutilisez-le pour chaque client.",
     "Explore templates": "Découvrir les modèles", "YOUR WORKSPACE": "VOTRE ESPACE", "Manage your client relationships and their documents.": "Gérez vos clients et leurs documents.",
@@ -1173,7 +1184,7 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
     Filters: "تصفية",
     Documents: "المستندات", "Browse and manage files shared by your clients.": "تصفح الملفات التي يشاركها عملاؤك وأدرها.",
     "Filter documents by client": "تصفية المستندات حسب العميل", "Filter documents by category": "تصفية المستندات حسب الفئة",
-    "Documents uploaded by your clients will appear here.": "ستظهر هنا المستندات التي يرفعها عملاؤك.",
+    "Files submitted to your workspace will appear here.": "ستظهر هنا الملفات المرسلة إلى مساحة عملك.",
     "View client uploads": "عرض ملفات العميل", clients: "العملاء",
     "Client conversations": "محادثات العملاء", "Search conversations...": "ابحث في المحادثات...",
     "Select a conversation": "اختر محادثة", "No messages yet. Send the first message.": "لا توجد رسائل بعد. أرسل أول رسالة.",
@@ -1218,7 +1229,7 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
     "Are you sure you want to delete": "هل أنت متأكد من حذف",
     "This will also permanently remove all their uploaded documents.": "سيؤدي هذا أيضاً إلى حذف جميع مستنداته المرفوعة نهائياً.",
     "You are all caught up!": "أنت على اطلاع بكل جديد!", "Loading notifications…": "جارٍ تحميل الإشعارات…",
-    "Clients documents will show here.": "ستظهر هنا مستندات العملاء.",
+    "Workspace uploads will show here.": "ستظهر الملفات المرفوعة إلى مساحة عملك هنا.",
     "New document received": "تم استلام مستند جديد",
     "The clients uploads will appear here.": "ستظهر هنا ملفات العملاء.", "YOUR ACCOUNTING WORKSPACE": "مساحة عملك المحاسبية",
     "Good morning": "صباح الخير", "Good afternoon": "مساء الخير", "Good evening": "مساء الخير", "Here’s what’s happening with your client documents.": "إليك آخر المستجدات المتعلقة بمستندات عملائك.",
@@ -1234,7 +1245,7 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
     "No uploads match": "لا توجد مستندات تطابق", "Showing": "عرض", "active requests": "طلبات نشطة",
     "recent uploads": "ملفات مرفوعة حديثاً", "See all activity": "عرض كل الأنشطة", "Recent activity": "النشاط الأخير",
     "The latest updates from your workspace.": "أحدث التحديثات في مساحة عملك.", "More activity options": "المزيد من خيارات النشاط",
-    "uploaded": "رفع", "12 minutes ago": "قبل 12 دقيقة", "Reminder sent to": "تم إرسال تذكير إلى",
+    "uploaded": "رفع", "Uploaded by": "تم الرفع بواسطة", "12 minutes ago": "قبل 12 دقيقة", "Reminder sent to": "تم إرسال تذكير إلى",
     "1 hour ago": "قبل ساعة", "completed": "أكمل", "Payroll documents": "مستندات الرواتب", Yesterday: "أمس",
     "Set up a request template once and reuse it for every client.": "أنشئ قالب طلب مرة واحدة وأعد استخدامه مع كل عميل.",
     "Explore templates": "استكشف القوالب", "YOUR WORKSPACE": "مساحة عملك", "Manage your client relationships and their documents.": "أدر علاقات العملاء ومستنداتهم.",
@@ -1730,6 +1741,7 @@ export default function Home() {
   const [authBusy, setAuthBusy] = useState(false);
   const otpRequestSequenceRef = useRef(0);
   const otpVerificationInFlightRef = useRef(false);
+  const restoringManagedSessionRef = useRef(false);
   const verifiedAccessTokenRef = useRef<string | null>(null);
   const [authUser, setAuthUser] = useState<User | null>(null);
   const [workspacePlan, setWorkspacePlan] = useState<PlanId | "free">("free");
@@ -2391,19 +2403,26 @@ export default function Home() {
           workspaces?: Array<{ managerId?: unknown; role?: unknown }>;
         };
         const workspaces = Array.isArray(accessResult.workspaces) ? accessResult.workspaces : [];
+        const hasManagerWorkspace = workspaces.some((workspace) => workspace.role === "manager");
         const invite = pendingAccountantInvite
           || new URLSearchParams(window.location.search).get("invite")
           || "";
         const inviteQuery = invite ? `&invite=${encodeURIComponent(invite)}` : "";
-        if (authRole === "accountant" || accessResult.role === "accountant") {
-          window.location.assign(getAccountantPostAuthPath(workspaces, invite));
+        if (authRole === "accountant" || (accessResult.role === "accountant" && !hasManagerWorkspace)) {
+          const requireJoin = event !== "INITIAL_SESSION";
+          if (requireJoin) clearStoredAccountantWorkspace();
+          const accountantPath = getAccountantPostAuthPath(workspaces, invite, requireJoin);
+          if (accountantPath.startsWith("/accountant?join=1")) {
+            window.sessionStorage.setItem(accountantAuthHandoffKey, "1");
+          }
+          window.location.assign(accountantPath);
           return;
         }
         if (accessResult.role === "manager" && invite) {
           router.replace("/");
           return;
         }
-        if (workspaces.length > 1) {
+        if (workspaces.length > 1 && !hasManagerWorkspace) {
           router.replace(`/accountant?switcher=1${inviteQuery}`);
           return;
         }
@@ -2449,6 +2468,7 @@ export default function Home() {
         return;
       }
       if (session && event === "SIGNED_IN") {
+        if (restoringManagedSessionRef.current) return;
         void acceptSession(session, event);
         return;
       }
@@ -2516,6 +2536,7 @@ export default function Home() {
     });
 
     let retryRestoreTimer: number | undefined;
+    restoringManagedSessionRef.current = true;
     void restoreServerManagedSession(supabase).then(async ({ authenticated }) => {
       if (disposed) return;
       if (otpVerificationInFlightRef.current || authUserIdRef.current !== null) return;
@@ -2579,6 +2600,8 @@ export default function Home() {
           }, 3_000);
         }
       }
+    }).finally(() => {
+      restoringManagedSessionRef.current = false;
     });
 
     return () => {
@@ -2680,7 +2703,13 @@ export default function Home() {
           || typeof session.expires_at !== "number"
           || session.expires_at * 1000 <= Date.now() + 5 * 60 * 1000
         ) {
-          const restored = await restoreServerManagedSession(supabase);
+          restoringManagedSessionRef.current = true;
+          let restored: Awaited<ReturnType<typeof restoreServerManagedSession>>;
+          try {
+            restored = await restoreServerManagedSession(supabase);
+          } finally {
+            restoringManagedSessionRef.current = false;
+          }
           if (!active) return;
           if (!restored.authenticated) {
             await supabase.auth.signOut({ scope: "local" });
@@ -3095,16 +3124,28 @@ export default function Home() {
       const clientIds = loadedClients.flatMap((client) => client.id ? [client.id] : []);
       if (clientIds.length === 0) {
         setSelectedMessageClientId(null);
-        setDocuments([]);
         setNotifications([]);
         setMessages([]);
         setConversationSystemEvents([]);
-        setDocumentsLoading(false);
+        setDocumentsLoading(true);
         setNotificationsLoading(false);
         setMessagesLoading(false);
         setMessageSchemaNotice("");
         setInteractiveMessageSchemaAvailable(false);
         setPinSystemEventsAvailable(false);
+        try {
+          if (!accessToken) throw new Error(t("Sign in again to load accountant submissions."));
+          const accountantDocuments = await fetchManagerAccountantDocuments(accessToken);
+          if (disposed) return;
+          setDocuments(accountantDocuments);
+          setDocumentsError("");
+        } catch (error: unknown) {
+          if (disposed) return;
+          setDocuments([]);
+          setDocumentsError(`Could not load accountant submissions. ${error instanceof Error ? error.message : "Unexpected error."}`);
+        } finally {
+          if (!disposed) setDocumentsLoading(false);
+        }
         return;
       }
 
@@ -3137,11 +3178,20 @@ export default function Home() {
             documentError = fallback.error;
           }
           if (disposed) return;
+          let accountantDocuments: ClientDocument[] = [];
+          let accountantDocumentsError = "";
+          try {
+            if (!accessToken) throw new Error(t("Sign in again to load accountant submissions."));
+            accountantDocuments = await fetchManagerAccountantDocuments(accessToken);
+          } catch (error: unknown) {
+            accountantDocumentsError = error instanceof Error ? error.message : "Unexpected error.";
+          }
+          if (disposed) return;
           if (documentError) {
-            setDocumentsError(`Could not load documents. ${documentError.message}`);
-            setDocuments([]);
+            setDocumentsError(`Could not load documents. ${documentError.message}${accountantDocumentsError ? ` Could not load accountant submissions. ${accountantDocumentsError}` : ""}`);
+            setDocuments(accountantDocuments);
           } else {
-            const fetched = (documentRows ?? []).map((document): ClientDocument => ({
+            const clientDocuments = (documentRows ?? []).map((document): ClientDocument & { clientId: string } => ({
               id: document.id,
               clientId: String(document.client_id),
               uploadedBy: document.uploaded_by,
@@ -3151,10 +3201,13 @@ export default function Home() {
               sizeBytes: Number(document.size_bytes),
               category: typeof document.category === "string" ? documentCategoryFromDatabase(document.category) : "other",
               createdAt: document.created_at,
+              source: "client",
             }));
+            const fetched = [...clientDocuments, ...accountantDocuments]
+              .sort((left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt));
 
             setDocuments(fetched);
-            const clientUploads = fetched.filter((doc) => doc.uploadedBy !== activeUser.id);
+            const clientUploads = clientDocuments.filter((doc) => doc.uploadedBy !== activeUser.id);
             const notifs: NotificationItem[] = clientUploads.map((doc) => {
               const client = clientsById.get(doc.clientId);
               return {
@@ -3170,7 +3223,9 @@ export default function Home() {
               };
             });
             setNotifications(notifs);
-            setDocumentsError("");
+            setDocumentsError(accountantDocumentsError
+              ? `Could not load accountant submissions. ${accountantDocumentsError}`
+              : "");
           }
           setDocumentsLoading(false);
           setNotificationsLoading(false);
@@ -3287,6 +3342,28 @@ export default function Home() {
             setNotifications((current) =>
               current.some((notification) => notification.documentId === documentId) ? current : [item, ...current]);
           }
+        })
+        .on("postgres_changes", {
+          event: "*",
+          schema: "public",
+          table: "accountant_private_documents",
+          filter: `manager_id=eq.${activeUser.id}`,
+        }, () => {
+          if (!accessToken) {
+            setDocumentsError(t("Sign in again to load accountant submissions."));
+            return;
+          }
+          void fetchManagerAccountantDocuments(accessToken)
+            .then((accountantDocuments) => {
+              setDocuments((current) => [
+                ...current.filter((document) => document.source !== "accountant"),
+                ...accountantDocuments,
+              ].sort((left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt)));
+              setDocumentsError("");
+            })
+            .catch((error: unknown) => {
+              setDocumentsError(`Could not refresh accountant submissions. ${error instanceof Error ? error.message : "Unexpected error."}`);
+            });
         })
 
         .on("postgres_changes", {
@@ -3523,7 +3600,7 @@ export default function Home() {
       }
       const workspaces = Array.isArray(result.workspaces) ? result.workspaces : [];
       const verifiedRole = typeof result.role === "string" ? result.role : null;
-      window.sessionStorage.setItem("countadocs-accountant-auth-complete", "1");
+      window.sessionStorage.setItem(accountantAuthHandoffKey, "1");
       const invite = pendingAccountantInvite
         || new URLSearchParams(window.location.search).get("invite")
         || "";
@@ -3531,16 +3608,22 @@ export default function Home() {
       const accountantMembership = workspaces.some((workspace) =>
         String(workspace.role) === "accountant"
       );
-      if (authRole === "accountant" || verifiedRole === "accountant" || accountantMembership) {
+      const hasManagerWorkspace = workspaces.some((workspace) => workspace.role === "manager");
+      const hasManagerAccess = verifiedRole === "manager"
+        || verifiedRole === "platform_admin"
+        || hasManagerWorkspace;
+      if (authRole === "accountant" || (!hasManagerAccess && (verifiedRole === "accountant" || accountantMembership))) {
         clearPersistedOtpState();
+        clearStoredAccountantWorkspace();
+        window.sessionStorage.setItem(accountantAuthHandoffKey, "1");
         await setServerManagedSession(supabase, result.accessToken);
         setOtpSent(false);
         setOtpCode("");
         setOtpCooldown(0);
-        window.location.replace(getAccountantPostAuthPath(workspaces, invite));
+        window.location.replace(getAccountantPostAuthPath(workspaces, invite, true));
         return;
       }
-      if (workspaces.length > 1) {
+      if (workspaces.length > 1 && !hasManagerAccess) {
         clearPersistedOtpState();
         await setServerManagedSession(supabase, result.accessToken);
         setOtpSent(false);
@@ -3549,7 +3632,7 @@ export default function Home() {
         router.replace(`/accountant?switcher=1${inviteQuery}`);
         return;
       }
-      if (verifiedRole === "manager" || verifiedRole === "platform_admin") {
+      if (hasManagerAccess) {
         clearPersistedOtpState();
         verifiedAccessTokenRef.current = result.accessToken;
         await setServerManagedSession(supabase, result.accessToken);
@@ -3650,7 +3733,7 @@ export default function Home() {
   const selectedClient = clients.find((client) => client.id === selectedClientId);
   const filteredDocuments = documents.filter((document) => {
     const client = clients.find((item) => item.id === document.clientId);
-    const matchesSearch = `${document.fileName} ${client?.name ?? ""} ${client?.company ?? ""}`
+    const matchesSearch = `${document.fileName} ${client?.name ?? ""} ${client?.company ?? ""} ${document.uploadedByName ?? ""}`
       .toLocaleLowerCase(locale)
       .includes(documentSearch.trim().toLocaleLowerCase(locale));
     const matchesCategory = documentCategory === "all" || document.category === documentCategory;
@@ -3659,6 +3742,7 @@ export default function Home() {
   });
   const documentCountsByClient = new Map<string, number>();
   for (const document of documents) {
+    if (!document.clientId) continue;
     documentCountsByClient.set(document.clientId, (documentCountsByClient.get(document.clientId) ?? 0) + 1);
   }
   const realRequests: DocumentRequest[] = clients.map((client, index) => {
@@ -3713,7 +3797,8 @@ export default function Home() {
       return {
         id: document.id,
         clientId: document.clientId,
-        client: client?.company || client?.name || t("Client"),
+        client: client?.company || client?.name || t("Workspace"),
+        uploadedByName: document.uploadedByName,
         file: document.fileName,
         createdAt: document.createdAt,
         kind: documentCategoryLabel(document.category),
@@ -4438,18 +4523,21 @@ export default function Home() {
   }
 
   async function shareDocument(document: ClientDocument) {
-    const supabase = getSupabaseClient();
-    if (!supabase) {
-      setDocumentsError(t("Supabase isn’t configured. Add the project URL and publishable key to .env.local, then restart the app."));
-      return;
-    }
     setDocumentsError("");
     try {
-      const { data, error } = await supabase.storage
-        .from("client-documents")
-        .createSignedUrl(document.storagePath, 60 * 60, { download: document.fileName });
-      if (error) throw new Error(error.message);
-      await navigator.clipboard.writeText(data.signedUrl);
+      if (document.signedUrl) {
+        await navigator.clipboard.writeText(document.signedUrl);
+      } else {
+        const supabase = getSupabaseClient();
+        if (!supabase) {
+          throw new Error(t("Supabase isn’t configured. Add the project URL and publishable key to .env.local, then restart the app."));
+        }
+        const { data, error } = await supabase.storage
+          .from("client-documents")
+          .createSignedUrl(document.storagePath, 60 * 60, { download: document.fileName });
+        if (error) throw new Error(error.message);
+        await navigator.clipboard.writeText(data.signedUrl);
+      }
       setDocumentNotice(t("Share link copied. It expires in 1 hour."));
     } catch (error: unknown) {
       setDocumentsError(error instanceof Error ? `${t("Could not copy the share link.")} ${error.message}` : t("Could not copy the share link."));
@@ -5097,10 +5185,10 @@ export default function Home() {
 
   const publicHeader = (
     <header className="public-header">
-      <a className="public-brand" href="#" onClick={(event) => { event.preventDefault(); setScreen("landing"); }} aria-label="CountaDocs home">
+      <Link aria-label="CountaDocs home" className="public-brand" href="/" onClick={() => setScreen("landing")}>
         <span className="brand-mark"><Image alt="" height={1315} priority src="/countadocs-mark.png" unoptimized width={1600} /></span>
         <span>Counta<strong>Docs</strong></span>
-      </a>
+      </Link>
       <nav className="public-nav" aria-label="Main navigation">
         <span>{t("Documents without the digging")}</span><span>{t("Gentle client follow-ups")}</span><span>{t("A clear picture of every task")}</span>
       </nav>
@@ -5124,10 +5212,10 @@ export default function Home() {
     return (
       <div className="auth-shell role-selection-shell" dir={locale === "ar" ? "rtl" : "ltr"} lang={locale}>
         <header className="auth-header">
-          <a className="public-brand" href="#" onClick={(event) => { event.preventDefault(); setScreen("landing"); }}>
+          <Link className="public-brand" href="/" onClick={() => setScreen("landing")}>
             <span className="brand-mark"><Image alt="" height={1315} priority src="/countadocs-mark.png" unoptimized width={1600} /></span>
             <span>Counta<strong>Docs</strong></span>
-          </a>
+          </Link>
           <div className="public-actions">
             <label className="language-picker">
               <span className="language-globe"><Icon name="globe" size={16} /></span>
@@ -5868,7 +5956,7 @@ export default function Home() {
             </div>
           </section>
         </main>
-        <footer className="public-footer"><a className="public-brand" href="#" onClick={(event) => event.preventDefault()}><span className="brand-mark"><Image alt="" height={1315} priority src="/countadocs-mark.png" unoptimized width={1600} /></span><span>Counta<strong>Docs</strong></span></a><span>{t("Secure document collection for accounting teams.")}</span><span>© 2026 CountaDocs</span></footer>
+        <footer className="public-footer"><Link aria-label="CountaDocs home" className="public-brand" href="/"><span className="brand-mark"><Image alt="" height={1315} priority src="/countadocs-mark.png" unoptimized width={1600} /></span><span>Counta<strong>Docs</strong></span></Link><span>{t("Secure document collection for accounting teams.")}</span><span>© 2026 CountaDocs</span></footer>
       </div>
     );
   }
@@ -5877,7 +5965,7 @@ export default function Home() {
     return (
       <div className="auth-shell" dir={locale === "ar" ? "rtl" : "ltr"} lang={locale}>
         <header className="auth-header">
-          <a className="public-brand" href="#" onClick={(event) => { event.preventDefault(); setScreen("landing"); }}><span className="brand-mark"><Image alt="" height={1315} priority src="/countadocs-mark.png" unoptimized width={1600} /></span><span>Counta<strong>Docs</strong></span></a>
+          <Link className="public-brand" href="/" onClick={() => setScreen("landing")}><span className="brand-mark"><Image alt="" height={1315} priority src="/countadocs-mark.png" unoptimized width={1600} /></span><span>Counta<strong>Docs</strong></span></Link>
           <div className="public-actions">
             <label className="language-picker"><span className="language-globe"><Icon name="globe" size={16} /></span><select aria-label="Language / Langue / اللغة" onChange={(event) => handleLocaleChange(event.target.value)} value={locale}><option value="en">EN</option><option value="fr">FR</option><option value="ar">عربي</option></select></label>
           </div>
@@ -6026,10 +6114,25 @@ export default function Home() {
     <div className={`app-shell${sidebarOpen ? "" : " sidebar-collapsed"}`} dir={locale === "ar" ? "rtl" : "ltr"} lang={locale}>
       <aside className={`sidebar${sidebarOpen ? "" : " collapsed"}`}>
         <div className="sidebar-top-row">
-          <a className="brand" href="#" onClick={(event) => { event.preventDefault(); setView("Dashboard"); }}>
+          <Link
+            className="brand"
+            href="/?view=dashboard"
+            onClick={() => {
+              setView("Dashboard");
+              setSearch("");
+              setSelectedClientId(null);
+              setSelectedMessageClientId(null);
+              setDocumentSearch("");
+              setDocumentCategory("all");
+              setDocumentClientId(null);
+              setSelectedDocumentId(null);
+              setClientFilter("all");
+              window.scrollTo(0, 0);
+            }}
+          >
             <span className="brand-mark"><Image alt="" height={1315} priority src="/countadocs-mark.png" unoptimized width={1600} /></span>
             <span>Counta<strong>Docs</strong></span>
-          </a>
+          </Link>
           <button className="hamburger-button" aria-label="Toggle sidebar" onClick={() => setSidebarOpen((open) => !open)} type="button">
             <svg viewBox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18" /></svg>
           </button>
@@ -6181,7 +6284,7 @@ export default function Home() {
                   ) : (
                     <div className="notification-empty">
                       <strong>{t("You are all caught up!")}</strong>
-                      <span>{t("Clients documents will show here.")}</span>
+                      <span>{t("Workspace uploads will show here.")}</span>
                     </div>
                   )}
                 </div>
@@ -6266,11 +6369,18 @@ export default function Home() {
                     {realUploads.length > 0 ? realUploads.slice(0, 4).map((upload) => (
                       <div className="activity-item" key={upload.id}>
                         <span className="activity-symbol activity-upload"><Icon name="upload" size={15} /></span>
-                        <div><p><strong>{upload.client}</strong> {t("uploaded")} {upload.file}</p><span>{formatRelativeTime(upload.createdAt, locale)}</span></div>
+                        <div>
+                          <p>
+                            {upload.uploadedByName
+                              ? <><strong>{upload.uploadedByName}</strong> {t("uploaded")} {upload.file}{upload.clientId ? ` · ${upload.client}` : ""}</>
+                              : <><strong>{upload.client}</strong> {t("uploaded")} {upload.file}</>}
+                          </p>
+                          <span>{formatRelativeTime(upload.createdAt, locale)}</span>
+                        </div>
                       </div>
                     )) : (
                       <div className="empty-state" style={{ padding: "18px 8px" }}>
-                        {t("Clients documents will show here.")}
+                        {t("Workspace uploads will show here.")}
                       </div>
                     )}
                   </div>
@@ -6778,7 +6888,6 @@ export default function Home() {
                 <div className="documents-grid">
                   {filteredDocuments.map((document) => {
                     const client = clients.find((item) => item.id === document.clientId);
-                    if (!client) return null;
                     const fileType = documentFileType(document.fileName, document.mimeType);
                     return (
                       <article
@@ -6792,7 +6901,8 @@ export default function Home() {
                         <div className="document-card-copy">
                           <span className="document-category-label">{documentCategoryLabel(document.category)}</span>
                           <h2 title={document.fileName}>{document.fileName}</h2>
-                          <span className="document-client-name">{client.name} · {client.company}</span>
+                          {client && <span className="document-client-name">{client.name}{client.company ? ` · ${client.company}` : ""}</span>}
+                          {document.uploadedByName && <span className="document-client-name">{t("Uploaded by")} {document.uploadedByName}</span>}
                           <div className="document-card-meta">
                             <time dateTime={document.createdAt}>{new Intl.DateTimeFormat(locale === "fr" ? "fr-DZ" : locale === "ar" ? "ar-DZ" : "en", { dateStyle: "medium" }).format(new Date(document.createdAt))}</time>
                             <span>{formatFileSize(document.sizeBytes)}</span>
@@ -6812,7 +6922,7 @@ export default function Home() {
                     <div className="documents-empty">
                       <span className="documents-empty-icon"><Icon name="fileStack" size={26} /></span>
                       <strong>{t("No documents found")}</strong>
-                      <span>{t("Documents uploaded by your clients will appear here.")}</span>
+                      <span>{t("Files submitted to your workspace will appear here.")}</span>
                     </div>
                   )}
                   {documentsLoading && <p className="notification-status">{t("Loading notifications…")}</p>}
@@ -7712,7 +7822,7 @@ export default function Home() {
           <DeadlineTimerPreview
             deadlineAt={deadlinePreviewAt}
             now={deadlineClockTime}
-            locale={locale}
+            endText={`${t("Ends on")} ${formatDateTime24(deadlinePreviewAt, locale, getDeviceTimeZone())}`}
             onClose={() => setShowDeadlineCountdown(false)}
             t={t}
           />

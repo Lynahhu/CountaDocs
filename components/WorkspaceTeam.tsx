@@ -15,7 +15,7 @@ import AccountantMessagesView from "@/components/AccountantMessagesView";
 import AccountantSettingsView from "@/components/AccountantSettingsView";
 import { defaultDocumentTypes, parseDocumentTypeOptions } from "@/lib/document-types";
 import type { DocumentTypeOption } from "@/lib/document-types";
-import { getServerManagedAccessToken, getSupabaseClient } from "@/lib/supabase";
+import { getServerManagedAccessToken, getSupabaseClient, restoreServerManagedSession } from "@/lib/supabase";
 
 type TeamRole = "manager" | "accountant";
 type TeamMember = { userId: string; name: string; role: TeamRole; joinedAt?: string };
@@ -63,6 +63,7 @@ export type TeamNotification = {
   created_at: string;
 };
 export type AccountantWorkspaceChrome = {
+  workspaceId: string;
   publicWorkspaceId: string;
   workspaceName: string;
   accessCode: string;
@@ -234,7 +235,7 @@ export default function WorkspaceTeam({
     email: accountEmail ?? "",
     recoveryPhone: "",
   });
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!joinOnly);
   const [error, setError] = useState("");
   const [working, setWorking] = useState(false);
   const [invitationCode, setInvitationCode] = useState("");
@@ -256,7 +257,7 @@ export default function WorkspaceTeam({
     isMobileOrTabletDevice,
     getServerMobileQrSnapshot,
   );
-  const [joinMethod, setJoinMethod] = useState<"scan" | "code">("scan");
+  const [joinMethod, setJoinMethod] = useState<"scan" | "code">("code");
   const [joinAnotherOpen, setJoinAnotherOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [internalAccountantView, setInternalAccountantView] = useState<AccountantView>("messages");
@@ -439,6 +440,7 @@ export default function WorkspaceTeam({
     const result = await response.json() as {
       data?: {
         clientRequests?: ConnectedClientRequest[];
+        sharedDocumentRequests?: SharedDocumentRequest[];
         clientDocuments?: ConnectedClientDocument[];
         accountantDocuments?: ConnectedAccountantDocument[];
         userProfile?: { fullName: string; email: string; recoveryPhone: string };
@@ -471,6 +473,7 @@ export default function WorkspaceTeam({
       fetchWorkspaceDocumentTypes(),
     ]);
     setClientRequests(requestData.clientRequests ?? []);
+    setSharedDocumentRequests(requestData.sharedDocumentRequests ?? []);
     setClientDocuments(requestData.clientDocuments ?? []);
     setAccountantDocuments(requestData.accountantDocuments ?? []);
     if (requestData.userProfile) setAccountantProfile(requestData.userProfile);
@@ -746,11 +749,38 @@ export default function WorkspaceTeam({
     setError("");
     setJoinNotice("");
     try {
-      const response = await fetch("/api/team/join", {
+      const supabase = getSupabaseClient();
+      let token: string | null = accessToken ?? null;
+      if (!token) {
+        token = supabase ? await getServerManagedAccessToken(supabase) : null;
+        if (!token) throw new Error("Sign in again to access the workspace team.");
+        setAccessToken(token);
+      }
+
+      const submitJoin = (accessTokenValue: string) => fetch("/api/team/join", {
         method: "POST",
-        headers: { "Content-Type": "application/json", ...workspaceHeaders },
+        headers: {
+          "Content-Type": "application/json",
+          ...workspaceHeaders,
+          Authorization: `Bearer ${accessTokenValue}`,
+        },
         body: JSON.stringify({ code }),
       });
+
+      let response = await submitJoin(token);
+      if (response.status === 401 && supabase) {
+        const restored = await restoreServerManagedSession(supabase);
+        if (!restored.authenticated) {
+          throw new Error("Your sign-in session expired. Sign in again, then re-enter the manager code.");
+        }
+        const { data, error: sessionError } = await supabase.auth.getSession();
+        if (sessionError) throw sessionError;
+        token = data.session?.access_token ?? "";
+        if (!token) throw new Error("Your sign-in session expired. Sign in again, then re-enter the manager code.");
+        setAccessToken(token);
+        response = await submitJoin(token);
+      }
+
       const result = await response.json() as { data?: { managerId?: string }; error?: string };
       if (!response.ok) throw new Error(result.error || "Could not join this workspace.");
       setJoinNotice("You joined the manager's workspace.");
@@ -768,7 +798,7 @@ export default function WorkspaceTeam({
     } finally {
       setWorking(false);
     }
-  }, [joinCode, loadData, onWorkspaceJoined, workspaceHeaders]);
+  }, [accessToken, joinCode, loadData, onWorkspaceJoined, workspaceHeaders]);
 
   async function sendMessage(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -856,6 +886,7 @@ export default function WorkspaceTeam({
   useEffect(() => {
     if (role !== "accountant" || !onWorkspaceChromeChange || !team?.joined || !team.workspace) return;
     onWorkspaceChromeChange({
+      workspaceId: team.workspace.id,
       publicWorkspaceId: team.workspace.publicWorkspaceId || "WS-00001",
       workspaceName: team.workspace.name,
       accessCode: team.workspace.accessCode || "",
@@ -1209,17 +1240,17 @@ export default function WorkspaceTeam({
                     )}
                   </div>
                   {cameraActive && <div className="team-camera"><video autoPlay muted playsInline ref={videoRef} /><button className="secondary-button" onClick={stopCamera} type="button">Stop camera</button></div>}
-                  {isCompleteInvitationCode(joinCode) && <button className="primary-button" disabled={working} type="submit">{working ? "Verifying…" : "Verify & Sign In"}</button>}
+                  {isCompleteInvitationCode(joinCode) && <button className="primary-button" disabled={working} type="submit">{working ? "Joining…" : "Join Workspace"}</button>}
                 </div>
               )}
               {joinMethod === "code" && (
                 <div className="team-code-panel">
-                  <label>Website Access Code
+                  <label>Manager&apos;s Workspace Code
                     <input autoCapitalize="characters" autoComplete="off" inputMode="text" maxLength={9} onChange={(event) => setJoinCode(formatInvitationCode(event.target.value))} placeholder="XXXX-XXXX" spellCheck={false} value={joinCode} />
-                    <small>Enter the code generated for you on the CountaDocs accountant website.</small>
+                    <small>Enter the 8-character workspace code your manager shared with you.</small>
                   </label>
                   <div className="team-action-row">
-                    <button className="primary-button" disabled={working || !isCompleteInvitationCode(joinCode)} type="submit">{working ? "Verifying…" : "Verify & Sign In"}</button>
+                    <button className="primary-button" disabled={working || !isCompleteInvitationCode(joinCode)} type="submit">{working ? "Joining…" : "Join Workspace"}</button>
                   </div>
                 </div>
               )}
@@ -1243,7 +1274,7 @@ export default function WorkspaceTeam({
           <div className="date-eyebrow">
             {role === "manager" ? "WORKSPACE TEAM" : accountantView === "settings" ? "WORKSPACE PREFERENCES" : "YOUR WORKSPACE"}
           </div>
-          <h1>
+          <h1 className={role === "accountant" && (accountantView === "messages" || accountantView === "documents") ? "accountant-workspace-title" : undefined}>
             {role === "manager"
               ? "Manage Accountants"
               : accountantView === "settings"
@@ -1610,6 +1641,7 @@ export default function WorkspaceTeam({
           role === "accountant" ? (
             <AccountantDocumentsView
               accountantDocuments={accountantDocuments}
+              accountantName={accountantProfile.fullName}
               clientDocuments={clientDocuments}
               clientRequests={clientRequests}
               documentTypes={accountantDocumentTypes}
@@ -1618,6 +1650,7 @@ export default function WorkspaceTeam({
               onDeleteAccountantDocument={deleteAccountantDocument}
               onSelectDocumentType={setDocumentType}
               onUploadFile={uploadAccountantDocument}
+              sharedDocumentRequests={sharedDocumentRequests}
               selectedDocumentType={documentType}
             />
           ) : (

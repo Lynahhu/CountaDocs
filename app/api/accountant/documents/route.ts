@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { defaultDocumentTypes } from "@/lib/document-types";
 import { getRequestAuthContext } from "@/lib/manager-auth-server";
 import { checkRateLimit } from "@/lib/rate-limit";
 import { isMissingColumnError } from "@/lib/workspace-access-server";
@@ -18,12 +17,12 @@ const allowedMimeTypes = new Set([
   "application/msword",
   "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
 ]);
-async function getAccountantContext(request: Request) {
+async function getAccountantContext(request: Request, allowManagerRead = false) {
   const authResult = await getRequestAuthContext(request);
   if ("response" in authResult) return authResult;
   const { role, roles, workspaces, workspaceManagerId } = authResult.context;
   const isDevManagerPreview = process.env.NODE_ENV === "development" && roles.includes("manager");
-  if (role !== "accountant" && !isDevManagerPreview) {
+  if (role !== "accountant" && !(allowManagerRead && role === "manager") && !isDevManagerPreview) {
     return {
       response: Response.json({ error: "An Accountant account is required." }, { status: 403 }),
     };
@@ -53,10 +52,49 @@ function databaseErrorResponse(operation: string, error: { code?: string; messag
 }
 
 export async function GET(request: Request) {
-  const authResult = await getAccountantContext(request);
+  const authResult = await getAccountantContext(request, true);
   if ("response" in authResult) return authResult.response;
 
   const { adminClient, user } = authResult.context;
+  if (authResult.context.role === "manager") {
+    const managerId = user.id;
+    const { data: managerDocuments, error: managerDocumentsError } = await adminClient
+      .from("accountant_private_documents")
+      .select("id, accountant_id, manager_id, client_id, request_id, submission_status, document_type, storage_path, file_name, mime_type, size_bytes, created_at")
+      .eq("manager_id", managerId)
+      .order("created_at", { ascending: false })
+      .limit(500);
+    if (managerDocumentsError) return databaseErrorResponse("load submissions for", managerDocumentsError);
+
+    const accountantIds = Array.from(new Set((managerDocuments ?? []).map((document) => document.accountant_id)));
+    const profilesResult = accountantIds.length > 0
+      ? await adminClient.from("profiles").select("id, full_name").in("id", accountantIds)
+      : { data: [], error: null };
+    if (profilesResult.error) return databaseErrorResponse("load accountant profiles for", profilesResult.error);
+    const accountantNames = new Map((profilesResult.data ?? []).map((profile) => [
+      profile.id,
+      profile.full_name?.trim() || "Accountant",
+    ]));
+
+    try {
+      const signedDocuments = await Promise.all((managerDocuments ?? []).map(async (document) => {
+        const { data, error: signedUrlError } = await adminClient.storage
+          .from(bucketName)
+          .createSignedUrl(document.storage_path, 60 * 60, { download: document.file_name });
+        if (signedUrlError) throw signedUrlError;
+        return {
+          ...document,
+          accountant_name: accountantNames.get(document.accountant_id) ?? "Accountant",
+          signed_url: data.signedUrl,
+        };
+      }));
+      return Response.json({ data: signedDocuments }, { headers: { "Cache-Control": "no-store" } });
+    } catch (error: unknown) {
+      console.error("Could not create secure manager links for Accountant submissions:", error);
+      return Response.json({ error: "Could not create secure download links for Accountant submissions." }, { status: 500 });
+    }
+  }
+
   const managerId = authResult.context.workspaceManagerId;
   let { data: documents, error } = await adminClient
     .from("accountant_private_documents")
@@ -106,6 +144,13 @@ export async function POST(request: Request) {
   if ("response" in authResult) return authResult.response;
 
   const { adminClient, user } = authResult.context;
+  const managerId = authResult.context.workspaceManagerId;
+  if (!managerId) {
+    return Response.json(
+      { error: "Join a manager workspace before uploading documents." },
+      { status: 409 },
+    );
+  }
   const rate = checkRateLimit("accountant-document-upload", user.id, 30, 60 * 60 * 1000);
   if (!rate.allowed) {
     return Response.json(
@@ -135,32 +180,28 @@ export async function POST(request: Request) {
   ) {
     return Response.json({ error: "Choose a valid document type." }, { status: 400 });
   }
-  if (authResult.context.workspaceManagerId) {
-    const { data: workspaceType, error: typeError } = await adminClient
-      .from("workspace_document_types")
-      .select("value")
-      .eq("manager_id", authResult.context.workspaceManagerId)
-      .eq("value", documentType)
-      .eq("is_enabled", true)
+  const { data: workspaceType, error: typeError } = await adminClient
+    .from("workspace_document_types")
+    .select("value")
+    .eq("manager_id", managerId)
+    .eq("value", documentType)
+    .eq("is_enabled", true)
+    .maybeSingle();
+  if (typeError) return databaseErrorResponse("verify document type for", typeError);
+  if (!workspaceType) {
+    return Response.json({ error: "Choose a document type enabled in this workspace." }, { status: 400 });
+  }
+  if (requestedClientId) {
+    const { data: clientRow, error: clientError } = await adminClient
+      .from("clients")
+      .select("id")
+      .eq("manager_id", managerId)
+      .eq("id", requestedClientId)
       .maybeSingle();
-    if (typeError) return databaseErrorResponse("verify document type for", typeError);
-    if (!workspaceType) {
-      return Response.json({ error: "Choose a document type enabled in this workspace." }, { status: 400 });
+    if (clientError) return databaseErrorResponse("verify client request for", clientError);
+    if (!clientRow) {
+      return Response.json({ error: "The selected client request is not in this workspace." }, { status: 400 });
     }
-    if (requestedClientId) {
-      const { data: clientRow, error: clientError } = await adminClient
-        .from("clients")
-        .select("id")
-        .eq("manager_id", authResult.context.workspaceManagerId)
-        .eq("id", requestedClientId)
-        .maybeSingle();
-      if (clientError) return databaseErrorResponse("verify client request for", clientError);
-      if (!clientRow) {
-        return Response.json({ error: "The selected client request is not in this workspace." }, { status: 400 });
-      }
-    }
-  } else if (!defaultDocumentTypes.some((type) => type.value === documentType)) {
-    return Response.json({ error: "A workspace is required for this document type." }, { status: 400 });
   }
   if (file.size < 1 || file.size > maximumFileBytes) {
     return Response.json({ error: "Documents must be between 1 byte and 25 MB." }, { status: 413 });
@@ -171,17 +212,15 @@ export async function POST(request: Request) {
   }
 
   let requestId: string | null = null;
-  if (authResult.context.workspaceManagerId) {
-    const { data: requestRow, error: requestError } = await adminClient
-      .from("workspace_document_requests")
-      .select("id")
-      .eq("manager_id", authResult.context.workspaceManagerId)
-      .eq("document_type", documentType)
-      .eq("is_enabled", true)
-      .maybeSingle();
-    if (requestError) return databaseErrorResponse("find shared document request for", requestError);
-    requestId = requestRow?.id ?? null;
-  }
+  const { data: requestRow, error: requestError } = await adminClient
+    .from("workspace_document_requests")
+    .select("id")
+    .eq("manager_id", managerId)
+    .eq("document_type", documentType)
+    .eq("is_enabled", true)
+    .maybeSingle();
+  if (requestError) return databaseErrorResponse("find shared document request for", requestError);
+  requestId = requestRow?.id ?? null;
 
   const safeName = file.name
     .replace(/[\\/\0]/g, "_")
@@ -197,11 +236,11 @@ export async function POST(request: Request) {
     return Response.json({ error: "Could not upload the document. Please try again." }, { status: 502 });
   }
 
-  let { data, error } = await adminClient
+  const { data, error } = await adminClient
     .from("accountant_private_documents")
     .insert({
       accountant_id: user.id,
-      manager_id: authResult.context.workspaceManagerId,
+      manager_id: managerId,
       client_id: requestedClientId,
       request_id: requestId,
       submission_status: "submitted",
@@ -213,30 +252,6 @@ export async function POST(request: Request) {
     })
     .select("id, document_type, file_name, mime_type, size_bytes, created_at, manager_id, client_id, request_id, submission_status")
     .single();
-  if (error && isMissingColumnError(error)) {
-    const fallback = await adminClient
-      .from("accountant_private_documents")
-      .insert({
-        accountant_id: user.id,
-        document_type: documentType,
-        storage_path: storagePath,
-        file_name: safeName,
-        mime_type: mimeType,
-        size_bytes: file.size,
-      })
-      .select("id, document_type, file_name, mime_type, size_bytes, created_at")
-      .single();
-    data = fallback.data
-      ? {
-        ...fallback.data,
-        manager_id: authResult.context.workspaceManagerId,
-        client_id: requestedClientId,
-        request_id: requestId,
-        submission_status: "submitted",
-      }
-      : null;
-    error = fallback.error;
-  }
   if (error || !data) {
     const { error: cleanupError } = await adminClient.storage.from(bucketName).remove([storagePath]);
     if (cleanupError) {

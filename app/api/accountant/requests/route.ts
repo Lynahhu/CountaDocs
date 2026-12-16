@@ -28,6 +28,7 @@ export async function GET(request: Request) {
   if (!workspaceManagerId) {
     return Response.json({
       data: {
+        sharedDocumentRequests: [],
         clientRequests: [],
         clientDocuments: [],
         accountantDocuments: [],
@@ -91,7 +92,7 @@ export async function GET(request: Request) {
       .order("created_at", { ascending: false })
       .limit(100),
     role === "accountant"
-      ? getConnectedAccountantWorkspaceAccess(adminClient, workspaceManagerId, user.id, user.email)
+      ? getConnectedAccountantWorkspaceAccess(adminClient, workspaceManagerId)
       : getOrCreatePermanentWorkspaceCode(adminClient, workspaceManagerId),
   ]);
 
@@ -113,7 +114,7 @@ export async function GET(request: Request) {
       .limit(100)).data ?? []
     : clientsResult.data ?? [];
 
-  let sharedRequests = (sharedRequestsResult.data ?? []).map((request) => ({
+  const sharedRequests = (sharedRequestsResult.data ?? []).map((request) => ({
     id: String(request.id),
     document_type: request.document_type,
     label: request.label,
@@ -121,24 +122,6 @@ export async function GET(request: Request) {
     status: request.status,
     sort_order: request.sort_order,
   }));
-  if (sharedRequestsResult.error && isMissingColumnError(sharedRequestsResult.error)) {
-    const fallbackTypes = await adminClient
-      .from("workspace_document_types")
-      .select("value, label, description, created_at")
-      .eq("manager_id", workspaceManagerId)
-      .eq("is_enabled", true)
-      .order("created_at", { ascending: true });
-    if (!fallbackTypes.error) {
-      sharedRequests = (fallbackTypes.data ?? []).map((type, index) => ({
-        id: `${workspaceManagerId}:${type.value}`,
-        document_type: type.value,
-        label: type.label,
-        description: type.description,
-        status: "pending",
-        sort_order: index,
-      }));
-    }
-  }
 
   let accountantDocRows = accountantDocsInitial.data ?? [];
   if (accountantDocsInitial.error) {

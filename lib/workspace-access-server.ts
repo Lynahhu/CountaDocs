@@ -1,7 +1,6 @@
 import { randomInt } from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import QRCode from "qrcode";
-import { normalizeEmail } from "@/lib/manager-auth-server";
 
 const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
@@ -83,16 +82,20 @@ export async function getOrCreatePermanentWorkspaceCode(
   }
 
   if (latestRecord && !latestRecord.code.startsWith("CTD-")) {
-    const qrCode = latestRecord.qr_code || await buildWorkspaceQrDataUrl(latestRecord.code);
-    if (hasQrColumn && !latestRecord.qr_code && latestRecord.id) {
-      await adminClient
+    const code = latestRecord.code.trim().toUpperCase();
+    const qrCode = await buildWorkspaceQrDataUrl(code);
+    if (hasQrColumn && latestRecord.id && latestRecord.qr_code !== qrCode) {
+      const { error: qrUpdateError } = await adminClient
         .from("workspace_codes")
         .update({ qr_code: qrCode })
         .eq("id", latestRecord.id)
         .eq("manager_id", managerId);
+      if (qrUpdateError && !isMissingColumnError(qrUpdateError)) {
+        console.error("Could not synchronize the permanent workspace QR code:", qrUpdateError);
+      }
     }
     return {
-      code: latestRecord.code.trim().toUpperCase(),
+      code,
       qrCode,
       publicWorkspaceId: latestRecord.public_workspace_id || "WS-00001",
       createdAt: latestRecord.created_at,
@@ -161,54 +164,12 @@ export async function getOrCreatePermanentWorkspaceCode(
 export async function getConnectedAccountantWorkspaceAccess(
   adminClient: SupabaseClient,
   managerId: string,
-  userId: string,
-  userEmail: string | undefined,
 ): Promise<{
   accessCode: string;
   qrCode: string;
   publicWorkspaceId: string;
 }> {
   const permanentWorkspace = await getOrCreatePermanentWorkspaceCode(adminClient, managerId);
-
-  const memberResult = await adminClient
-    .from("workspace_members")
-    .select("joined_access_code, joined_qr_code")
-    .eq("manager_id", managerId)
-    .eq("user_id", userId)
-    .maybeSingle();
-
-  if (!memberResult.error && memberResult.data?.joined_access_code) {
-    const joinedCode = memberResult.data.joined_access_code.trim().toUpperCase();
-    const joinedQr = memberResult.data.joined_qr_code || await buildWorkspaceQrDataUrl(joinedCode);
-    return {
-      accessCode: joinedCode,
-      qrCode: joinedQr,
-      publicWorkspaceId: permanentWorkspace.publicWorkspaceId,
-    };
-  }
-
-  if (userEmail) {
-    const invitationResult = await adminClient
-      .from("manager_accountant_invitations")
-      .select("access_code, qr_code")
-      .eq("manager_id", managerId)
-      .eq("invitee_email", normalizeEmail(userEmail))
-      .is("revoked_at", null)
-      .order("created_at", { ascending: false })
-      .limit(1)
-      .maybeSingle();
-
-    if (!invitationResult.error && invitationResult.data?.access_code) {
-      const inviteCode = invitationResult.data.access_code.trim().toUpperCase();
-      const inviteQr = invitationResult.data.qr_code || await buildWorkspaceQrDataUrl(inviteCode);
-      return {
-        accessCode: inviteCode,
-        qrCode: inviteQr,
-        publicWorkspaceId: permanentWorkspace.publicWorkspaceId,
-      };
-    }
-  }
-
   return {
     accessCode: permanentWorkspace.code,
     qrCode: permanentWorkspace.qrCode,

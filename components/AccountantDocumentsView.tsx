@@ -1,6 +1,7 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import DeadlineTimerPreview from "@/components/DeadlineTimerPreview";
 import type { DocumentTypeOption } from "@/lib/document-types";
 
 export type ConnectedClientRequest = {
@@ -73,11 +74,94 @@ function formatFileSize(size: number) {
 function formatDeadline24h(isoValue: string) {
   const date = new Date(isoValue);
   if (Number.isNaN(date.getTime())) return "";
-  return new Intl.DateTimeFormat(undefined, {
-    dateStyle: "medium",
-    timeStyle: "short",
+  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+  const parts = new Intl.DateTimeFormat(undefined, {
+    timeZone,
+    year: "numeric",
+    month: "short",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
     hourCycle: "h23",
-  }).format(date);
+    timeZoneName: "shortOffset",
+  }).formatToParts(date);
+  const part = (type: Intl.DateTimeFormatPartTypes) =>
+    parts.find((item) => item.type === type)?.value ?? "";
+  const offset = part("timeZoneName");
+  const utcOffset = offset === "GMT" ? "UTC+0" : offset.replace(/^GMT/u, "UTC");
+  return `${part("day")} ${part("month")} ${part("year")}, ${part("hour")}:${part("minute")} (${utcOffset})`;
+}
+
+function AccountantDeadlineTracker({
+  request,
+  accountantName,
+  onClose,
+}: {
+  request: ConnectedClientRequest;
+  accountantName: string;
+  onClose: () => void;
+}) {
+  const deadlineAt = Date.parse(request.deadline_at ?? "");
+  const [now, setNow] = useState(() => Date.now());
+
+  useEffect(() => {
+    const intervalId = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(intervalId);
+  }, []);
+
+  useEffect(() => {
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") onClose();
+    }
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [onClose]);
+
+  return (
+    <div
+      className="modal-backdrop deadline-countdown-backdrop accountant-deadline-backdrop"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}
+    >
+      <section
+        aria-labelledby="accountant-deadline-title"
+        aria-modal="true"
+        className="accountant-deadline-dialog"
+        role="dialog"
+      >
+        <div className="modal-heading accountant-deadline-heading">
+          <div>
+            <span aria-hidden="true" className="modal-icon">
+              <svg fill="none" height="22" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" viewBox="0 0 24 24" width="22">
+                <circle cx="12" cy="12" r="9" />
+                <path d="M12 7v5l3 2" />
+              </svg>
+            </span>
+            <h2 id="accountant-deadline-title">Submission deadline</h2>
+            <p>{accountantName || "Accountant"}</p>
+          </div>
+          <button
+            aria-label="Close submission deadline tracker"
+            className="icon-button deadline-modal-close-button"
+            onClick={onClose}
+            type="button"
+          >
+            <svg aria-hidden="true" fill="none" height="18" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" viewBox="0 0 24 24" width="18">
+              <path d="m18 6-12 12M6 6l12 12" />
+            </svg>
+          </button>
+        </div>
+        <DeadlineTimerPreview
+          deadlineAt={deadlineAt}
+          endText={`Ends on ${formatDeadline24h(request.deadline_at ?? "")}`}
+          now={now}
+          onClose={onClose}
+          t={(text) => text}
+        />
+      </section>
+    </div>
+  );
 }
 
 function RequestCategoryIcon({ label }: { label: string }) {
@@ -115,6 +199,7 @@ export default function AccountantDocumentsView({
   sharedDocumentRequests = [],
   clientDocuments,
   accountantDocuments,
+  accountantName,
   documentTypes,
   selectedDocumentType,
   onSelectDocumentType,
@@ -127,6 +212,7 @@ export default function AccountantDocumentsView({
   sharedDocumentRequests?: SharedDocumentRequest[];
   clientDocuments: ConnectedClientDocument[];
   accountantDocuments: ConnectedAccountantDocument[];
+  accountantName: string;
   documentTypes: DocumentTypeOption[];
   selectedDocumentType: string;
   onSelectDocumentType: (value: string) => void;
@@ -142,17 +228,20 @@ export default function AccountantDocumentsView({
   const [submittedNotice, setSubmittedNotice] = useState("");
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [localError, setLocalError] = useState("");
+  const [selectedDeadlineRequest, setSelectedDeadlineRequest] = useState<ConnectedClientRequest | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const typeLabelByValue = new Map(documentTypes.map((type) => [type.value, type.label]));
-  const requestedTypes = sharedDocumentRequests.length > 0
-    ? documentTypes.filter((type) =>
-        sharedDocumentRequests.some((request) => request.document_type === type.value)
-      )
-    : documentTypes;
+  const requestedTypes = documentTypes.filter((type) =>
+    sharedDocumentRequests.some((request) => request.document_type === type.value)
+  );
   const selectedRequest = clientRequests.find((request) => request.id === selectedRequestId) ?? null;
+  const deadlineRequests = clientRequests.filter((request) =>
+    request.deadline_at !== null && Number.isFinite(Date.parse(request.deadline_at))
+  );
 
   function addFilesToQueue(fileList: FileList | File[]) {
+    if (requestedTypes.length === 0) return;
     const incoming = Array.from(fileList);
     if (incoming.length === 0) return;
 
@@ -171,7 +260,7 @@ export default function AccountantDocumentsView({
         id: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
         file,
         documentType: selectedDocumentType,
-        clientId: selectedRequestId,
+        clientId: null,
       });
     }
     setLocalError(errors[0] ?? "");
@@ -190,7 +279,7 @@ export default function AccountantDocumentsView({
 
     for (const item of queuedFiles) {
       try {
-        await onUploadFile(item.file, selectedDocumentType || item.documentType, selectedRequestId ?? item.clientId);
+        await onUploadFile(item.file, item.documentType, item.clientId);
       } catch (uploadError: unknown) {
         remaining.push(item);
         if (!firstError) {
@@ -234,14 +323,16 @@ export default function AccountantDocumentsView({
   }
 
   const matchedAccountantDocIds = new Set<string>();
-  const sharedRequests = sharedDocumentRequests.map((request) => ({
-    id: request.id,
-    name: "Workspace",
-    company_name: "",
-    document_set: request.label,
-    requests: 1,
-    deadline_at: null,
-  }));
+  const sharedRequests = sharedDocumentRequests
+    .filter((request) => requestedTypes.some((type) => type.value === request.document_type))
+    .map((request) => ({
+      id: request.id,
+      name: "Workspace",
+      company_name: "",
+      document_set: request.label,
+      requests: 1,
+      deadline_at: null,
+    }));
   const requestRows = sharedRequests.map((request) => {
     const reqClientDocs = clientDocuments.filter((doc) => doc.client_id === request.id);
     const reqAccountantDocs = accountantDocuments.filter((doc) => {
@@ -266,6 +357,26 @@ export default function AccountantDocumentsView({
         <h2 id="upload-requested-documents-heading">Upload Requested Documents</h2>
         <p>Select a document category, then upload your files.</p>
       </div>
+
+      {!loading && deadlineRequests.length > 0 && (
+        <div aria-label="Submission deadline actions" className="accountant-deadline-actions">
+          {deadlineRequests.map((request, index) => (
+            <button
+              aria-label={`View submission deadline ${index + 1}`}
+              className="client-deadline-button"
+              key={request.id}
+              onClick={() => setSelectedDeadlineRequest(request)}
+              type="button"
+            >
+              <svg aria-hidden="true" fill="none" height="14" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" viewBox="0 0 24 24" width="14">
+                <circle cx="12" cy="12" r="9" />
+                <path d="M12 7v5l3 2" />
+              </svg>
+              Deadline
+            </button>
+          ))}
+        </div>
+      )}
 
       <div className="accountant-upload-grid">
         <section aria-labelledby="requested-documents-list-heading" className="accountant-requested-card">
@@ -434,19 +545,21 @@ export default function AccountantDocumentsView({
           </label>
           <select
             className="accountant-upload-type-select"
+            disabled={requestedTypes.length === 0}
             id="accountant-document-type"
             onChange={(event) => onSelectDocumentType(event.target.value)}
-            value={selectedDocumentType}
+            value={requestedTypes.some((type) => type.value === selectedDocumentType) ? selectedDocumentType : ""}
           >
             {requestedTypes.map((option) => (
               <option key={option.value} value={option.value}>
                 {option.label}
               </option>
             ))}
+            {requestedTypes.length === 0 && <option value="">No document types requested</option>}
           </select>
 
           <div
-            className={`accountant-upload-dropzone${dragActive ? " drag-active" : ""}`}
+            className={`accountant-upload-dropzone${dragActive ? " drag-active" : ""}${requestedTypes.length === 0 ? " disabled" : ""}`}
             onDragLeave={() => setDragActive(false)}
             onDragOver={(event) => {
               event.preventDefault();
@@ -462,8 +575,12 @@ export default function AccountantDocumentsView({
               <path d="M12 16V8m0 0-3 3m3-3 3 3" />
               <path d="M20 16.5a4.5 4.5 0 0 0-3.5-4.39 6 6 0 1 0-11.5 1.89A3.5 3.5 0 0 0 5.5 21H16a4 4 0 0 0 4-4.5Z" />
             </svg>
-            <strong>Drag and drop your files here</strong>
-            <span>Or browse your device to upload multiple files.</span>
+            <strong>{requestedTypes.length === 0 ? "No documents requested yet" : "Drag and drop your files here"}</strong>
+            <span>
+              {requestedTypes.length === 0
+                ? "Your manager's requested document types will appear here."
+                : "Or browse your device to upload multiple files."}
+            </span>
             <label className="accountant-upload-choose-btn">
               <svg aria-hidden="true" fill="none" height="15" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" viewBox="0 0 24 24" width="15">
                 <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
@@ -471,6 +588,7 @@ export default function AccountantDocumentsView({
               Choose Files
               <input
                 accept=".pdf,.png,.jpg,.jpeg,.webp,.heic,.csv,.xls,.xlsx,.doc,.docx,application/pdf,image/jpeg,image/png"
+                disabled={requestedTypes.length === 0}
                 multiple
                 onChange={(event) => {
                   if (event.currentTarget.files) addFilesToQueue(event.currentTarget.files);
@@ -486,7 +604,9 @@ export default function AccountantDocumentsView({
           <div className="accountant-upload-info">
             <span aria-hidden="true" className="accountant-upload-info-dot">i</span>
             <span>
-              {selectedRequest
+              {requestedTypes.length === 0
+                ? "You can upload documents after your manager requests a document type."
+                : selectedRequest
                 ? `Files will be assigned to ${selectedRequest.name} (${selectedRequest.document_set}) under ${typeLabelByValue.get(selectedDocumentType) ?? selectedDocumentType}.`
                 : "Files will be automatically assigned to the selected document type."}
             </span>
@@ -522,7 +642,7 @@ export default function AccountantDocumentsView({
 
           <button
             className="accountant-upload-submit-btn"
-            disabled={submitting || queuedFiles.length === 0}
+            disabled={requestedTypes.length === 0 || submitting || queuedFiles.length === 0}
             onClick={() => void handleSubmitDocuments()}
             type="button"
           >
@@ -534,6 +654,13 @@ export default function AccountantDocumentsView({
           </button>
         </section>
       </div>
+      {selectedDeadlineRequest && (
+        <AccountantDeadlineTracker
+          accountantName={accountantName}
+          onClose={() => setSelectedDeadlineRequest(null)}
+          request={selectedDeadlineRequest}
+        />
+      )}
     </section>
   );
 }

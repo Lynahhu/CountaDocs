@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
+import { createClient } from "@supabase/supabase-js";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
-import { getRequestAuthContext } from "@/lib/manager-auth-server";
+import { getRequestAuthContext, getServerConfig } from "@/lib/manager-auth-server";
 import { resolveTrustedOrigin } from "@/lib/security";
 import { buildWorkspaceQrDataUrl, isMissingColumnError } from "@/lib/workspace-access-server";
 
@@ -12,7 +13,7 @@ export async function POST(request: Request) {
   const authResult = await getRequestAuthContext(request);
   if ("response" in authResult) return authResult.response;
 
-  const { adminClient, user, roles } = authResult.context;
+  const { accessToken, adminClient, user, roles } = authResult.context;
   if (!roles.includes("accountant") && !roles.includes("manager")) {
     return Response.json({ error: "Sign in with an accountant account to join a workspace." }, { status: 403 });
   }
@@ -46,14 +47,31 @@ export async function POST(request: Request) {
     p_token_hash: tokenHash,
   });
   let managerId = targeted.data;
-  if (targeted.error) {
-    const permanent = await adminClient.rpc("redeem_workspace_accountant_access", {
+  if (targeted.error || typeof managerId !== "string") {
+    const config = getServerConfig();
+    if (!config) {
+      return Response.json({ error: "Authentication is not configured on the server." }, { status: 500 });
+    }
+    const authenticatedClient = createClient(config.url, config.anonKey, {
+      auth: { autoRefreshToken: false, detectSessionInUrl: false, persistSession: false },
+      global: { headers: { Authorization: `Bearer ${accessToken}` } },
+    });
+    const permanent = await authenticatedClient.rpc("redeem_workspace_accountant_access", {
       p_code: `${code.slice(0, 4)}-${code.slice(4)}`,
     });
     if (permanent.error) {
       console.error("Could not redeem accountant workspace access:", targeted.error, permanent.error);
+      if (
+        permanent.error.code !== "P0001"
+        || permanent.error.message !== "Invalid workspace access code"
+      ) {
+        return Response.json(
+          { error: "Could not verify this workspace code right now. Please try again later." },
+          { status: 500 },
+        );
+      }
       return Response.json(
-        { error: "This invitation or workspace code is invalid, expired, revoked, or belongs to another workspace." },
+        { error: "This code is invalid, inactive, expired, or revoked. Check it with your manager and try again." },
         { status: 400 },
       );
     }

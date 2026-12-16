@@ -3,12 +3,13 @@
 import Link from "next/link";
 import Image from "next/image";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { ReactNode } from "react";
 import AccountantDocumentsView, {
   type ConnectedAccountantDocument,
   type ConnectedClientDocument,
   type ConnectedClientRequest,
+  type SharedDocumentRequest,
 } from "@/components/AccountantDocumentsView";
 import AccountantMessagesView, { type AccountantConversationMessage } from "@/components/AccountantMessagesView";
 import AccountantSettingsView from "@/components/AccountantSettingsView";
@@ -27,13 +28,38 @@ import { saveLocalePreference, useLocale } from "@/lib/locale";
 import type { Locale } from "@/lib/locale";
 
 type PageState = "loading" | "workspace" | "switcher" | "error";
+const accountantAuthHandoffKey = "countadocs-accountant-auth-complete";
+const accountantAuthHandoffEvent = "countadocs-accountant-auth-handoff";
 type WorkspaceOption = {
   managerId: string;
   name: string;
   role: "manager" | "accountant";
   plan: "starter" | "pro" | null;
-  hasTeamAccess: boolean;
 };
+
+function subscribeToAccountantAuthHandoff(onChange: () => void) {
+  window.addEventListener("storage", onChange);
+  window.addEventListener(accountantAuthHandoffEvent, onChange);
+  return () => {
+    window.removeEventListener("storage", onChange);
+    window.removeEventListener(accountantAuthHandoffEvent, onChange);
+  };
+}
+
+function hasVerifiedAccountantJoinHandoff() {
+  return typeof window !== "undefined"
+    && new URLSearchParams(window.location.search).get("join") === "1"
+    && window.sessionStorage.getItem(accountantAuthHandoffKey) === "1";
+}
+
+function getServerAccountantJoinHandoff() {
+  return false;
+}
+
+function clearAccountantAuthHandoff() {
+  window.sessionStorage.removeItem(accountantAuthHandoffKey);
+  window.dispatchEvent(new Event(accountantAuthHandoffEvent));
+}
 
 function LanguagePicker({ locale, onChange }: { locale: Locale; onChange: (locale: Locale) => void }) {
   return (
@@ -105,6 +131,8 @@ function AccountantWorkspaceFrame({
 }) {
   const [showNotifications, setShowNotifications] = useState(false);
   const [showWorkspaceAccessModal, setShowWorkspaceAccessModal] = useState(false);
+  const [copiedAccessCode, setCopiedAccessCode] = useState(false);
+  const [copyAccessCodeError, setCopyAccessCodeError] = useState("");
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [bellAnimationVersion, setBellAnimationVersion] = useState(0);
   const notificationRef = useRef<HTMLDivElement>(null);
@@ -149,14 +177,32 @@ function AccountantWorkspaceFrame({
   const accountName = chrome?.userProfile.fullName?.trim() || accountEmail.split("@")[0] || "Accountant";
   const initials = accountName.trim().split(/\s+/).map((part) => part[0]).join("").slice(0, 2).toUpperCase() || "A";
   const publicWorkspaceId = chrome?.publicWorkspaceId || "WS-00001";
+  const homeHref = chrome?.workspaceId
+    ? `/accountant?workspaceId=${encodeURIComponent(chrome.workspaceId)}&view=messages`
+    : "/accountant?view=messages";
+  const accessCode = chrome?.accessCode.trim() || "";
+  const accessQrCode = chrome?.qrCode || "";
   const sectionName = section[0].toUpperCase() + section.slice(1);
   const sections: AccountantView[] = ["messages", "documents", "settings"];
+
+  async function copyWorkspaceAccessCode() {
+    if (!accessCode) return;
+    setCopiedAccessCode(false);
+    setCopyAccessCodeError("");
+    try {
+      await navigator.clipboard.writeText(accessCode);
+      setCopiedAccessCode(true);
+    } catch (error: unknown) {
+      console.error("Could not copy the accountant workspace access code:", error);
+      setCopyAccessCodeError("Could not copy the access code. Select and copy it manually.");
+    }
+  }
 
   return (
     <div className={`app-shell accountant-workspace-shell${sidebarOpen ? "" : " sidebar-collapsed"}`} dir={locale === "ar" ? "rtl" : "ltr"} lang={locale}>
       <aside className={`sidebar${sidebarOpen ? "" : " collapsed"}`}>
         <div className="sidebar-top-row">
-          <Link aria-label="CountaDocs home" className="brand" href="/?role=accountant">
+          <Link aria-label="CountaDocs home" className="brand" href={homeHref} onClick={() => onSectionChange("messages")}>
             <span className="brand-mark"><Image alt="" height={1315} priority src="/countadocs-mark.png" unoptimized width={1600} /></span>
             <span>Counta<strong>Docs</strong></span>
           </Link>
@@ -336,6 +382,8 @@ function AccountantWorkspaceFrame({
               padding: "24px 28px",
               maxWidth: "460px",
               width: "92%",
+              maxHeight: "calc(100vh - 32px)",
+              overflowY: "auto",
               boxShadow: "0 20px 40px rgba(0,0,0,0.2)",
               textAlign: "center",
               position: "relative",
@@ -343,7 +391,7 @@ function AccountantWorkspaceFrame({
           >
             <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", marginBottom: "16px", gap: "16px" }}>
               <div style={{ textAlign: "left", flex: 1 }}>
-                <h2 id="workspace-access-modal-title" style={{ margin: "0 0 6px", fontSize: "19px", fontWeight: 700, color: "#163826" }}>
+                <h2 id="workspace-access-modal-title" style={{ margin: "0 0 6px", color: "#163826", fontSize: "26px", fontWeight: 650, letterSpacing: "-0.8px" }}>
                   Workspace Access
                 </h2>
                 <div style={{ margin: "0 0 4px" }}>
@@ -364,6 +412,69 @@ function AccountantWorkspaceFrame({
                 </svg>
               </button>
             </div>
+            <p style={{ margin: "0 0 8px", color: "#475E51", fontSize: "11px", fontWeight: 700, letterSpacing: "0.6px", textTransform: "uppercase" }}>
+              Permanent workspace access code
+            </p>
+            {accessCode && accessQrCode ? (
+              <>
+                <div style={{ display: "flex", justifyContent: "center", margin: "0 auto 12px" }}>
+                  <Image
+                    alt="QR code for the permanent workspace access code"
+                    height={170}
+                    src={accessQrCode}
+                    style={{ display: "block", width: "170px", height: "170px", border: "1.5px solid #E5E7EB", borderRadius: "10px", padding: "6px", background: "#FFFFFF" }}
+                    unoptimized
+                    width={170}
+                  />
+                </div>
+                <div style={{ display: "inline-flex", alignItems: "center", gap: "8px", margin: "0 0 16px", padding: "8px 10px", border: "1.5px dashed #1E6543", borderRadius: "8px", background: "#F7FBF8" }}>
+                  <span style={{ color: "#163826", fontSize: "18px", fontWeight: 800, letterSpacing: "2px", userSelect: "text" }}>
+                    {accessCode}
+                  </span>
+                  <button
+                    aria-label={copiedAccessCode ? "Workspace access code copied" : "Copy workspace access code"}
+                    onClick={() => void copyWorkspaceAccessCode()}
+                    style={{
+                      background: copiedAccessCode ? "#15803D" : "#1E6543",
+                      border: "none",
+                      borderRadius: "5px",
+                      color: "#FFFFFF",
+                      cursor: "pointer",
+                      fontSize: "12px",
+                      fontWeight: 600,
+                      padding: "5px 12px",
+                    }}
+                    type="button"
+                  >
+                    {copiedAccessCode ? "Copied!" : "Copy"}
+                  </button>
+                </div>
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: "8px", flexWrap: "wrap" }}>
+                  <span style={{ fontSize: "11px", fontWeight: 600, color: "#1E6543", background: "#EAF6F0", padding: "5px 10px", borderRadius: "9999px" }}>
+                    Permanent · Never expires
+                  </span>
+                  <a
+                    download={`CountaDocs-QR-${publicWorkspaceId}-${accessCode}.png`}
+                    href={accessQrCode}
+                    style={{ fontSize: "11px", fontWeight: 600, color: "#1E6543", textDecoration: "none", border: "1px solid #C7E5D2", borderRadius: "6px", padding: "5px 10px", background: "#FFFFFF" }}
+                  >
+                    Download QR
+                  </a>
+                </div>
+                <p style={{ margin: "10px 0 0", color: "#6B7280", fontSize: "12px" }}>
+                  Previous codes remain active forever.
+                </p>
+              </>
+            ) : chrome ? (
+              <p role="alert" style={{ margin: "0 0 16px", color: "#9B1C1C", fontSize: "13px" }}>
+                Workspace access details could not be loaded. Refresh the page to try again.
+              </p>
+            ) : (
+              <p role="status" style={{ margin: "0 0 16px", color: "#6B7280", fontSize: "13px" }}>
+                Loading workspace access code...
+              </p>
+            )}
+            {copyAccessCodeError && <p role="alert" style={{ margin: "8px 0 0", color: "#B91C1C", fontSize: "12px" }}>{copyAccessCodeError}</p>}
           </section>
         </div>
       )}
@@ -391,6 +502,7 @@ function AccountantDeveloperPreview({
   const [documentType, setDocumentType] = useState("invoices");
   const [documentTypes, setDocumentTypes] = useState(defaultDocumentTypes);
   const [clientRequests, setClientRequests] = useState<ConnectedClientRequest[]>([]);
+  const [sharedDocumentRequests, setSharedDocumentRequests] = useState<SharedDocumentRequest[]>([]);
   const [clientDocuments, setClientDocuments] = useState<ConnectedClientDocument[]>([]);
   const [accountantDocuments, setAccountantDocuments] = useState<ConnectedAccountantDocument[]>([]);
   const [documentsLoading, setDocumentsLoading] = useState(true);
@@ -431,6 +543,7 @@ function AccountantDeveloperPreview({
     if (requestsResult.ok && requestsResult.body?.data) {
       const data = requestsResult.body.data as {
         clientRequests?: ConnectedClientRequest[];
+        sharedDocumentRequests?: SharedDocumentRequest[];
         clientDocuments?: ConnectedClientDocument[];
         accountantDocuments?: ConnectedAccountantDocument[];
         workspaceAccess?: { accessCode?: string; qrCode?: string; publicWorkspaceId?: string } | null;
@@ -438,6 +551,7 @@ function AccountantDeveloperPreview({
         userProfile?: { fullName: string; email: string; recoveryPhone: string };
       };
       setClientRequests(data.clientRequests ?? []);
+      setSharedDocumentRequests(data.sharedDocumentRequests ?? []);
       setClientDocuments(data.clientDocuments ?? []);
       setAccountantDocuments(data.accountantDocuments ?? []);
       if (data.workspaceAccess?.publicWorkspaceId) setPublicWorkspaceId(data.workspaceAccess.publicWorkspaceId);
@@ -548,6 +662,7 @@ function AccountantDeveloperPreview({
 
   useEffect(() => {
     onWorkspaceChromeChange({
+      workspaceId: workspaceId ?? "",
       publicWorkspaceId,
       workspaceName,
       accessCode,
@@ -556,7 +671,7 @@ function AccountantDeveloperPreview({
       notifications,
       onMarkNotificationsRead: markNotificationsRead,
     });
-  }, [accessCode, markNotificationsRead, notifications, onWorkspaceChromeChange, publicWorkspaceId, qrCode, userProfile, workspaceName]);
+  }, [accessCode, markNotificationsRead, notifications, onWorkspaceChromeChange, publicWorkspaceId, qrCode, userProfile, workspaceId, workspaceName]);
 
   async function handleUploadFile(file: File, type: string, clientId: string | null) {
     if (!accessToken || !workspaceId) {
@@ -687,6 +802,7 @@ function AccountantDeveloperPreview({
       {section === "documents" && (
         <AccountantDocumentsView
           accountantDocuments={accountantDocuments}
+          accountantName={userProfile.fullName}
           clientDocuments={clientDocuments}
           clientRequests={clientRequests}
           documentTypes={documentTypes}
@@ -694,6 +810,7 @@ function AccountantDeveloperPreview({
           onDeleteAccountantDocument={handleDeleteDocument}
           onSelectDocumentType={setDocumentType}
           onUploadFile={handleUploadFile}
+          sharedDocumentRequests={sharedDocumentRequests}
           selectedDocumentType={documentType}
         />
       )}
@@ -716,6 +833,11 @@ function AccountantDeveloperPreview({
 
 export default function AccountantPage() {
   const router = useRouter();
+  const immediateJoinHandoff = useSyncExternalStore(
+    subscribeToAccountantAuthHandoff,
+    hasVerifiedAccountantJoinHandoff,
+    getServerAccountantJoinHandoff,
+  );
   const [pageState, setPageState] = useState<PageState>("loading");
   const locale = useLocale();
   const [accessToken, setAccessToken] = useState("");
@@ -748,8 +870,8 @@ export default function AccountantPage() {
       ? fromStorage
       : "messages";
   });
-  const [restrictedWorkspace, setRestrictedWorkspace] = useState<WorkspaceOption | null>(null);
   const [error, setError] = useState("");
+  const [restoreTimedOut, setRestoreTimedOut] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
   const [workspaceChrome, setWorkspaceChrome] = useState<AccountantWorkspaceChrome | null>(null);
   const loginUrl = invite
@@ -779,9 +901,13 @@ export default function AccountantPage() {
   }
 
   async function handleWorkspaceJoined(managerId: string) {
+    const supabase = getSupabaseClient();
+    const token = accessToken || (supabase ? await getServerManagedAccessToken(supabase) : null);
+    if (!token) throw new Error("Sign in again to join this workspace.");
+    setAccessToken(token);
     const response = await fetch(`/api/auth/manager-access?workspaceId=${encodeURIComponent(managerId)}`, {
       cache: "no-store",
-      headers: { Authorization: `Bearer ${accessToken}` },
+      headers: { Authorization: `Bearer ${token}` },
     });
     const result = await response.json() as {
       role?: string;
@@ -800,7 +926,6 @@ export default function AccountantPage() {
     setWorkspaceId(managerId);
     setWorkspaceRole("accountant");
     setJoinOnly(false);
-    setRestrictedWorkspace(selectedWorkspace.hasTeamAccess ? null : selectedWorkspace);
     setPageState("workspace");
     window.sessionStorage.setItem("accountant-workspace-id", managerId);
     window.sessionStorage.setItem("accountant-workspace-view", accountantView);
@@ -808,6 +933,7 @@ export default function AccountantPage() {
     window.localStorage.setItem("accountant-workspace-id", managerId);
     window.localStorage.setItem("accountant-workspace-view", accountantView);
     window.localStorage.setItem("accountant-workspace-active", "1");
+    clearAccountantAuthHandoff();
     const url = new URL(window.location.href);
     url.pathname = "/accountant";
     url.search = "";
@@ -818,6 +944,17 @@ export default function AccountantPage() {
 
   useEffect(() => {
     let active = true;
+    const restoreTimeoutId = window.setTimeout(() => {
+      if (!active) return;
+      active = false;
+      setRestoreTimedOut(true);
+      setError("Workspace sign-in took too long. Reload the page to try again.");
+      setPageState("error");
+    }, 30_000);
+    const finishRestore = (state: Exclude<PageState, "loading">) => {
+      window.clearTimeout(restoreTimeoutId);
+      if (active) setPageState(state);
+    };
 
     async function restoreAccountant() {
       const params = new URLSearchParams(window.location.search);
@@ -826,18 +963,22 @@ export default function AccountantPage() {
         const isDeveloperSectionRoute = requestedView === "messages"
           || requestedView === "documents"
           || requestedView === "settings";
-        if (params.get("developer") === "1" || isDeveloperSectionRoute) {
-        setJoinOnly(false);
-        setRestrictedWorkspace(null);
-        setWorkspaceId(null);
-        setWorkspaceRole("accountant");
-        if (requestedView === "messages" || requestedView === "documents" || requestedView === "settings") {
-          setAccountantView(requestedView);
-          window.sessionStorage.setItem("accountant-workspace-view", requestedView);
-        }
-        setDeveloperPreview(true);
-        setPageState("workspace");
-        return;
+        const hasWorkspaceSelection = Boolean(
+          params.get("workspaceId")
+          || window.sessionStorage.getItem("accountant-workspace-id")
+          || window.localStorage.getItem("accountant-workspace-id"),
+        );
+        if (params.get("developer") === "1" || (isDeveloperSectionRoute && !hasWorkspaceSelection)) {
+          setJoinOnly(false);
+          setWorkspaceId(null);
+          setWorkspaceRole("accountant");
+          if (requestedView === "messages" || requestedView === "documents" || requestedView === "settings") {
+            setAccountantView(requestedView);
+            window.sessionStorage.setItem("accountant-workspace-view", requestedView);
+          }
+          setDeveloperPreview(true);
+          finishRestore("workspace");
+          return;
         }
       }
       const urlWorkspaceId = params.get("workspaceId");
@@ -845,32 +986,31 @@ export default function AccountantPage() {
         || window.localStorage.getItem("accountant-workspace-id");
       const activeWorkspaceMarker = window.sessionStorage.getItem("accountant-workspace-active") === "1"
         || window.localStorage.getItem("accountant-workspace-active") === "1";
-      const selectedWorkspaceId = urlWorkspaceId || storedWorkspaceId;
+      const selectedWorkspaceId = urlWorkspaceId || (params.get("join") === "1" ? null : storedWorkspaceId);
       const preservedWorkspace = Boolean(selectedWorkspaceId || activeWorkspaceMarker);
-      if (preservedWorkspace) {
+      if (preservedWorkspace && params.get("join") !== "1") {
         const preservedUrl = new URL(window.location.href);
         preservedUrl.searchParams.delete("join");
         if (selectedWorkspaceId) preservedUrl.searchParams.set("workspaceId", selectedWorkspaceId);
         window.history.replaceState(null, "", `${preservedUrl.pathname}?${preservedUrl.searchParams.toString()}`);
       }
       const joiningInvitation = params.get("join") === "1" && !selectedWorkspaceId;
+      const verifiedJoinHandoff = joiningInvitation
+        && window.sessionStorage.getItem(accountantAuthHandoffKey) === "1";
       const forceSwitcher = params.get("switcher") === "1";
       const hasPendingInvite = params.has("invite");
-      if (params.get("join") === "1" && typeof window !== "undefined") {
-        window.sessionStorage.setItem("countadocs-accountant-auth-complete", "1");
-      }
-      setJoinOnly(false);
+      if (!verifiedJoinHandoff) setJoinOnly(false);
 
       const supabase = getSupabaseClient();
       if (!supabase) {
         if (preservedWorkspace) {
           setJoinOnly(false);
           setError("");
-          setPageState("error");
+          finishRestore("error");
           setError("Supabase authentication is not configured.");
         } else {
           setError("Supabase authentication is not configured.");
-          setPageState("error");
+          finishRestore("error");
         }
         return;
       }
@@ -930,6 +1070,7 @@ export default function AccountantPage() {
         const response = await fetch(accessUrl, {
           cache: "no-store",
           headers: { Authorization: `Bearer ${token}` },
+          signal: AbortSignal.timeout(20_000),
         });
         const result = await response.json() as {
           role?: string;
@@ -950,16 +1091,13 @@ export default function AccountantPage() {
             return;
           }
           setError(result.error || "Could not verify access to this workspace.");
-          setPageState("error");
+          finishRestore("error");
           return;
         }
 
         const authorizedWorkspaces = Array.isArray(result.workspaces) ? result.workspaces : [];
         setWorkspaces(authorizedWorkspaces);
         setAccessToken(token);
-        if (authorizedWorkspaces.some((workspace) => workspace.role === "accountant")) {
-          window.sessionStorage.setItem("accountant-workspace-active", "1");
-        }
 
         const selectedAccountantWorkspace = authorizedWorkspaces.some((workspace) =>
           workspace.managerId === selectedWorkspaceId && workspace.role === "accountant"
@@ -973,7 +1111,7 @@ export default function AccountantPage() {
         if (result.role === "manager" && !joiningInvitation && !hasPendingInvite && !selectedAccountantWorkspace) {
           if (preservedWorkspace) {
             setJoinOnly(false);
-            setPageState("workspace");
+            finishRestore("workspace");
             return;
           }
           router.replace("/");
@@ -981,7 +1119,7 @@ export default function AccountantPage() {
         }
 
         if (!selectedWorkspaceId && !joiningInvitation && !hasPendingInvite && (forceSwitcher || authorizedWorkspaces.length > 1)) {
-          setPageState("switcher");
+          finishRestore("switcher");
           return;
         }
 
@@ -990,7 +1128,7 @@ export default function AccountantPage() {
           setJoinOnly(true);
           setWorkspaceId(null);
           setWorkspaceRole("accountant");
-          setPageState("workspace");
+          finishRestore("workspace");
           window.history.replaceState(null, "", "/accountant?join=1");
           return;
         }
@@ -1002,14 +1140,14 @@ export default function AccountantPage() {
           setJoinOnly(true);
           setWorkspaceId(null);
           setWorkspaceRole("accountant");
-          setPageState("workspace");
+          finishRestore("workspace");
           return;
         }
 
         if (result.role !== "accountant" && !selectedAccountantWorkspace) {
           if (preservedWorkspace) {
             setJoinOnly(false);
-            setPageState("workspace");
+            finishRestore("workspace");
             return;
           }
           router.replace(loginUrl);
@@ -1023,7 +1161,6 @@ export default function AccountantPage() {
           : authorizedWorkspaces.find((workspace) => workspace.role === "accountant") ?? null);
         setWorkspaceId(selectedWorkspace?.managerId ?? null);
         setWorkspaceRole("accountant");
-        setRestrictedWorkspace(selectedWorkspace && !selectedWorkspace.hasTeamAccess ? selectedWorkspace : null);
         if (selectedWorkspace) {
           window.sessionStorage.setItem("accountant-workspace-id", selectedWorkspace.managerId);
           window.localStorage.setItem("accountant-workspace-id", selectedWorkspace.managerId);
@@ -1041,23 +1178,29 @@ export default function AccountantPage() {
           url.searchParams.delete("join");
           window.history.replaceState(null, "", `${url.pathname}?${url.searchParams.toString()}`);
         }
-        setPageState("workspace");
+        finishRestore("workspace");
       } catch (restoreError: unknown) {
         if (!active) return;
-        setError(restoreError instanceof Error ? restoreError.message : "Could not restore the accountant session.");
-        setPageState("error");
+        const didTimeOut = restoreError instanceof DOMException && restoreError.name === "TimeoutError";
+        setRestoreTimedOut(didTimeOut);
+        setError(didTimeOut
+          ? "Workspace sign-in took too long. Reload the page to try again."
+          : restoreError instanceof Error ? restoreError.message : "Could not restore the accountant session.");
+        finishRestore("error");
       }
     }
 
     void restoreAccountant();
     return () => {
       active = false;
+      window.clearTimeout(restoreTimeoutId);
     };
   }, [invite, loginUrl, router]);
 
   async function signOut(destination = "/") {
     setSigningOut(true);
     setError("");
+    clearAccountantAuthHandoff();
     window.sessionStorage.removeItem("accountant-workspace-active");
     window.sessionStorage.removeItem("accountant-workspace-id");
     window.sessionStorage.removeItem("accountant-workspace-view");
@@ -1105,11 +1248,11 @@ export default function AccountantPage() {
     );
   }
 
-  if (pageState === "loading") {
+  if (pageState === "loading" && !immediateJoinHandoff) {
     return (
       <div className="auth-shell accountant-verification-shell" dir={locale === "ar" ? "rtl" : "ltr"} lang={locale}>
         <header className="auth-header">
-          <Link aria-label="CountaDocs home" className="public-brand" href="/?role=accountant">
+          <Link aria-label="CountaDocs home" className="public-brand" href="/">
             <span className="brand-mark"><Image alt="" height={1315} priority src="/countadocs-mark.png" unoptimized width={1600} /></span>
             <span>Counta<strong>Docs</strong></span>
           </Link>
@@ -1125,7 +1268,7 @@ export default function AccountantPage() {
           </div>
         </main>
         <footer className="public-footer">
-          <Link aria-label="CountaDocs home" className="public-brand" href="/?role=accountant">
+          <Link aria-label="CountaDocs home" className="public-brand" href="/">
             <span className="brand-mark"><Image alt="" height={1315} src="/countadocs-mark.png" unoptimized width={1600} /></span>
             <span>Counta<strong>Docs</strong></span>
           </Link>
@@ -1143,6 +1286,11 @@ export default function AccountantPage() {
           <Link className="accountant-brand" href="/">Counta<strong>Docs</strong></Link>
           <h1>Could not open your workspace</h1>
           <p className="team-error" role="alert">{error}</p>
+          {restoreTimedOut && (
+            <button className="secondary-button" onClick={() => window.location.reload()} type="button">
+              Reload workspace
+            </button>
+          )}
           <Link className="secondary-button" href={loginUrl}>Return to sign in</Link>
         </section>
       </main>
@@ -1184,11 +1332,11 @@ export default function AccountantPage() {
     );
   }
 
-  if (joinOnly) {
+  if (joinOnly || immediateJoinHandoff) {
     return (
       <div className="auth-shell accountant-verification-shell" dir={locale === "ar" ? "rtl" : "ltr"} lang={locale}>
         <header className="auth-header">
-          <Link aria-label="CountaDocs home" className="public-brand" href="/?role=accountant">
+          <Link aria-label="CountaDocs home" className="public-brand" href="/">
             <span className="brand-mark"><Image alt="" height={1315} priority src="/countadocs-mark.png" unoptimized width={1600} /></span>
             <span>Counta<strong>Docs</strong></span>
           </Link>
@@ -1213,7 +1361,7 @@ export default function AccountantPage() {
           </div>
         </main>
         <footer className="public-footer">
-          <Link aria-label="CountaDocs home" className="public-brand" href="/?role=accountant">
+          <Link aria-label="CountaDocs home" className="public-brand" href="/">
             <span className="brand-mark"><Image alt="" height={1315} src="/countadocs-mark.png" unoptimized width={1600} /></span>
             <span>Counta<strong>Docs</strong></span>
           </Link>
@@ -1236,30 +1384,23 @@ export default function AccountantPage() {
     >
       <>
         {error && <p className="team-error" role="alert">{error}</p>}
-        {restrictedWorkspace ? (
-          <section className="accountant-gate-card">
-            <h1>Workspace access is paused</h1>
-            <p>{restrictedWorkspace.name} needs an active Pro subscription for team access. Ask the manager to upgrade the workspace plan.</p>
-          </section>
-        ) : (
-          <WorkspaceTeam
-            accessToken={accessToken}
-            accountEmail={accountEmail}
-            joinOnly={joinOnly}
-            onSignOut={() => void signOut()}
-            onSwitchAccount={() => void signOut("/?role=accountant")}
-            onSwitchWorkspace={workspaces.length > 1 && !joinOnly ? () => router.push("/accountant?switcher=1") : undefined}
-            onWorkspaceChromeChange={setWorkspaceChrome}
-            onWorkspaceJoined={handleWorkspaceJoined}
-            focusFileId={focusFileId}
-            focusMessageId={focusMessageId}
-            accountantView={accountantView}
-            onAccountantViewChange={handleAccountantViewChange}
-            role={workspaceRole}
-            signingOut={signingOut}
-            workspaceId={workspaceId}
-          />
-        )}
+        <WorkspaceTeam
+          accessToken={accessToken}
+          accountEmail={accountEmail}
+          joinOnly={joinOnly}
+          onSignOut={() => void signOut()}
+          onSwitchAccount={() => void signOut("/?role=accountant")}
+          onSwitchWorkspace={workspaces.length > 1 && !joinOnly ? () => router.push("/accountant?switcher=1") : undefined}
+          onWorkspaceChromeChange={setWorkspaceChrome}
+          onWorkspaceJoined={handleWorkspaceJoined}
+          focusFileId={focusFileId}
+          focusMessageId={focusMessageId}
+          accountantView={accountantView}
+          onAccountantViewChange={handleAccountantViewChange}
+          role={workspaceRole}
+          signingOut={signingOut}
+          workspaceId={workspaceId}
+        />
       </>
     </AccountantWorkspaceFrame>
   );

@@ -317,7 +317,7 @@ export async function getAuthenticatedAccountAccess(
     return { role: null, roles, workspaceManagerId: null, workspaces: [], error: managerRowsResult.error };
   }
   if (subscriptionRowsResult.error) {
-    return { role: null, roles, workspaceManagerId: null, workspaces: [], error: subscriptionRowsResult.error };
+    console.error("Could not load optional workspace subscription details:", subscriptionRowsResult.error);
   }
 
   const managerNames = new Map<string, string>(
@@ -335,14 +335,14 @@ export async function getAuthenticatedAccountAccess(
   }
 
   const workspaces: WorkspaceAccessSummary[] = [];
-  if (hasManagerRole && managerNames.has(userId)) {
+  if (hasManagerRole) {
     const plan = activePlans.get(userId) ?? null;
     workspaces.push({
       managerId: userId,
       name: managerNames.get(userId) ?? "Manager workspace",
       role: "manager",
       plan,
-      hasTeamAccess: plan === "pro",
+      hasTeamAccess: true,
     });
   }
   for (const membership of memberships) {
@@ -353,7 +353,7 @@ export async function getAuthenticatedAccountAccess(
       name: managerNames.get(managerId) ?? "Manager workspace",
       role: "accountant",
       plan,
-      hasTeamAccess: plan === "pro",
+      hasTeamAccess: true,
     });
   }
 
