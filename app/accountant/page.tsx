@@ -876,7 +876,17 @@ export default function AccountantPage() {
       }
 
       try {
-        let restored = await restoreServerManagedSession(supabase);
+        let restored = { authenticated: false, expiresAt: null as number | null };
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+          try {
+            restored = await restoreServerManagedSession(supabase);
+            break;
+          } catch (attemptError) {
+            if (attempt === 2) throw attemptError;
+            await new Promise((resolve) => window.setTimeout(resolve, 600 * (attempt + 1)));
+            if (!active) return;
+          }
+        }
         if (!restored.authenticated && (joiningInvitation || hasPendingInvite)) {
           for (let attempt = 0; attempt < 4 && !restored.authenticated; attempt += 1) {
             await new Promise((resolve) => window.setTimeout(resolve, 250));

@@ -12,6 +12,7 @@ import {
   getServerManagedAccessToken,
   getSupabaseClient,
   restoreServerManagedSession,
+  setServerManagedSession,
 } from "@/lib/supabase";
 import {
   getSubscriptionAmountEur,
@@ -602,6 +603,129 @@ function formatDateTime24(value: string, locale: Locale) {
   }).format(date);
 }
 
+function DeadlineCurrentSummary({
+  deadlineAt,
+  now,
+  locale,
+  t,
+}: {
+  deadlineAt: string;
+  now: number;
+  locale: Locale;
+  t: (text: string) => string;
+}) {
+  const parsedDeadline = Date.parse(deadlineAt);
+  if (!Number.isFinite(parsedDeadline)) return null;
+
+  const isOverdue = parsedDeadline <= now;
+  const totalSeconds = Math.floor(Math.abs(parsedDeadline - now) / 1000);
+  const hours = String(Math.floor(totalSeconds / 3600)).padStart(2, "0");
+  const minutes = String(Math.floor((totalSeconds % 3600) / 60)).padStart(2, "0");
+  const seconds = String(totalSeconds % 60).padStart(2, "0");
+  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+
+  return (
+    <div className="deadline-current-summary">
+      <p className="deadline-current">
+        <Icon name="calendar" size={15} />
+        <span><strong>{t("Current deadline:")}</strong> {formatDateTime24(deadlineAt, locale)}</span>
+      </p>
+      <div className="deadline-current-time-row">
+        <span className={`deadline-current-countdown${isOverdue ? " overdue" : ""}`} dir="ltr">
+          <Icon name="clock" size={14} />
+          {isOverdue ? "+" : ""}{hours}h {minutes}m {seconds}s {t(isOverdue ? "Overdue" : "remaining")}
+        </span>
+        <span className="deadline-current-timezone">({timeZone})</span>
+      </div>
+    </div>
+  );
+}
+
+function DeadlineTimerPreview({
+  deadlineAt,
+  now,
+  locale,
+  t,
+  onClose,
+}: {
+  deadlineAt: number;
+  now: number;
+  locale: Locale;
+  t: (text: string) => string;
+  onClose: () => void;
+}) {
+  const isOverdue = deadlineAt <= now;
+  const totalSeconds = Math.floor(Math.abs(deadlineAt - now) / 1000);
+  const hours = String(Math.floor(totalSeconds / 3600)).padStart(2, "0");
+  const minutes = String(Math.floor((totalSeconds % 3600) / 60)).padStart(2, "0");
+  const seconds = String(totalSeconds % 60).padStart(2, "0");
+  const progressPercent = isOverdue ? 0 : Math.min(100, Math.round((totalSeconds / 86_400) * 100));
+  const ringCircumference = 2 * Math.PI * 34;
+  const ringAngle = (progressPercent / 100) * 2 * Math.PI;
+  const ringKnobX = 42 + 34 * Math.cos(ringAngle);
+  const ringKnobY = 42 + 34 * Math.sin(ringAngle);
+  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+  const endText = `${timeZone} · ${t("Ends on")} ${formatDateTime24(new Date(deadlineAt).toISOString(), locale)}`;
+
+  return (
+    <aside aria-label={t("Deadline Tracker")} className={`deadline-timer-preview${isOverdue ? " overdue" : ""}`}>
+      <div className="deadline-timer-preview-heading">
+        <h3>{t("Deadline Tracker")}</h3>
+        <button aria-label={t("Close countdown")} className="icon-button" onClick={onClose} type="button">
+          <Icon name="close" />
+        </button>
+      </div>
+      <div className="deadline-timer-card">
+        <div className="deadline-timer-main">
+          <span className="deadline-timer-status">{t(isOverdue ? "Overdue" : "On time")}</span>
+          <span className="deadline-timer-label">{t(isOverdue ? "Time overdue" : "Time remaining")}</span>
+          <div aria-label={`${progressPercent}%`} className="deadline-timer-ring" role="img">
+            <svg aria-hidden="true" viewBox="0 0 84 84">
+              <circle className="deadline-timer-ring-track" cx="42" cy="42" r="34" />
+              <circle
+                className="deadline-timer-ring-progress"
+                cx="42"
+                cy="42"
+                r="34"
+                style={{
+                  strokeDasharray: ringCircumference,
+                  strokeDashoffset: ringCircumference * (1 - progressPercent / 100),
+                }}
+              />
+              <circle className="deadline-timer-ring-knob" cx={ringKnobX} cy={ringKnobY} r="4.5" />
+            </svg>
+            <strong>{progressPercent}%</strong>
+          </div>
+          <div className="deadline-timer-clock">
+            <time
+              aria-label={`${hours} ${t("Hours")}, ${minutes} ${t("Minutes")}, ${seconds} ${t("Seconds")}`}
+              className="deadline-timer-digits deadline-timer-number"
+              dateTime={`PT${hours}H${minutes}M${seconds}S`}
+              dir="ltr"
+            >
+              {isOverdue ? "+" : ""}{hours}:{minutes}:{seconds}
+            </time>
+          </div>
+        </div>
+        <div aria-hidden="true" className="deadline-timer-progress-wrap">
+          <div className="deadline-timer-progress-bar">
+            <span style={{ width: `${isOverdue ? 100 : progressPercent}%` }} />
+          </div>
+          <span
+            className="deadline-timer-progress-knob"
+            style={{ left: `clamp(6px, ${progressPercent}%, calc(100% - 6px))` }}
+          />
+        </div>
+        <p className="deadline-timer-end">
+          <Icon name="globe" size={13} />
+          <span>{endText}</span>
+        </p>
+      </div>
+      <p className="deadline-timer-help">{t("The countdown automatically switches to overdue tracking when the deadline passes.")}</p>
+    </aside>
+  );
+}
+
 function recognizePhoneCountry(value: string, selectedCountry: CountryCode) {
   const trimmed = value.trim();
   const internationalNumber = trimmed.startsWith("00")
@@ -751,7 +875,7 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
     "A client with this email is already registered.": "Un client avec cette adresse e-mail est déjà enregistré.",
     "The client database has not been set up yet. In Supabase SQL Editor, run the client notifications migration, then reload this page.": "La base de données clients n’est pas encore configurée. Dans l’éditeur SQL Supabase, exécutez la migration des notifications client, puis rechargez cette page.",
     Nudge: "Relancer", "Nudge queued": "Relance mise en attente",
-    Deadline: "Échéance", "Set submission deadline": "Définir une échéance de dépôt",
+    Deadline: "Échéance", "Deadline Timer": "Minuteur d’échéance", "Deadline Tracker": "Suivi d’échéance", "On time": "À temps", "View Countdown": "Voir le compte à rebours", "Hide Countdown": "Masquer le compte à rebours", "Close countdown": "Fermer le compte à rebours", "Before deadline": "Avant l’échéance", "Time remaining": "Temps restant", "Time overdue": "Temps de retard", "Overdue by": "En retard de", "Ends on": "Prend fin le", "Preview after deadline": "Aperçu après l’échéance", "The countdown automatically switches to overdue tracking when the deadline passes.": "Le compte à rebours passe automatiquement au suivi de retard une fois l’échéance dépassée.", "Deadline is in your local timezone": "L’échéance est définie dans votre fuseau horaire local", remaining: "restant", Hours: "Heures", Minutes: "Minutes", Seconds: "Secondes", "Set submission deadline": "Définir une échéance de dépôt",
     "Submission deadline": "Échéance de dépôt",
     "Due date": "Date limite", "Due time": "Heure limite", "Current deadline:": "Échéance actuelle :",
     Hour: "Heure", Minute: "Minute",
@@ -1117,7 +1241,7 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
     "A client with this email is already registered.": "يوجد عميل مسجل بالفعل بهذا البريد الإلكتروني.",
     "The client database has not been set up yet. In Supabase SQL Editor, run the client notifications migration, then reload this page.": "لم يتم إعداد قاعدة بيانات العملاء بعد. شغّل ترحيل إشعارات العملاء في محرر SQL لدى Supabase، ثم أعد تحميل الصفحة.",
     Nudge: "تذكير", "Nudge queued": "التذكير قيد الانتظار",
-    Deadline: "الموعد النهائي", "Set submission deadline": "تحديد الموعد النهائي للتسليم",
+    Deadline: "الموعد النهائي", "Deadline Timer": "مؤقت الموعد النهائي", "Deadline Tracker": "متتبع الموعد النهائي", "On time": "في الوقت المحدد", "View Countdown": "عرض العد التنازلي", "Hide Countdown": "إخفاء العد التنازلي", "Close countdown": "إغلاق العد التنازلي", "Before deadline": "قبل الموعد النهائي", "Time remaining": "الوقت المتبقي", "Time overdue": "مدة التأخير", "Overdue by": "متأخر بمقدار", "Ends on": "ينتهي في", "Preview after deadline": "معاينة ما بعد الموعد النهائي", "The countdown automatically switches to overdue tracking when the deadline passes.": "ينتقل العد التنازلي تلقائياً إلى تتبع التأخير عند تجاوز الموعد النهائي.", "Deadline is in your local timezone": "الموعد النهائي حسب منطقتك الزمنية المحلية", remaining: "متبقي", Hours: "ساعات", Minutes: "دقائق", Seconds: "ثوانٍ", "Set submission deadline": "تحديد الموعد النهائي للتسليم",
     "Submission deadline": "الموعد النهائي للتسليم",
     "Due date": "تاريخ الاستحقاق", "Due time": "وقت الاستحقاق", "Current deadline:": "الموعد النهائي الحالي:",
     Hour: "الساعة", Minute: "الدقيقة",
@@ -1437,6 +1561,7 @@ function Icon({ name, size = 18 }: { name: string; size?: number }) {
     pin: <><path d="m16 3 5 5-4 1-3 3v5l-2 2-2-7-5-5 2-2 7 2 3-3z" /><path d="m3 21 7-7" /></>,
     upload: <><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><path d="m17 8-5-5-5 5M12 3v12" /></>,
     more: <><circle cx="5" cy="12" r="1" /><circle cx="12" cy="12" r="1" /><circle cx="19" cy="12" r="1" /></>,
+    calendar: <><rect x="3" y="4" width="18" height="18" rx="2" /><path d="M16 2v4M8 2v4M3 10h18" /></>,
     clock: <><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></>,
     check: <path d="m5 12 4 4L19 6" />,
     close: <><path d="m18 6-12 12M6 6l12 12" /></>,
@@ -1557,6 +1682,7 @@ export default function Home() {
   const [authBusy, setAuthBusy] = useState(false);
   const otpRequestSequenceRef = useRef(0);
   const otpVerificationInFlightRef = useRef(false);
+  const verifiedAccessTokenRef = useRef<string | null>(null);
   const [authUser, setAuthUser] = useState<User | null>(null);
   const [workspacePlan, setWorkspacePlan] = useState<PlanId | "free">("free");
   const [workspacePlanLoading, setWorkspacePlanLoading] = useState(false);
@@ -1725,6 +1851,8 @@ export default function Home() {
   const [deadlineClient, setDeadlineClient] = useState<Client | null>(null);
   const [deadlineDate, setDeadlineDate] = useState("");
   const [deadlineTime, setDeadlineTime] = useState("");
+  const [deadlineClockTime, setDeadlineClockTime] = useState(0);
+  const [showDeadlineCountdown, setShowDeadlineCountdown] = useState(false);
   const [deadlineError, setDeadlineError] = useState("");
   const [savingDeadline, setSavingDeadline] = useState(false);
   const [confirmingDeadlineRemoval, setConfirmingDeadlineRemoval] = useState(false);
@@ -2160,12 +2288,16 @@ export default function Home() {
 
     let validationSequence = 0;
     const acceptSession = async (session: Session, event: string) => {
+      if (otpVerificationInFlightRef.current) {
+        return;
+      }
+      if (verifiedAccessTokenRef.current && verifiedAccessTokenRef.current === session.access_token) {
+        verifiedAccessTokenRef.current = null;
+        return;
+      }
       if (readPersistedOtpState()?.sent) {
         setScreen("auth");
         setClientsLoading(false);
-        return;
-      }
-      if (otpVerificationInFlightRef.current) {
         return;
       }
       const currentValidation = ++validationSequence;
@@ -2195,6 +2327,10 @@ export default function Home() {
           return;
         }
         if (!accessResponse.ok) {
+          if (authUserIdRef.current !== null) {
+            setClientsLoading(false);
+            return;
+          }
           setAuthNotice(t("Could not verify manager access. Please try again."));
           setScreen("auth");
           setClientsLoading(false);
@@ -2243,6 +2379,11 @@ export default function Home() {
         }
       } catch (error: unknown) {
         if (!disposed && currentValidation === validationSequence) {
+          if (authUserIdRef.current !== null) {
+            console.warn("Manager access check skipped after transient error:", error);
+            setClientsLoading(false);
+            return;
+          }
           setAuthNotice(error instanceof Error ? error.message : t("Could not verify manager access. Please try again."));
           setScreen("auth");
           setClientsLoading(false);
@@ -2251,14 +2392,7 @@ export default function Home() {
     };
 
     const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
-      if (readPersistedOtpState()?.sent) {
-        setScreen("auth");
-        return;
-      }
       if (otpVerificationInFlightRef.current) {
-        return;
-      }
-      if (!session && otpVerificationInFlightRef.current) {
         return;
       }
       if (!session && readPersistedOtpState()?.sent) {
@@ -2332,14 +2466,15 @@ export default function Home() {
       setAuthNotice("");
     });
 
+    let retryRestoreTimer: number | undefined;
     void restoreServerManagedSession(supabase).then(async ({ authenticated }) => {
       if (disposed) return;
+      if (otpVerificationInFlightRef.current || authUserIdRef.current !== null) return;
       if (readPersistedOtpState()?.sent) {
         setScreen("auth");
         setClientsLoading(false);
         return;
       }
-      if (otpVerificationInFlightRef.current) return;
       const restoreSearch = new URLSearchParams(window.location.search);
       if (restoreSearch.get("role") === "accountant" || restoreSearch.has("invite")) {
         setScreen("auth");
@@ -2348,21 +2483,28 @@ export default function Home() {
         syncAuthUser(null);
         setClientsLoading(false);
         setClientsLoadFailed(false);
-        const restoreSearch = new URLSearchParams(window.location.search);
+        const savedScreen = readPersistedScreen();
         if (restoreSearch.get("role") === "accountant" || restoreSearch.has("invite") || readPersistedOtpState()?.sent) {
           setScreen("auth");
           return;
         }
-        const savedScreen = readPersistedScreen();
-        if (!savedScreen || savedScreen === "app") setScreen("landing");
+        if (savedScreen === "app") {
+          setAuthNotice("");
+          setScreen("auth");
+          return;
+        }
+        if (!savedScreen) setScreen("landing");
         return;
       }
 
       const { data, error } = await supabase.auth.getSession();
       if (error) {
-        setAuthNotice(error.message);
         setClientsLoading(false);
-        if (readPersistedScreen() === "app") setScreen("restoring");
+        if (readPersistedScreen() === "app") {
+          retryRestoreTimer = window.setTimeout(() => {
+            if (!disposed) setAuthRestoreAttempt((attempt) => attempt + 1);
+          }, 3_000);
+        }
         return;
       }
       if (data.session) {
@@ -2372,18 +2514,27 @@ export default function Home() {
         setClientsLoading(false);
         setClientsLoadFailed(false);
         const savedScreen = readPersistedScreen();
-        if (!savedScreen || savedScreen === "app") setScreen("landing");
+        if (savedScreen === "app") {
+          setAuthNotice("");
+          setScreen("auth");
+        } else if (!savedScreen) {
+          setScreen("landing");
+        }
       }
-    }).catch((error: unknown) => {
+    }).catch(() => {
       if (!disposed) {
         setClientsLoading(false);
-        setAuthNotice(error instanceof Error ? error.message : "Authentication request failed. Please try again.");
-        if (readPersistedScreen() === "app") setScreen("restoring");
+        if (readPersistedScreen() === "app") {
+          retryRestoreTimer = window.setTimeout(() => {
+            if (!disposed) setAuthRestoreAttempt((attempt) => attempt + 1);
+          }, 3_000);
+        }
       }
     });
 
     return () => {
       disposed = true;
+      if (retryRestoreTimer) window.clearTimeout(retryRestoreTimer);
       subscription.unsubscribe();
     };
   }, [t, authRestoreAttempt, authRole, pendingAccountantInvite, router, setScreen]);
@@ -2437,7 +2588,7 @@ export default function Home() {
           })
           .subscribe((status) => {
             if (!active) return;
-            if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
+            if (status === "CHANNEL_ERROR") {
               setWorkspaceRealtimeError("Workspace notifications are not updating in real time. Refresh the page to retry.");
             } else if (status === "SUBSCRIBED") {
               setWorkspaceRealtimeError("");
@@ -2501,9 +2652,8 @@ export default function Home() {
           ? Math.max(30_000, expiresAt * 1000 - Date.now() - 5 * 60 * 1000)
           : 45 * 60 * 1000;
         refreshTimer = window.setTimeout(() => void restoreAndSchedule(), refreshAfter);
-      } catch (error: unknown) {
-        if (active) setAuthNotice(error instanceof Error ? error.message : "Could not refresh the sign-in session.");
-        if (active) refreshTimer = window.setTimeout(() => void restoreAndSchedule(), 60_000);
+      } catch {
+        if (active) refreshTimer = window.setTimeout(() => void restoreAndSchedule(), 15_000);
       } finally {
         refreshing = false;
       }
@@ -2550,7 +2700,7 @@ export default function Home() {
         const response = await fetch("/api/auth/manager-access", {
           cache: "no-store",
           headers: { Authorization: `Bearer ${accessToken}` },
-          signal: AbortSignal.timeout(8_000),
+          signal: AbortSignal.timeout(30_000),
         });
         if (!active) return;
         if (response.status === 401 || response.status === 403) {
@@ -2562,7 +2712,6 @@ export default function Home() {
         }
 
         if (!response.ok) {
-          setAuthNotice(t("Could not verify manager access. Please try again."));
           return;
         }
 
@@ -2574,7 +2723,9 @@ export default function Home() {
           setScreen("auth");
         }
       } catch (error: unknown) {
-        if (active) setAuthNotice(error instanceof Error ? error.message : t("Could not verify manager access. Please try again."));
+        if (active) {
+          console.warn("Manager access verification skipped after transient error:", error);
+        }
       } finally {
         checking = false;
       }
@@ -2834,7 +2985,7 @@ export default function Home() {
         const response = await fetch("/api/clients", {
           headers: { Authorization: `Bearer ${accessToken}` },
           cache: "no-store",
-          signal: AbortSignal.timeout(8000),
+          signal: AbortSignal.timeout(30_000),
         });
         const result = await response.json() as {
           data?: unknown;
@@ -2920,7 +3071,7 @@ export default function Home() {
         .select("id, client_id, uploaded_by, storage_path, file_name, mime_type, size_bytes, category, created_at")
         .in("client_id", clientIds)
         .order("created_at", { ascending: false })
-        .abortSignal(AbortSignal.timeout(10000))
+        .abortSignal(AbortSignal.timeout(30_000))
         .then(async ({ data: initialDocumentRows, error: initialDocumentError }) => {
           if (disposed) return;
           // Explicitly typed so the fallback query (which has no `category` column) is assignable.
@@ -2932,7 +3083,7 @@ export default function Home() {
               .select("id, client_id, uploaded_by, storage_path, file_name, mime_type, size_bytes, created_at")
               .in("client_id", clientIds)
               .order("created_at", { ascending: false })
-              .abortSignal(AbortSignal.timeout(10000));
+              .abortSignal(AbortSignal.timeout(30_000));
             documentRows = fallback.data;
             documentError = fallback.error;
           }
@@ -3134,7 +3285,7 @@ export default function Home() {
       channel = realtimeChannel.subscribe((status, error) => {
           if (disposed) return;
           if (status === "SUBSCRIBED") setRealtimeError("");
-          if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
+          if (status === "CHANNEL_ERROR") {
             setRealtimeError(`Live notifications are unavailable. ${error?.message ?? status}`);
           }
         });
@@ -3190,6 +3341,9 @@ export default function Home() {
   };
   const activePlan = subscriptionPlans.find((plan) => plan.id === selectedPlan) ?? subscriptionPlans[0];
   const activePrice = billingCycle === "monthly" ? activePlan.monthlyPrice : activePlan.yearlyPrice;
+  const deadlinePreviewAt = deadlineDate && deadlineTime
+    ? new Date(`${deadlineDate}T${deadlineTime}`).getTime()
+    : Number.NaN;
 
   const displayPrice = paymentCategory === "national" || displayCurrency === "DZD"
     ? formatPrice(activePrice)
@@ -3221,57 +3375,61 @@ export default function Home() {
       return;
     }
     const requestSequence = ++otpRequestSequenceRef.current;
-    clearPersistedOtpState();
-    setOtpCode("");
-    setOtpCooldown(0);
+    const wasAlreadySent = otpSent;
     setOtpRequestPending(true);
-    setOtpSent(true);
-    savePersistedOtpState(email, true, 0);
-    void (async () => {
-      try {
-        const response = await fetch("/api/auth/request-code", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(authIntent === "registration" ? { email, role: authRole } : { email }),
-          signal: AbortSignal.timeout(15_000),
-        });
-        const result = await response.json() as { message?: unknown; error?: unknown };
-        if (requestSequence !== otpRequestSequenceRef.current) return;
-        if (!response.ok) {
-          if (response.status === 429) {
-            const retryAfterSeconds = Number(response.headers.get("Retry-After"));
-            if (Number.isSafeInteger(retryAfterSeconds) && retryAfterSeconds > 0) {
-              setOtpCooldown(retryAfterSeconds);
-              savePersistedOtpState(email, true, retryAfterSeconds);
-            } else {
-              savePersistedOtpState(email, true, otpResendCooldownSeconds);
-            }
-            setAuthNotice(t("Please wait a moment before requesting another code."));
-            setOtpSent(true);
-          } else {
+    if (!wasAlreadySent) {
+      setOtpCooldown(0);
+    }
+    try {
+      const response = await fetch("/api/auth/request-code", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(authIntent === "registration" ? { email, role: authRole } : { email }),
+        signal: AbortSignal.timeout(45_000),
+      });
+      const result = await response.json() as { message?: unknown; error?: unknown };
+      if (requestSequence !== otpRequestSequenceRef.current) return;
+      if (!response.ok) {
+        if (response.status === 429) {
+          const retryAfterSeconds = Number(response.headers.get("Retry-After"));
+          const waitSeconds = Number.isSafeInteger(retryAfterSeconds) && retryAfterSeconds > 0
+            ? retryAfterSeconds
+            : otpResendCooldownSeconds;
+          setOtpCooldown(waitSeconds);
+          if (wasAlreadySent) {
+            savePersistedOtpState(email, true, waitSeconds);
+          }
+          setAuthNotice(typeof result.error === "string"
+            ? result.error
+            : t("Please wait a moment before requesting another code."));
+        } else {
+          if (!wasAlreadySent) {
             setOtpSent(false);
             clearPersistedOtpState();
-            setAuthNotice(typeof result.error === "string"
-              ? result.error
-              : t("Could not send the verification code. Please try again later."));
           }
-          return;
+          setAuthNotice(typeof result.error === "string"
+            ? result.error
+            : t("Could not send the verification code. Please try again later."));
         }
-        setOtpSent(true);
-        setOtpCode("");
-        setOtpCooldown(otpResendCooldownSeconds);
-        savePersistedOtpState(email, true, otpResendCooldownSeconds);
-        setAuthNotice(t("A six-digit code has been requested. Check your inbox and spam folder."));
-      } catch (error: unknown) {
-        if (requestSequence !== otpRequestSequenceRef.current) return;
-        setOtpCooldown(otpResendCooldownSeconds);
-        setOtpSent(true);
-        savePersistedOtpState(email, true, otpResendCooldownSeconds);
-        setAuthNotice(error instanceof Error ? error.message : t("Authentication request failed. Please try again."));
-      } finally {
-        if (requestSequence === otpRequestSequenceRef.current) setOtpRequestPending(false);
+        return;
       }
-    })();
+      setOtpSent(true);
+      setOtpCode("");
+      setOtpCooldown(otpResendCooldownSeconds);
+      savePersistedOtpState(email, true, otpResendCooldownSeconds);
+      setAuthNotice(t("A six-digit code has been requested. Check your inbox and spam folder."));
+    } catch (error: unknown) {
+      if (requestSequence !== otpRequestSequenceRef.current) return;
+      if (!wasAlreadySent) {
+        setOtpSent(false);
+        clearPersistedOtpState();
+      }
+      setAuthNotice(error instanceof DOMException && error.name === "TimeoutError"
+        ? t("Could not send the verification code. Please try again later.")
+        : error instanceof Error ? error.message : t("Authentication request failed. Please try again."));
+    } finally {
+      if (requestSequence === otpRequestSequenceRef.current) setOtpRequestPending(false);
+    }
   }
 
   async function verifySupabaseOtp(email: string, token: string) {
@@ -3299,7 +3457,7 @@ export default function Home() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email, token }),
-        signal: AbortSignal.timeout(15_000),
+        signal: AbortSignal.timeout(45_000),
       });
       const result = await response.json() as {
         error?: unknown;
@@ -3323,43 +3481,49 @@ export default function Home() {
       );
       if (authRole === "accountant" || verifiedRole === "accountant" || accountantMembership) {
         clearPersistedOtpState();
+        await setServerManagedSession(supabase, result.accessToken);
         setOtpSent(false);
         setOtpCode("");
         setOtpCooldown(0);
         window.location.replace(getAccountantPostAuthPath(workspaces, invite));
         return;
       }
-      if (result.role === "manager" && invite) {
-        clearPersistedOtpState();
-        setOtpSent(false);
-        setOtpCode("");
-        setOtpCooldown(0);
-        router.replace("/");
-        return;
-      }
       if (workspaces.length > 1) {
         clearPersistedOtpState();
+        await setServerManagedSession(supabase, result.accessToken);
         setOtpSent(false);
         setOtpCode("");
         setOtpCooldown(0);
         router.replace(`/accountant?switcher=1${inviteQuery}`);
         return;
       }
-      if (result.role === "manager" || result.role === "platform_admin") {
+      if (verifiedRole === "manager" || verifiedRole === "platform_admin") {
+        clearPersistedOtpState();
+        verifiedAccessTokenRef.current = result.accessToken;
+        await setServerManagedSession(supabase, result.accessToken);
         const sessionResult = await supabase.auth.getSession();
-        if (sessionResult.data.session) {
-          clearPersistedOtpState();
-          setAuthUser(sessionResult.data.session.user);
-          setScreen("app");
+        if (sessionResult.error) throw sessionResult.error;
+        if (!sessionResult.data.session) {
+          throw new Error(t("Could not restore your verified session. Please try again."));
         }
+
+        if (invite) {
+          window.history.replaceState(null, "", "/");
+        }
+        setOtpSent(false);
+        setOtpCode("");
+        setOtpCooldown(0);
+        setAuthNotice("");
+        authUserIdRef.current = sessionResult.data.session.user.id;
+        setAuthUser(sessionResult.data.session.user);
+        setClientsLoading(true);
+        setClientsLoadFailed(false);
+        setScreen("app");
+        return;
       }
-      setOtpSent(false);
-      setOtpCode("");
-      setOtpCooldown(0);
+      setAuthNotice(t("Could not verify access. Please try again."));
     } catch (error: unknown) {
-      setAuthNotice(error instanceof DOMException && error.name === "TimeoutError"
-        ? t("Code verification timed out. Try again.")
-        : error instanceof Error ? error.message : t("Authentication request failed. Please try again."));
+      setAuthNotice(error instanceof Error ? error.message : t("Authentication request failed. Please try again."));
     } finally {
       otpVerificationInFlightRef.current = false;
       setAuthBusy(false);
@@ -4276,7 +4440,7 @@ export default function Home() {
           Authorization: `Bearer ${accessToken}`,
         },
         body: JSON.stringify({ id: client.id }),
-        signal: AbortSignal.timeout(12_000),
+        signal: AbortSignal.timeout(30_000),
       });
       const result: unknown = await response.json();
       if (!response.ok) {
@@ -4361,7 +4525,7 @@ export default function Home() {
             Authorization: `Bearer ${accessToken}`,
           },
           body: JSON.stringify(payload),
-          signal: AbortSignal.timeout(12_000),
+          signal: AbortSignal.timeout(30_000),
         });
         const result: unknown = await response.json();
         const savedClientId = result && typeof result === "object" && !Array.isArray(result)
@@ -4498,6 +4662,8 @@ export default function Home() {
     const separator = dateTime.indexOf("T");
     setDeadlineDate(dateTime.slice(0, separator));
     setDeadlineTime(dateTime.slice(separator + 1));
+    setDeadlineClockTime(Date.now());
+    setShowDeadlineCountdown(false);
     setDeadlineError("");
     setDeadlineClient(client);
   }
@@ -4505,9 +4671,16 @@ export default function Home() {
   function closeDeadlineModal() {
     if (savingDeadline) return;
     setConfirmingDeadlineRemoval(false);
+    setShowDeadlineCountdown(false);
     setDeadlineClient(null);
     setDeadlineError("");
   }
+
+  useEffect(() => {
+    if (!deadlineClient) return;
+    const timer = window.setInterval(() => setDeadlineClockTime(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [deadlineClient]);
 
   useEffect(() => {
     if (!confirmingDeadlineRemoval) return;
@@ -4546,7 +4719,7 @@ export default function Home() {
           Authorization: `Bearer ${accessToken}`,
         },
         body: JSON.stringify({ clientId: deadlineClient.id, deadlineAt, timeZone }),
-        signal: AbortSignal.timeout(12_000),
+        signal: AbortSignal.timeout(30_000),
       });
       const result: unknown = await response.json();
       if (!response.ok) {
@@ -4585,6 +4758,7 @@ export default function Home() {
       } else {
         setClientNotice(t("Deadline set."));
       }
+      setShowDeadlineCountdown(false);
       setDeadlineClient(null);
     } catch (error: unknown) {
       setDeadlineError(error instanceof Error
@@ -4886,31 +5060,7 @@ export default function Home() {
   );
 
   if (screen === "restoring") {
-    return (
-      <main
-        aria-busy={!authNotice}
-        className="workspace-restore-screen"
-        dir={locale === "ar" ? "rtl" : "ltr"}
-        lang={locale}
-      >
-        <div className="workspace-restore-card">
-          <h1>{localizedView(view)}</h1>
-          <p role={authNotice ? "alert" : "status"}>{authNotice || t("Please wait…")}</p>
-          {authNotice && (
-            <button
-              className="primary-button"
-              onClick={() => {
-                setAuthNotice("");
-                setAuthRestoreAttempt((attempt) => attempt + 1);
-              }}
-              type="button"
-            >
-              {t("Retry")}
-            </button>
-          )}
-        </div>
-      </main>
-    );
+    return null;
   }
 
   if (screen === "role-selection") {
@@ -7272,41 +7422,57 @@ export default function Home() {
 
       {deadlineClient && (
         <div
-          className="modal-backdrop"
+          className={`modal-backdrop${showDeadlineCountdown ? " deadline-countdown-backdrop" : ""}`}
           onMouseDown={(event) => {
             if (event.target === event.currentTarget) closeDeadlineModal();
           }}
         >
-          <section
-            aria-labelledby="client-deadline-modal-title"
-            aria-modal="true"
-            className="request-modal client-deadline-modal"
-            role="dialog"
-          >
-            <div className="modal-heading">
-              <div>
-                <span className="modal-icon"><Icon name="clock" size={19} /></span>
-                <h2 id="client-deadline-modal-title">{t("Set submission deadline")}</h2>
-                <p>{deadlineClient.name}</p>
+          <div className={`deadline-dialog-pair${showDeadlineCountdown ? " countdown-open" : ""}`}>
+            <section
+              aria-labelledby="client-deadline-modal-title"
+              aria-modal="true"
+              className="request-modal client-deadline-modal"
+              role="dialog"
+            >
+              <div className="modal-heading">
+                <div>
+                  <span className="modal-icon"><Icon name="clock" size={19} /></span>
+                  <h2 id="client-deadline-modal-title">{t("Set submission deadline")}</h2>
+                  <p>{deadlineClient.name}</p>
+                </div>
+                <div className="deadline-modal-header-actions">
+                  <button
+                    aria-expanded={showDeadlineCountdown}
+                    className="deadline-countdown-toggle"
+                    disabled={!Number.isFinite(deadlinePreviewAt)}
+                    onClick={() => setShowDeadlineCountdown((open) => !open)}
+                    type="button"
+                  >
+                    <Icon name="clock" size={15} />
+                    {t(showDeadlineCountdown ? "Hide Countdown" : "View Countdown")}
+                  </button>
+                  <button
+                    aria-label={t("Close dialog")}
+                    className="icon-button deadline-modal-close-button"
+                    disabled={savingDeadline}
+                    onClick={closeDeadlineModal}
+                    type="button"
+                  >
+                    <Icon name="close" />
+                  </button>
+                </div>
               </div>
-              <button
-                aria-label={t("Close dialog")}
-                className="icon-button"
-                disabled={savingDeadline}
-                onClick={closeDeadlineModal}
-                type="button"
-              >
-                <Icon name="close" />
-              </button>
-            </div>
-            <form onSubmit={saveClientDeadline}>
-              {deadlineClient.deadlineAt && (
-                <p className="deadline-current">
-                  <strong>{t("Current deadline:")}</strong>{" "}
-                  {formatDateTime24(deadlineClient.deadlineAt, locale)}
-                </p>
-              )}
-              <label className="form-label" htmlFor="client-deadline-date">
+              <form onSubmit={saveClientDeadline}>
+                <div className="deadline-edit-fields">
+                  {deadlineClient.deadlineAt && (
+                    <DeadlineCurrentSummary
+                      deadlineAt={deadlineClient.deadlineAt}
+                      locale={locale}
+                      now={deadlineClockTime}
+                      t={t}
+                    />
+                  )}
+                  <label className="form-label" htmlFor="client-deadline-date">
                 {t("Due date")}
                 <input
                   className="deadline-date-input"
@@ -7335,16 +7501,19 @@ export default function Home() {
                     className="deadline-time-unit"
                     htmlFor="client-deadline-time"
                     style={{
+                      position: "relative",
                       flex: 1,
                       minWidth: 0,
                       display: "grid",
+                      alignContent: "center",
                       justifyItems: "center",
                       gap: 2,
-                      padding: "8px 10px 7px",
+                      padding: "10px 12px",
                       border: "1px solid rgba(34, 139, 94, 0.28)",
                       borderRadius: 8,
                       background: "rgba(34, 139, 94, 0.09)",
                       cursor: "pointer",
+                      textAlign: "center",
                     }}
                   >
                     <select
@@ -7359,10 +7528,13 @@ export default function Home() {
                         height: 24,
                         padding: 0,
                         border: 0,
+                        appearance: "none",
+                        WebkitAppearance: "none",
                         background: "transparent",
                         color: "#163826",
                         fontSize: 16,
                         fontWeight: 700,
+                        lineHeight: "24px",
                         textAlign: "center",
                         textAlignLast: "center",
                         cursor: "pointer",
@@ -7374,7 +7546,15 @@ export default function Home() {
                         <option key={hourOption} value={hourOption}>{hourOption}</option>
                       ))}
                     </select>
-                    <span className="deadline-time-unit-label" style={{ color: "#4b6b59" }}>{t("Hour")}</span>
+                    <span
+                      className="deadline-time-unit-label"
+                      style={{ display: "block", width: "100%", color: "#4b6b59", textAlign: "center" }}
+                    >
+                      {t("Hour")}
+                    </span>
+                    <span aria-hidden="true" className="deadline-time-unit-chevron">
+                      <Icon name="chevronDown" size={14} />
+                    </span>
                   </label>
                   <span
                     aria-hidden="true"
@@ -7387,16 +7567,19 @@ export default function Home() {
                     className="deadline-time-unit"
                     htmlFor="client-deadline-minute"
                     style={{
+                      position: "relative",
                       flex: 1,
                       minWidth: 0,
                       display: "grid",
+                      alignContent: "center",
                       justifyItems: "center",
                       gap: 2,
-                      padding: "8px 10px 7px",
+                      padding: "10px 12px",
                       border: "1px solid rgba(34, 139, 94, 0.28)",
                       borderRadius: 8,
                       background: "rgba(34, 139, 94, 0.09)",
                       cursor: "pointer",
+                      textAlign: "center",
                     }}
                   >
                     <select
@@ -7411,10 +7594,13 @@ export default function Home() {
                         height: 24,
                         padding: 0,
                         border: 0,
+                        appearance: "none",
+                        WebkitAppearance: "none",
                         background: "transparent",
                         color: "#163826",
                         fontSize: 16,
                         fontWeight: 700,
+                        lineHeight: "24px",
                         textAlign: "center",
                         textAlignLast: "center",
                         cursor: "pointer",
@@ -7426,34 +7612,57 @@ export default function Home() {
                         <option key={minuteOption} value={minuteOption}>{minuteOption}</option>
                       ))}
                     </select>
-                    <span className="deadline-time-unit-label" style={{ color: "#4b6b59" }}>{t("Minute")}</span>
+                    <span
+                      className="deadline-time-unit-label"
+                      style={{ display: "block", width: "100%", color: "#4b6b59", textAlign: "center" }}
+                    >
+                      {t("Minute")}
+                    </span>
+                    <span aria-hidden="true" className="deadline-time-unit-chevron">
+                      <Icon name="chevronDown" size={14} />
+                    </span>
                   </label>
                 </div>
               </div>
-              {deadlineError && <p className="form-error" role="alert">{deadlineError}</p>}
-              <div className="modal-actions">
-                {deadlineClient.deadlineAt && (
-                  <button
-                    className="deadline-clear-button"
-                    disabled={savingDeadline}
-                    onClick={() => void removeClientDeadline()}
-                    type="button"
-                  >
-                    {t("Remove deadline")}
-                  </button>
-                )}
-                <button className="cancel-button" disabled={savingDeadline} onClick={closeDeadlineModal} type="button">
-                  {t("Cancel")}
-                </button>
-                <button className="primary-button" disabled={savingDeadline} type="submit">
-                  <Icon name="clock" size={15} />
-                  {savingDeadline ? t("Please wait…") : t(deadlineClient.deadlineAt ? "Update Deadline" : "Set Deadline")}
-                </button>
+              <div className="deadline-timezone-notice">
+                <Icon name="info" size={17} />
+                <span>{t("Deadline is in your local timezone")} ({Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"}).</span>
               </div>
-            </form>
-          </section>
-        </div>
-      )}
+            </div>
+            {deadlineError && <p className="form-error" role="alert">{deadlineError}</p>}
+            <div className="modal-actions">
+              {deadlineClient.deadlineAt && (
+                <button
+                  className="deadline-clear-button"
+                  disabled={savingDeadline}
+                  onClick={() => void removeClientDeadline()}
+                  type="button"
+                >
+                  {t("Remove deadline")}
+                </button>
+              )}
+              <button className="cancel-button" disabled={savingDeadline} onClick={closeDeadlineModal} type="button">
+                {t("Cancel")}
+              </button>
+              <button className="primary-button" disabled={savingDeadline} type="submit">
+                <Icon name="clock" size={15} />
+                {savingDeadline ? t("Please wait…") : t(deadlineClient.deadlineAt ? "Update Deadline" : "Set Deadline")}
+              </button>
+            </div>
+          </form>
+        </section>
+        {showDeadlineCountdown && Number.isFinite(deadlinePreviewAt) && (
+          <DeadlineTimerPreview
+            deadlineAt={deadlinePreviewAt}
+            locale={locale}
+            now={deadlineClockTime}
+            onClose={() => setShowDeadlineCountdown(false)}
+            t={t}
+          />
+        )}
+      </div>
+    </div>
+  )}
 
       {confirmingDeadlineRemoval && (
         <div
