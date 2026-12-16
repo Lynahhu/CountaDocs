@@ -1,8 +1,8 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, rmSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
 
-const lockPath = resolve(process.cwd(), ".next", "dev", "lock");
+const lockPath = resolve(process.cwd(), ".next-dev", "dev", "lock");
 let server;
 
 try {
@@ -35,9 +35,12 @@ if (
   process.exit(0);
 }
 
+rmSync(resolve(process.cwd(), ".next-dev", "dev", "cache", "turbopack"), { recursive: true, force: true });
+
 const nextCli = resolve(process.cwd(), "node_modules", "next", "dist", "bin", "next");
 const result = spawnSync(process.execPath, [nextCli, "dev", ...process.argv.slice(2)], {
   stdio: "inherit",
+  env: { ...process.env, NEXT_DIST_DIR: ".next-dev" },
 });
 
 if (result.error) throw result.error;

@@ -9,8 +9,8 @@
   "packageManager": "npm@10.9.4",
   "scripts": {
     "dev": "node scripts/dev.mjs",
-    "build": "next build",
-    "start": "next start",
+    "build": "node scripts/build.mjs",
+    "start": "node scripts/start.mjs",
     "lint": "eslint"
   },
   "dependencies": {

@@ -590,10 +590,15 @@ function formatRelativeTime(timestamp: string, locale: Locale) {
 const hours24 = Array.from({ length: 24 }, (_, hour) => String(hour).padStart(2, "0"));
 const minutes60 = Array.from({ length: 60 }, (_, minute) => String(minute).padStart(2, "0"));
 
-function formatDateTime24(value: string, locale: Locale) {
+function getDeviceTimeZone() {
+  return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+}
+
+function formatDateTime24(value: string | number, locale: Locale, timeZone = getDeviceTimeZone()) {
   const date = new Date(value);
-  if (!Number.isFinite(date.getTime())) return value;
+  if (!Number.isFinite(date.getTime())) return String(value);
   return new Intl.DateTimeFormat(locale, {
+    timeZone,
     year: "numeric",
     month: "numeric",
     day: "numeric",
@@ -605,16 +610,22 @@ function formatDateTime24(value: string, locale: Locale) {
 
 function DeadlineCurrentSummary({
   deadlineAt,
+  draftDeadlineAt,
   now,
   locale,
   t,
 }: {
   deadlineAt: string;
+  draftDeadlineAt?: number;
   now: number;
   locale: Locale;
   t: (text: string) => string;
 }) {
-  const parsedDeadline = Date.parse(deadlineAt);
+  const parsedDraftDeadline = typeof draftDeadlineAt === "number" && Number.isFinite(draftDeadlineAt)
+    ? draftDeadlineAt
+    : null;
+  const isDraft = parsedDraftDeadline !== null;
+  const parsedDeadline = parsedDraftDeadline ?? Date.parse(deadlineAt);
   if (!Number.isFinite(parsedDeadline)) return null;
 
   const isOverdue = parsedDeadline <= now;
@@ -622,13 +633,24 @@ function DeadlineCurrentSummary({
   const hours = String(Math.floor(totalSeconds / 3600)).padStart(2, "0");
   const minutes = String(Math.floor((totalSeconds % 3600) / 60)).padStart(2, "0");
   const seconds = String(totalSeconds % 60).padStart(2, "0");
-  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+  const timeZone = getDeviceTimeZone();
+  const formattedDeadline = formatDateTime24(parsedDeadline, locale, timeZone);
+  const formattedDeadlineParts = formattedDeadline.split(/([,،])/u);
 
   return (
     <div className="deadline-current-summary">
       <p className="deadline-current">
         <Icon name="calendar" size={15} />
-        <span><strong>{t("Current deadline:")}</strong> {formatDateTime24(deadlineAt, locale)}</span>
+        <span>
+          <strong>{t(isDraft ? "Selected deadline:" : "Current deadline:")}</strong>{" "}
+          <span className="deadline-current-value">
+            {formattedDeadlineParts.map((part, index) => (
+              part === "," || part === "،"
+                ? <span className="deadline-current-separator" key={index}>{part}</span>
+                : <span key={index}>{part}</span>
+            ))}
+          </span>
+        </span>
       </p>
       <div className="deadline-current-time-row">
         <span className={`deadline-current-countdown${isOverdue ? " overdue" : ""}`} dir="ltr">
@@ -659,13 +681,14 @@ function DeadlineTimerPreview({
   const hours = String(Math.floor(totalSeconds / 3600)).padStart(2, "0");
   const minutes = String(Math.floor((totalSeconds % 3600) / 60)).padStart(2, "0");
   const seconds = String(totalSeconds % 60).padStart(2, "0");
+  const days = String(Math.floor(totalSeconds / 86_400)).padStart(2, "0");
   const progressPercent = isOverdue ? 0 : Math.min(100, Math.round((totalSeconds / 86_400) * 100));
   const ringCircumference = 2 * Math.PI * 34;
   const ringAngle = (progressPercent / 100) * 2 * Math.PI;
   const ringKnobX = 42 + 34 * Math.cos(ringAngle);
   const ringKnobY = 42 + 34 * Math.sin(ringAngle);
-  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
-  const endText = `${timeZone} · ${t("Ends on")} ${formatDateTime24(new Date(deadlineAt).toISOString(), locale)}`;
+  const timeZone = getDeviceTimeZone();
+  const endText = `${timeZone} · ${t("Ends on")} ${formatDateTime24(deadlineAt, locale, timeZone)}`;
 
   return (
     <aside aria-label={t("Deadline Tracker")} className={`deadline-timer-preview${isOverdue ? " overdue" : ""}`}>
@@ -675,6 +698,7 @@ function DeadlineTimerPreview({
           <Icon name="close" />
         </button>
       </div>
+      <p className="deadline-timer-help">{t("The countdown automatically switches to overdue tracking when the deadline passes.")}</p>
       <div className="deadline-timer-card">
         <div className="deadline-timer-main">
           <span className="deadline-timer-status">{t(isOverdue ? "Overdue" : "On time")}</span>
@@ -699,13 +723,14 @@ function DeadlineTimerPreview({
           <div className="deadline-timer-clock">
             <time
               aria-label={`${hours} ${t("Hours")}, ${minutes} ${t("Minutes")}, ${seconds} ${t("Seconds")}`}
-              className="deadline-timer-digits deadline-timer-number"
+              className={`deadline-timer-digits deadline-timer-number${isOverdue ? " overdue" : ""}`}
               dateTime={`PT${hours}H${minutes}M${seconds}S`}
               dir="ltr"
             >
-              {isOverdue ? "+" : ""}{hours}:{minutes}:{seconds}
+              {hours}:{minutes}:{seconds}
             </time>
           </div>
+          <p className="deadline-timer-days">Days: <strong>{days}</strong></p>
         </div>
         <div aria-hidden="true" className="deadline-timer-progress-wrap">
           <div className="deadline-timer-progress-bar">
@@ -721,7 +746,6 @@ function DeadlineTimerPreview({
           <span>{endText}</span>
         </p>
       </div>
-      <p className="deadline-timer-help">{t("The countdown automatically switches to overdue tracking when the deadline passes.")}</p>
     </aside>
   );
 }
@@ -875,9 +899,9 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
     "A client with this email is already registered.": "Un client avec cette adresse e-mail est déjà enregistré.",
     "The client database has not been set up yet. In Supabase SQL Editor, run the client notifications migration, then reload this page.": "La base de données clients n’est pas encore configurée. Dans l’éditeur SQL Supabase, exécutez la migration des notifications client, puis rechargez cette page.",
     Nudge: "Relancer", "Nudge queued": "Relance mise en attente",
-    Deadline: "Échéance", "Deadline Timer": "Minuteur d’échéance", "Deadline Tracker": "Suivi d’échéance", "On time": "À temps", "View Countdown": "Voir le compte à rebours", "Hide Countdown": "Masquer le compte à rebours", "Close countdown": "Fermer le compte à rebours", "Before deadline": "Avant l’échéance", "Time remaining": "Temps restant", "Time overdue": "Temps de retard", "Overdue by": "En retard de", "Ends on": "Prend fin le", "Preview after deadline": "Aperçu après l’échéance", "The countdown automatically switches to overdue tracking when the deadline passes.": "Le compte à rebours passe automatiquement au suivi de retard une fois l’échéance dépassée.", "Deadline is in your local timezone": "L’échéance est définie dans votre fuseau horaire local", remaining: "restant", Hours: "Heures", Minutes: "Minutes", Seconds: "Secondes", "Set submission deadline": "Définir une échéance de dépôt",
+    Deadline: "Échéance", "Deadline Timer": "Minuteur d’échéance", "Deadline Tracker": "Suivi d’échéance", "On time": "À temps", "View Tracker": "Voir le suivi", "Hide Tracker": "Masquer le suivi", "Close countdown": "Fermer le compte à rebours", "Before deadline": "Avant l’échéance", "Time remaining": "Temps restant", "Time overdue": "Temps de retard", "Overdue by": "En retard de", "Ends on": "Prend fin le", "Preview after deadline": "Aperçu après l’échéance", "The countdown automatically switches to overdue tracking when the deadline passes.": "Le compte à rebours passe automatiquement au suivi de retard une fois l’échéance dépassée.", remaining: "restant", Hours: "Heures", Minutes: "Minutes", Seconds: "Secondes", "Set submission deadline": "Définir une échéance de dépôt",
     "Submission deadline": "Échéance de dépôt",
-    "Due date": "Date limite", "Due time": "Heure limite", "Current deadline:": "Échéance actuelle :",
+    "Due date": "Date limite", "Due time": "Heure limite", "Current deadline:": "Échéance actuelle :", "Selected deadline:": "Échéance sélectionnée :",
     Hour: "Heure", Minute: "Minute",
     "Set Deadline": "Définir l’échéance", "Update Deadline": "Modifier l’échéance",
     "Remove deadline": "Supprimer l’échéance", "Are you sure you want to remove this deadline?": "Voulez-vous vraiment supprimer cette échéance ?", OK: "OK",
@@ -1241,9 +1265,9 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
     "A client with this email is already registered.": "يوجد عميل مسجل بالفعل بهذا البريد الإلكتروني.",
     "The client database has not been set up yet. In Supabase SQL Editor, run the client notifications migration, then reload this page.": "لم يتم إعداد قاعدة بيانات العملاء بعد. شغّل ترحيل إشعارات العملاء في محرر SQL لدى Supabase، ثم أعد تحميل الصفحة.",
     Nudge: "تذكير", "Nudge queued": "التذكير قيد الانتظار",
-    Deadline: "الموعد النهائي", "Deadline Timer": "مؤقت الموعد النهائي", "Deadline Tracker": "متتبع الموعد النهائي", "On time": "في الوقت المحدد", "View Countdown": "عرض العد التنازلي", "Hide Countdown": "إخفاء العد التنازلي", "Close countdown": "إغلاق العد التنازلي", "Before deadline": "قبل الموعد النهائي", "Time remaining": "الوقت المتبقي", "Time overdue": "مدة التأخير", "Overdue by": "متأخر بمقدار", "Ends on": "ينتهي في", "Preview after deadline": "معاينة ما بعد الموعد النهائي", "The countdown automatically switches to overdue tracking when the deadline passes.": "ينتقل العد التنازلي تلقائياً إلى تتبع التأخير عند تجاوز الموعد النهائي.", "Deadline is in your local timezone": "الموعد النهائي حسب منطقتك الزمنية المحلية", remaining: "متبقي", Hours: "ساعات", Minutes: "دقائق", Seconds: "ثوانٍ", "Set submission deadline": "تحديد الموعد النهائي للتسليم",
+    Deadline: "الموعد النهائي", "Deadline Timer": "مؤقت الموعد النهائي", "Deadline Tracker": "متتبع الموعد النهائي", "On time": "في الوقت المحدد", "View Tracker": "عرض المتتبع", "Hide Tracker": "إخفاء المتتبع", "Close countdown": "إغلاق العد التنازلي", "Before deadline": "قبل الموعد النهائي", "Time remaining": "الوقت المتبقي", "Time overdue": "مدة التأخير", "Overdue by": "متأخر بمقدار", "Ends on": "ينتهي في", "Preview after deadline": "معاينة ما بعد الموعد النهائي", "The countdown automatically switches to overdue tracking when the deadline passes.": "ينتقل العد التنازلي تلقائياً إلى تتبع التأخير عند تجاوز الموعد النهائي.", remaining: "متبقي", Hours: "ساعات", Minutes: "دقائق", Seconds: "ثوانٍ", "Set submission deadline": "تحديد الموعد النهائي للتسليم",
     "Submission deadline": "الموعد النهائي للتسليم",
-    "Due date": "تاريخ الاستحقاق", "Due time": "وقت الاستحقاق", "Current deadline:": "الموعد النهائي الحالي:",
+    "Due date": "تاريخ الاستحقاق", "Due time": "وقت الاستحقاق", "Current deadline:": "الموعد النهائي الحالي:", "Selected deadline:": "الموعد النهائي المحدد:",
     Hour: "الساعة", Minute: "الدقيقة",
     "Set Deadline": "تحديد الموعد النهائي", "Update Deadline": "تحديث الموعد النهائي",
     "Remove deadline": "إزالة الموعد النهائي", "Are you sure you want to remove this deadline?": "هل تريد بالتأكيد إزالة هذا الموعد النهائي؟", OK: "موافق",
@@ -1624,6 +1648,11 @@ function toLocalDateTimeInputValue(date: Date) {
   return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
 }
 
+function getLocalDateTimeInputTimestamp(date: string, time: string) {
+  if (!date || !time) return Number.NaN;
+  return new Date(`${date}T${time}`).getTime();
+}
+
 function getNextHourDateTimeInputValue() {
   const date = new Date();
   date.setHours(date.getHours() + 1, 0, 0, 0);
@@ -1851,6 +1880,7 @@ export default function Home() {
   const [deadlineClient, setDeadlineClient] = useState<Client | null>(null);
   const [deadlineDate, setDeadlineDate] = useState("");
   const [deadlineTime, setDeadlineTime] = useState("");
+  const [deadlineDraftChanged, setDeadlineDraftChanged] = useState(false);
   const [deadlineClockTime, setDeadlineClockTime] = useState(0);
   const [showDeadlineCountdown, setShowDeadlineCountdown] = useState(false);
   const [deadlineError, setDeadlineError] = useState("");
@@ -3341,9 +3371,12 @@ export default function Home() {
   };
   const activePlan = subscriptionPlans.find((plan) => plan.id === selectedPlan) ?? subscriptionPlans[0];
   const activePrice = billingCycle === "monthly" ? activePlan.monthlyPrice : activePlan.yearlyPrice;
-  const deadlinePreviewAt = deadlineDate && deadlineTime
-    ? new Date(`${deadlineDate}T${deadlineTime}`).getTime()
+  const savedDeadlinePreviewAt = deadlineClient?.deadlineAt
+    ? Date.parse(deadlineClient.deadlineAt)
     : Number.NaN;
+  const deadlinePreviewAt = deadlineClient && !deadlineDraftChanged && Number.isFinite(savedDeadlinePreviewAt)
+    ? savedDeadlinePreviewAt
+    : getLocalDateTimeInputTimestamp(deadlineDate, deadlineTime);
 
   const displayPrice = paymentCategory === "national" || displayCurrency === "DZD"
     ? formatPrice(activePrice)
@@ -4656,14 +4689,17 @@ export default function Home() {
     if (!client.id) return;
     setClientNotice("");
     setConfirmingDeadlineRemoval(false);
-    const dateTime = client.deadlineAt && Date.parse(client.deadlineAt) > Date.now()
-      ? toLocalDateTimeInputValue(new Date(client.deadlineAt))
+    const savedDeadlineAt = client.deadlineAt ? Date.parse(client.deadlineAt) : Number.NaN;
+    const hasFutureDeadline = Number.isFinite(savedDeadlineAt) && savedDeadlineAt > Date.now();
+    const dateTime = hasFutureDeadline
+      ? toLocalDateTimeInputValue(new Date(savedDeadlineAt))
       : getNextHourDateTimeInputValue();
     const separator = dateTime.indexOf("T");
     setDeadlineDate(dateTime.slice(0, separator));
     setDeadlineTime(dateTime.slice(separator + 1));
+    setDeadlineDraftChanged(Boolean(client.deadlineAt && !hasFutureDeadline));
     setDeadlineClockTime(Date.now());
-    setShowDeadlineCountdown(false);
+    setShowDeadlineCountdown(Boolean(client.deadlineAt));
     setDeadlineError("");
     setDeadlineClient(client);
   }
@@ -4672,6 +4708,7 @@ export default function Home() {
     if (savingDeadline) return;
     setConfirmingDeadlineRemoval(false);
     setShowDeadlineCountdown(false);
+    setDeadlineDraftChanged(false);
     setDeadlineClient(null);
     setDeadlineError("");
   }
@@ -4711,7 +4748,7 @@ export default function Home() {
     try {
       const accessToken = await getServerManagedAccessToken(supabase);
       if (!accessToken) throw new Error(t("Sign in again to set a deadline."));
-      const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+      const timeZone = getDeviceTimeZone();
       const response = await fetch("/api/client-deadlines", {
         method: "PATCH",
         headers: {
@@ -4759,6 +4796,7 @@ export default function Home() {
         setClientNotice(t("Deadline set."));
       }
       setShowDeadlineCountdown(false);
+      setDeadlineDraftChanged(false);
       setDeadlineClient(null);
     } catch (error: unknown) {
       setDeadlineError(error instanceof Error
@@ -4772,12 +4810,12 @@ export default function Home() {
   async function saveClientDeadline(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (savingDeadline) return;
-    const deadline = new Date(`${deadlineDate}T${deadlineTime}`);
-    if (!Number.isFinite(deadline.getTime()) || deadline.getTime() <= Date.now()) {
+    const deadlineTimestamp = getLocalDateTimeInputTimestamp(deadlineDate, deadlineTime);
+    if (!Number.isFinite(deadlineTimestamp) || deadlineTimestamp <= Date.now()) {
       setDeadlineError(t("Choose a future date and time for the deadline."));
       return;
     }
-    await persistClientDeadline(deadline.toISOString());
+    await persistClientDeadline(new Date(deadlineTimestamp).toISOString());
   }
 
   async function removeClientDeadline() {
@@ -7449,7 +7487,7 @@ export default function Home() {
                     type="button"
                   >
                     <Icon name="clock" size={15} />
-                    {t(showDeadlineCountdown ? "Hide Countdown" : "View Countdown")}
+                    {t(showDeadlineCountdown ? "Hide Tracker" : "View Tracker")}
                   </button>
                   <button
                     aria-label={t("Close dialog")}
@@ -7467,6 +7505,7 @@ export default function Home() {
                   {deadlineClient.deadlineAt && (
                     <DeadlineCurrentSummary
                       deadlineAt={deadlineClient.deadlineAt}
+                      draftDeadlineAt={deadlineDraftChanged ? deadlinePreviewAt : undefined}
                       locale={locale}
                       now={deadlineClockTime}
                       t={t}
@@ -7480,6 +7519,7 @@ export default function Home() {
                   min={toLocalDateTimeInputValue(new Date()).slice(0, 10)}
                   onChange={(event) => {
                     const nextDate = event.target.value;
+                    setDeadlineDraftChanged(true);
                     setDeadlineDate(nextDate);
                     const localNow = toLocalDateTimeInputValue(new Date());
                     if (nextDate === localNow.slice(0, 10) && deadlineTime < localNow.slice(11, 16)) {
@@ -7521,6 +7561,7 @@ export default function Home() {
                       id="client-deadline-time"
                       onChange={(event) => {
                         const minute = deadlineTime.slice(3, 5) || "00";
+                        setDeadlineDraftChanged(true);
                         setDeadlineTime(`${event.target.value}:${minute}`);
                       }}
                       style={{
@@ -7587,6 +7628,7 @@ export default function Home() {
                       id="client-deadline-minute"
                       onChange={(event) => {
                         const hour = deadlineTime.slice(0, 2) || "00";
+                        setDeadlineDraftChanged(true);
                         setDeadlineTime(`${hour}:${event.target.value}`);
                       }}
                       style={{
@@ -7623,10 +7665,6 @@ export default function Home() {
                     </span>
                   </label>
                 </div>
-              </div>
-              <div className="deadline-timezone-notice">
-                <Icon name="info" size={17} />
-                <span>{t("Deadline is in your local timezone")} ({Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"}).</span>
               </div>
             </div>
             {deadlineError && <p className="form-error" role="alert">{deadlineError}</p>}

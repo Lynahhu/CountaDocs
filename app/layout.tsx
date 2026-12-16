@@ -49,6 +49,9 @@ export const metadata: Metadata = {
   title: "CountaDocs | Client document requests",
   description:
     "A simpler way to collect and organize accounting documents from your clients.",
+  icons: {
+    icon: "/countadocs-mark.png?v=2",
+  },
 };
 
 export const viewport: Viewport = {

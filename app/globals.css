@@ -685,7 +685,7 @@ h1, h2, h3, p { margin-top: 0; }
 .deadline-current strong { color: #27654e; }
 .deadline-countdown-backdrop { overflow-y: auto; }
 .deadline-dialog-pair { display: flex; width: min(100%, 770px); max-height: min(90dvh, 760px); align-items: flex-start; justify-content: center; gap: 16px; }
-.deadline-dialog-pair.countdown-open { width: min(100%, 1246px); }
+.deadline-dialog-pair.countdown-open { width: min(100%, 1136px); align-items: flex-start; }
 .client-deadline-modal { width: min(100%, 770px); min-width: 0; max-height: min(90dvh, 760px); flex: 1 1 770px; padding: 30px; overflow-x: hidden; }
 .client-deadline-modal form { width: 100%; min-width: 0; grid-template-columns: minmax(0, 1fr); align-items: start; gap: 22px; }
 .client-deadline-modal .modal-heading { display: flex; align-items: center; margin-bottom: 30px; }
@@ -703,13 +703,13 @@ h1, h2, h3, p { margin-top: 0; }
 .deadline-current { display: flex; align-items: center; gap: 10px; margin: 0; color: #18212f; font-size: 16px; }
 .deadline-current svg { flex: 0 0 auto; color: #64748b; }
 .deadline-current strong { color: #18212f; font-weight: 600; }
+.deadline-current-value { color: #07805f; }
+.deadline-current-separator { color: #18212f; }
 .deadline-current-time-row { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
 .deadline-current-countdown { display: inline-flex; width: 258px; height: 44px; flex: 0 0 258px; box-sizing: border-box; align-items: center; justify-content: center; gap: 8px; padding: 0 12px; border-radius: 10px; color: #07805f; background: #e2f5ed; font-size: 15px; font-weight: 650; font-variant-numeric: tabular-nums; white-space: nowrap; font-family: inherit; }
 .deadline-current-countdown.overdue { color: #be123c; background: #fff0f2; }
 .deadline-current-timezone { padding-left: 12px; border-left: 1px solid #d5ded9; color: #748078; font-size: 14px; }
 .deadline-edit-fields { display: grid; width: 100%; grid-template-columns: repeat(2, minmax(0, 1fr)); min-width: 0; gap: 20px 30px; }
-.deadline-timezone-notice { display: flex; grid-column: 1 / -1; min-height: 54px; align-items: center; gap: 12px; padding: 10px 16px; border-radius: 10px; color: #344b40; background: #e7f7f0; font-size: 13px; line-height: 1.45; }
-.deadline-timezone-notice svg { flex: 0 0 auto; color: #07805f; }
 .client-deadline-modal .deadline-date-input { height: 56px; border-color: #d8dfdf !important; border-radius: 10px; background: #fff !important; color: #263445; font-size: 15px; }
 .client-deadline-modal .form-label { gap: 10px; color: #263445; font-size: 15px; font-weight: 650; }
 .deadline-dialog-pair.countdown-open .client-deadline-modal .modal-actions { grid-column: 1; }
@@ -717,52 +717,57 @@ h1, h2, h3, p { margin-top: 0; }
 .client-deadline-modal .deadline-clear-button { min-height: 54px; margin-right: auto; padding: 0 20px; font-size: 13px; }
 .client-deadline-modal .modal-actions .cancel-button,
 .client-deadline-modal .modal-actions .primary-button { min-height: 54px; padding: 0 20px; font-size: 13px; }
-.deadline-timer-preview { --deadline-timer-card-padding-block: 16px; --deadline-timer-card-padding-inline: 18px; --deadline-timer-badge-padding-block: 5px; --deadline-timer-badge-padding-inline: 12px; --deadline-timer-badge-font-size: 11px; --deadline-timer-label-font-size: 12px; --deadline-timer-badge-radius: 999px; --deadline-timer-column-gap: 12px; --deadline-timer-row-gap: 4px; --deadline-timer-ring-size: 76px; display: grid; width: min(100%, 460px); height: fit-content; max-height: min(90dvh, 760px); flex: 0 1 460px; align-self: flex-start; align-content: start; gap: 11px; overflow-y: auto; padding: 20px 22px 16px; border: 1px solid #e7edeb; border-radius: 14px; background: #fff; box-shadow: 0 22px 65px #15292330; }
-.deadline-timer-preview-heading { display: grid; grid-template-columns: 32px minmax(0, 1fr) 32px; align-items: center; gap: 8px; }
-.deadline-timer-preview-heading h3 { grid-column: 2; margin: 0; color: #1d2939; font-size: 20px; font-weight: 700; text-align: center; }
-.deadline-timer-preview-heading .icon-button { grid-column: 3; justify-self: end; }
-.deadline-timer-card { display: grid; grid-template-rows: auto auto auto; align-content: start; gap: 12px; box-sizing: border-box; padding: var(--deadline-timer-card-padding-block) var(--deadline-timer-card-padding-inline); border-radius: 14px; background: #e7f7f0; }
-.deadline-timer-main { display: grid; width: 100%; min-width: 0; align-content: start; grid-template-columns: var(--deadline-timer-ring-size) minmax(0, 1fr); grid-template-rows: auto auto auto; align-items: center; column-gap: var(--deadline-timer-column-gap); row-gap: var(--deadline-timer-row-gap); }
-.deadline-timer-status { grid-column: 1; grid-row: 1; justify-self: start; padding: var(--deadline-timer-badge-padding-block) var(--deadline-timer-badge-padding-inline); border-radius: var(--deadline-timer-badge-radius); color: #087454; background: #b6ead7; font-size: var(--deadline-timer-badge-font-size); font-weight: 750; line-height: 1.2; letter-spacing: .04em; text-transform: uppercase; white-space: nowrap; }
-.deadline-timer-label { grid-column: 1; grid-row: 2; justify-self: start; color: #68766f; font-size: var(--deadline-timer-label-font-size); font-weight: 600; line-height: 1.2; white-space: nowrap; }
-.deadline-timer-ring { width: var(--deadline-timer-ring-size); height: var(--deadline-timer-ring-size); grid-column: 1; grid-row: 3; justify-self: center; position: relative; display: grid; place-items: center; margin-top: 6px; color: #143d32; }
+.deadline-timer-preview { --deadline-timer-card-padding-block: 10px; --deadline-timer-card-padding-inline: 12px; --deadline-timer-badge-padding-block: 4px; --deadline-timer-badge-padding-inline: 8px; --deadline-timer-badge-font-size: 9px; --deadline-timer-label-font-size: 10px; --deadline-timer-badge-radius: 999px; --deadline-timer-column-gap: 8px; --deadline-timer-row-gap: 3px; --deadline-timer-ring-size: 64px; display: grid; width: min(100%, 350px); height: fit-content; min-height: min(235px, 90dvh); max-height: min(90dvh, 760px); flex: 0 1 350px; align-self: flex-start; align-content: start; gap: 8px; overflow-y: auto; padding: 14px 16px 6px; border: 1px solid #e7edeb; border-radius: 14px; background: #fff; box-shadow: 0 22px 65px #15292330; }
+.deadline-timer-preview-heading { display: grid; min-height: 32px; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 0; }
+.deadline-timer-preview-heading h3 { grid-column: 2; justify-self: center; min-width: 0; margin: 0; color: #1d2939; font-size: 14px; font-weight: 700; text-align: center; }
+.deadline-timer-preview-heading .icon-button { grid-column: 3; justify-self: end; width: 28px; height: 28px; margin: 0; }
+.deadline-timer-preview-heading .icon-button svg { width: 14px; height: 14px; }
+.deadline-timer-card { display: grid; grid-template-rows: auto auto auto; align-content: start; gap: 8px; box-sizing: border-box; padding: var(--deadline-timer-card-padding-block) var(--deadline-timer-card-padding-inline); border-radius: 14px; background: #e7f7f0; }
+.deadline-timer-main { display: grid; width: 100%; min-width: 0; align-content: start; grid-template-columns: var(--deadline-timer-ring-size) minmax(0, 1fr); grid-template-rows: auto auto auto auto; align-items: center; column-gap: var(--deadline-timer-column-gap); row-gap: var(--deadline-timer-row-gap); }
+.deadline-timer-status { display: inline-flex; width: max(var(--deadline-timer-ring-size), calc(6em + 10px)); box-sizing: border-box; grid-column: 1; grid-row: 1; align-items: center; justify-content: center; justify-self: start; padding: var(--deadline-timer-badge-padding-block) var(--deadline-timer-badge-padding-inline); border-radius: var(--deadline-timer-badge-radius); color: #087454; background: #b6ead7; font-size: var(--deadline-timer-badge-font-size); font-weight: 750; line-height: 1.2; letter-spacing: .04em; text-align: center; text-transform: uppercase; white-space: nowrap; }
+.deadline-timer-label { width: max(var(--deadline-timer-ring-size), 14ch); box-sizing: border-box; grid-column: 1; grid-row: 2; justify-self: start; color: #68766f; font-size: var(--deadline-timer-label-font-size); font-weight: 600; line-height: 1.2; white-space: nowrap; }
+.deadline-timer-ring { width: var(--deadline-timer-ring-size); height: var(--deadline-timer-ring-size); grid-column: 1; grid-row: 3; justify-self: center; position: relative; display: grid; place-items: center; margin-top: 0; color: #143d32; }
 .deadline-timer-ring svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; transform: rotate(-90deg); }
 .deadline-timer-ring-track, .deadline-timer-ring-progress { fill: none; stroke-width: 5.5; }
 .deadline-timer-ring-track { stroke: #b9ead7; }
 .deadline-timer-ring-progress { stroke: #07805f; stroke-linecap: round; transition: stroke-dashoffset 1s linear; }
 .deadline-timer-ring-knob { fill: #07805f; transition: cx 1s linear, cy 1s linear; }
-.deadline-timer-ring strong { font-size: 16px; font-weight: 700; }
-.deadline-timer-clock { display: flex; width: 100%; min-width: 0; grid-column: 2; grid-row: 3; align-items: center; justify-content: center; margin-top: 6px; }
-.deadline-timer-number { font-size: clamp(26px, 2.8vw, 36px); font-weight: 750; line-height: 1.1; letter-spacing: .01em; text-align: center; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.deadline-timer-ring strong { font-size: 13px; font-weight: 700; }
+.deadline-timer-clock { display: grid; width: 100%; min-width: 0; grid-column: 1 / -1; grid-row: 3; place-items: center; margin-top: 0; }
+.deadline-timer-number { position: relative; width: max-content; font-size: clamp(18px, 2.4vw, 26px); font-weight: 750; line-height: 1.1; letter-spacing: .01em; text-align: center; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.deadline-timer-number.overdue::before { position: absolute; top: 0; right: calc(100% + .08em); content: "+"; }
+.deadline-timer-days { grid-column: 1 / -1; grid-row: 4; margin: 0; color: #68766f; font-size: var(--deadline-timer-label-font-size); font-weight: 600; line-height: 1.2; text-align: center; }
+.deadline-timer-days strong { color: #07805f; font-variant-numeric: tabular-nums; font-weight: 700; }
 .deadline-timer-digits { display: block; color: #07805f; }
 .deadline-timer-progress-wrap { position: relative; display: flex; width: 100%; align-items: center; margin-top: 2px; }
-.deadline-timer-progress-bar { width: 100%; height: 6px; overflow: hidden; border-radius: 999px; background: #b9ead7; }
+.deadline-timer-progress-bar { width: 100%; height: 4px; overflow: hidden; border-radius: 999px; background: #b9ead7; }
 .deadline-timer-progress-bar span { display: block; height: 100%; border-radius: inherit; background: #07805f; transition: width 1s linear; }
-.deadline-timer-progress-knob { position: absolute; top: 50%; width: 12px; height: 12px; border-radius: 50%; background: #07805f; transform: translate(-50%, -50%); transition: left 1s linear; pointer-events: none; }
-.deadline-timer-end { display: flex; align-items: center; justify-content: center; gap: 7px; margin: 0; padding-top: 2px; color: #43564d; font-size: 11px; line-height: 1.4; text-align: center; }
+.deadline-timer-progress-knob { position: absolute; top: 50%; width: 8px; height: 8px; border-radius: 50%; background: #07805f; transform: translate(-50%, -50%); transition: left 1s linear; pointer-events: none; }
+.deadline-timer-end { display: flex; align-items: center; justify-content: center; gap: 5px; margin: 0; padding-top: 1px; color: #43564d; font-size: 8px; line-height: 1.35; text-align: center; }
 .deadline-timer-end svg { flex: 0 0 auto; }
-.deadline-timer-help { margin: 0; color: #626f68; font-size: 12px; line-height: 1.45; }
+.deadline-timer-help { margin: 0; color: #626f68; font-size: 9px; line-height: 1.4; }
 .deadline-timer-preview.overdue .deadline-timer-card { background: #fff0f2; }
 .deadline-timer-preview.overdue .deadline-timer-status { color: #be123c; background: #fecdd5; }
 .deadline-timer-preview.overdue .deadline-timer-label { color: #7a5c63; }
 .deadline-timer-preview.overdue .deadline-timer-ring { color: #3b2a2e; }
 .deadline-timer-preview.overdue .deadline-timer-ring-track { stroke: #d7adb5; }
 .deadline-timer-preview.overdue .deadline-timer-digits { color: #be123c; }
+.deadline-timer-preview.overdue .deadline-timer-days strong { color: #be123c; }
 .deadline-timer-preview.overdue .deadline-timer-end { color: #543e43; }
 .deadline-timer-preview.overdue .deadline-timer-progress-bar { background: #f3c8d0; }
-.deadline-timer-preview.overdue .deadline-timer-ring-progress,
-.deadline-timer-preview.overdue .deadline-timer-ring-knob,
+.deadline-timer-preview.overdue .deadline-timer-ring-progress { stroke: #be123c; }
+.deadline-timer-preview.overdue .deadline-timer-ring-knob { fill: #be123c; }
 .deadline-timer-preview.overdue .deadline-timer-progress-knob,
-.deadline-timer-preview.overdue .deadline-timer-progress-bar span { background: #be123c; stroke: #be123c; fill: #be123c; }
+.deadline-timer-preview.overdue .deadline-timer-progress-bar span { background: #be123c; }
 @media (max-height: 800px) and (min-width: 681px) {
-  .deadline-timer-preview { --deadline-timer-card-padding-block: 14px; --deadline-timer-card-padding-inline: 16px; --deadline-timer-badge-padding-block: 4px; --deadline-timer-badge-padding-inline: 11px; --deadline-timer-badge-font-size: 10.5px; --deadline-timer-label-font-size: 11px; --deadline-timer-column-gap: 10px; --deadline-timer-row-gap: 4px; --deadline-timer-ring-size: 70px; gap: 9px; padding: 16px 18px 14px; overflow-y: auto; }
-  .deadline-timer-preview-heading h3 { font-size: 18px; }
-  .deadline-timer-card { gap: 10px; }
-  .deadline-timer-ring strong { font-size: 15px; }
-  .deadline-timer-number { font-size: clamp(24px, 2.6vw, 34px); }
-  .deadline-timer-progress-bar { height: 6px; }
-  .deadline-timer-end { gap: 6px; padding-top: 2px; font-size: 10.5px; }
-  .deadline-timer-help { font-size: 11px; line-height: 1.4; }
+  .deadline-timer-preview { --deadline-timer-card-padding-block: 8px; --deadline-timer-card-padding-inline: 10px; --deadline-timer-badge-padding-block: 3px; --deadline-timer-badge-padding-inline: 7px; --deadline-timer-badge-font-size: 8px; --deadline-timer-label-font-size: 9px; --deadline-timer-column-gap: 7px; --deadline-timer-row-gap: 3px; --deadline-timer-ring-size: 58px; gap: 7px; padding: 12px 14px 6px; overflow-y: auto; }
+  .deadline-timer-preview-heading { min-height: 28px; }
+  .deadline-timer-preview-heading h3 { font-size: 13px; }
+  .deadline-timer-card { gap: 7px; }
+  .deadline-timer-ring strong { font-size: 12px; }
+  .deadline-timer-number { font-size: clamp(17px, 2.3vw, 24px); }
+  .deadline-timer-end { gap: 4px; padding-top: 1px; font-size: 7.5px; }
+  .deadline-timer-help { font-size: 8px; line-height: 1.35; }
 }
 .deadline-date-input {
   border-color: #c5dfcf !important;
@@ -899,7 +904,7 @@ h1, h2, h3, p { margin-top: 0; }
 @media (max-width: 1100px) {
   .deadline-dialog-pair.countdown-open { width: min(100%, 770px); max-height: 90dvh; flex-direction: column; overflow-y: auto; }
   .deadline-dialog-pair.countdown-open .client-deadline-modal { width: 100%; max-height: none; flex: 0 0 auto; overflow: visible; }
-  .deadline-dialog-pair.countdown-open .deadline-timer-preview { width: 100%; max-width: none; max-height: none; flex: 0 0 auto; overflow: visible; }
+  .deadline-dialog-pair.countdown-open .deadline-timer-preview { width: min(100%, 350px); max-width: 350px; max-height: none; flex: 0 0 auto; overflow: visible; }
 }
 @media (max-width: 640px) {
   .sidebar {
@@ -996,7 +1001,8 @@ h1, h2, h3, p { margin-top: 0; }
   .page-footer span:nth-child(2) { flex-basis: 100%; order: 2; }
 }
 @media (max-width: 680px) {
-  .deadline-timer-preview { --deadline-timer-column-gap: 8px; --deadline-timer-row-gap: 6px; --deadline-timer-ring-size: 76px; }
+  .deadline-timer-preview { --deadline-timer-column-gap: 6px; --deadline-timer-row-gap: 3px; --deadline-timer-ring-size: 44px; }
+  .deadline-timer-preview-heading { min-height: 26px; }
   .deadline-dialog-pair { max-height: 92dvh; flex-direction: column; align-items: stretch; overflow-y: auto; }
   .deadline-dialog-pair.countdown-open { max-height: 92dvh; }
   .client-deadline-modal { width: 100%; max-height: none; flex: 0 0 auto; padding: 22px 18px; overflow: visible; }
@@ -1005,15 +1011,25 @@ h1, h2, h3, p { margin-top: 0; }
   .client-deadline-modal .deadline-modal-header-actions { margin-left: auto; }
   .deadline-edit-fields { grid-template-columns: minmax(0, 1fr); }
   .deadline-current-summary,
-  .deadline-timezone-notice { grid-column: 1; }
   .deadline-current-countdown { width: min(258px, 100%); flex-basis: min(258px, 100%); }
-  .deadline-timer-preview { width: 100%; max-height: none; flex: 0 0 auto; padding: 20px; overflow: visible; }
-  .deadline-timer-number { font-size: clamp(22px, 6.5vw, 32px); }
+  .deadline-timer-preview { width: min(100%, 350px); max-width: 350px; max-height: none; flex: 0 0 auto; padding: 10px 10px 4px; overflow: visible; }
+  .deadline-timer-preview-heading h3 { font-size: 12px; }
+  .deadline-timer-number { font-size: clamp(16px, 5vw, 22px); }
   .client-deadline-modal .modal-actions { flex-wrap: wrap; }
 }
 @media (max-width: 400px) {
-  .deadline-timer-preview { --deadline-timer-badge-padding-block: 3px; --deadline-timer-badge-padding-inline: 5px; --deadline-timer-badge-font-size: 8px; --deadline-timer-label-font-size: 9px; --deadline-timer-column-gap: 6px; --deadline-timer-row-gap: 4px; --deadline-timer-ring-size: 64px; }
-  .deadline-timer-ring strong { font-size: 14px; }
+  .deadline-timer-preview { --deadline-timer-card-padding-block: 6px; --deadline-timer-card-padding-inline: 8px; --deadline-timer-badge-padding-block: 2px; --deadline-timer-badge-padding-inline: 5px; --deadline-timer-badge-font-size: 6px; --deadline-timer-label-font-size: 7px; --deadline-timer-column-gap: 4px; --deadline-timer-row-gap: 2px; --deadline-timer-ring-size: 32px; min-height: min(235px, 90dvh); gap: 6px; padding: 8px 8px 2px; }
+  .deadline-timer-preview-heading h3 { font-size: 11px; }
+  .deadline-timer-preview-heading { min-height: 24px; }
+  .deadline-timer-preview-heading .icon-button { width: 20px; height: 20px; }
+  .deadline-timer-preview-heading .icon-button svg { width: 10px; height: 10px; }
+  .deadline-timer-card { gap: 5px; }
+  .deadline-timer-ring strong { font-size: 9px; }
+  .deadline-timer-number { font-size: clamp(15px, 6vw, 18px); }
+  .deadline-timer-progress-bar { height: 3px; }
+  .deadline-timer-progress-knob { width: 7px; height: 7px; }
+  .deadline-timer-end { gap: 3px; font-size: 7px; line-height: 1.3; }
+  .deadline-timer-help { font-size: 7px; line-height: 1.35; }
   .stats-grid { grid-template-columns: minmax(0, 1fr); }
   .phone-field { flex-wrap: wrap; }
   .country-picker { width: 100%; flex: 1 1 100%; }

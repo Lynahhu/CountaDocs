@@ -12,6 +12,17 @@ Open [http://localhost:3000](http://localhost:3000) with your browser to see the
 
 You can start editing the page by modifying `src/app/page.tsx` (or `app/page.tsx`). The page auto-updates as you edit the file.
 
+## Local production build
+
+Use the project scripts to build and start the production app:
+
+```bash
+npm run build
+npm start
+```
+
+Development and production builds use separate output directories. If you rebuild while `npm start` is running, the active server keeps its existing assets; restart it to serve the new build.
+
 ## Client mobile app and submission deadlines
 
 The client app is in `client-app/` and uses Expo, Supabase Auth, Supabase Storage and Expo Push Notifications.
