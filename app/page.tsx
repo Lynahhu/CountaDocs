@@ -824,7 +824,7 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
   fr: {
     "Main navigation": "Navigation principale", WORKSPACE: "ESPACE DE TRAVAIL", Dashboard: "Tableau de bord", Clients: "Clients", Messages: "Messages",
     Home: "Accueil", Support: "Assistance", Contact: "Contact", "Secondary navigation": "Navigation secondaire",
-    Templates: "Modèles", Settings: "Paramètres", "Free plan": "Forfait gratuit", "Free Plan": "Forfait gratuit", "Starter Plan": "Forfait Starter", "Pro Plan": "Forfait Pro", "Starter Plan (demo)": "Forfait Starter (démo)", "Pro Plan (demo)": "Forfait Pro (démo)", "4 of 10 client spaces used": "4 espaces clients sur 10 utilisés",
+    Templates: "Modèles", Settings: "Paramètres", "Free plan": "Forfait gratuit", "Free Plan": "Forfait gratuit", "Starter Plan": "Forfait Starter", "Pro Plan": "Forfait Pro", "4 of 10 client spaces used": "4 espaces clients sur 10 utilisés",
     "Manage plan": "Gérer l’offre", "Choose Starter": "Choisir Starter", "Free trial": "Essai gratuit", "Demo trial": "Essai démo", "Demo preview — no payment or paid access": "Aperçu démo — sans paiement ni accès payant", "Demo trial ended. Choose a plan to continue.": "L’essai démo est terminé. Choisissez une offre pour continuer.", "day left": "jour restant", "days left": "jours restants", "Your 7-day free trial has ended. Choose a plan to continue.": "Votre essai gratuit de 7 jours est terminé. Choisissez une offre pour continuer.", "Workspace owner": "Responsable de l’espace", Workspace: "Espace de travail", "client spaces used": "espaces clients utilisés",
     "Search clients...": "Rechercher des clients...", Search: "Rechercher", Notifications: "Notifications", "Mark all as read": "Tout marquer comme lu",
     Filters: "Filtres",
@@ -1190,7 +1190,7 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
   ar: {
     "Main navigation": "التنقل الرئيسي", WORKSPACE: "مساحة العمل", Dashboard: "لوحة التحكم", Clients: "العملاء", Messages: "الرسائل",
     Home: "الرئيسية", Support: "الدعم", Contact: "اتصل بنا", "Secondary navigation": "التنقل الثانوي",
-    Templates: "القوالب", Settings: "الإعدادات", "Free plan": "الخطة المجانية", "Free Plan": "الخطة المجانية", "Starter Plan": "الخطة الأساسية", "Pro Plan": "الخطة الاحترافية", "Starter Plan (demo)": "الخطة الأساسية (تجريبي)", "Pro Plan (demo)": "الخطة الاحترافية (تجريبي)", "4 of 10 client spaces used": "تم استخدام 4 من أصل 10 مساحات للعملاء",
+    Templates: "القوالب", Settings: "الإعدادات", "Free plan": "الخطة المجانية", "Free Plan": "الخطة المجانية", "Starter Plan": "الخطة الأساسية", "Pro Plan": "الخطة الاحترافية", "4 of 10 client spaces used": "تم استخدام 4 من أصل 10 مساحات للعملاء",
     "Manage plan": "إدارة الخطة", "Choose Starter": "اختيار الخطة الأساسية", "Free trial": "تجربة مجانية", "Demo trial": "تجربة تجريبية", "Demo preview — no payment or paid access": "معاينة تجريبية — دون دفع أو صلاحيات مدفوعة", "Demo trial ended. Choose a plan to continue.": "انتهت التجربة التوضيحية. اختر خطة للمتابعة.", "day left": "يوم متبقٍ", "days left": "أيام متبقية", "Your 7-day free trial has ended. Choose a plan to continue.": "انتهت تجربتك المجانية لمدة 7 أيام. اختر خطة للمتابعة.", "Workspace owner": "مدير مساحة العمل", Workspace: "مساحة العمل", "client spaces used": "مساحات عمل العملاء المستخدمة",
     "Search clients...": "ابحث عن العملاء...", Search: "بحث", Notifications: "الإشعارات", "Mark all as read": "تحديد الكل كمقروء",
     Filters: "تصفية",
@@ -6302,7 +6302,7 @@ export default function Home() {
               <div className="plan-icon"><Icon name="file" size={16} /></div>
               <strong>
                 {demoPlanPreview
-                  ? t(demoPlanPreview.plan === "pro" ? "Pro Plan (demo)" : "Starter Plan (demo)")
+                  ? t(demoPlanPreview.plan === "pro" ? "Pro Plan" : "Starter Plan")
                   : workspacePlanLoading
                     ? t(awaitingPlanVerification ? "Verifying payment…" : "Loading plan…")
                     : workspacePlanUnavailable
