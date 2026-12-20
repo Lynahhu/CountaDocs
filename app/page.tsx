@@ -19,6 +19,7 @@ import {
 import {
   getSubscriptionAmountEur,
   getSubscriptionAmountUsd,
+  STARTER_TRIAL_DURATION_MS,
   SUBSCRIPTION_PLAN_PRICES_DZD,
   type SubscriptionBillingCycle,
   type SubscriptionPlanId,
@@ -40,10 +41,21 @@ type BillingCycle = SubscriptionBillingCycle;
 type DisplayCurrency = "DZD" | "USD" | "EUR";
 type Greeting = "Good morning" | "Good afternoon" | "Good evening";
 type PlanId = SubscriptionPlanId;
+type DemoPlanPreview = { plan: PlanId; expiresAt: string | null };
 const otpResendCooldownSeconds = 60;
 const otpStateStorageKey = "countadocs-auth-otp-state";
 const accountantAuthHandoffKey = "countadocs-accountant-auth-complete";
 type AuthWorkspace = { managerId?: unknown; role?: unknown };
+
+function createDemoPlanPreview(plan: PlanId): DemoPlanPreview {
+  const startedAt = Date.now();
+  return {
+    plan,
+    expiresAt: plan === "starter"
+      ? new Date(startedAt + STARTER_TRIAL_DURATION_MS).toISOString()
+      : null,
+  };
+}
 
 function clearStoredAccountantWorkspace() {
   try {
@@ -812,8 +824,8 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
   fr: {
     "Main navigation": "Navigation principale", WORKSPACE: "ESPACE DE TRAVAIL", Dashboard: "Tableau de bord", Clients: "Clients", Messages: "Messages",
     Home: "Accueil", Support: "Assistance", Contact: "Contact", "Secondary navigation": "Navigation secondaire",
-    Templates: "Modèles", Settings: "Paramètres", "Free plan": "Forfait gratuit", "Free Plan": "Forfait gratuit", "Starter Plan": "Forfait Starter", "Pro Plan": "Forfait Pro", "4 of 10 client spaces used": "4 espaces clients sur 10 utilisés",
-    "Manage plan": "Gérer l’offre", "Workspace owner": "Responsable de l’espace", Workspace: "Espace de travail", "client spaces used": "espaces clients utilisés",
+    Templates: "Modèles", Settings: "Paramètres", "Free plan": "Forfait gratuit", "Free Plan": "Forfait gratuit", "Starter Plan": "Forfait Starter", "Pro Plan": "Forfait Pro", "Starter Plan (demo)": "Forfait Starter (démo)", "Pro Plan (demo)": "Forfait Pro (démo)", "4 of 10 client spaces used": "4 espaces clients sur 10 utilisés",
+    "Manage plan": "Gérer l’offre", "Choose Starter": "Choisir Starter", "Free trial": "Essai gratuit", "Demo trial": "Essai démo", "Demo preview — no payment or paid access": "Aperçu démo — sans paiement ni accès payant", "Demo trial ended. Choose a plan to continue.": "L’essai démo est terminé. Choisissez une offre pour continuer.", "day left": "jour restant", "days left": "jours restants", "Your 7-day free trial has ended. Choose a plan to continue.": "Votre essai gratuit de 7 jours est terminé. Choisissez une offre pour continuer.", "Workspace owner": "Responsable de l’espace", Workspace: "Espace de travail", "client spaces used": "espaces clients utilisés",
     "Search clients...": "Rechercher des clients...", Search: "Rechercher", Notifications: "Notifications", "Mark all as read": "Tout marquer comme lu",
     Filters: "Filtres",
     Documents: "Documents", "Browse and manage files shared by your clients.": "Parcourez et gérez les fichiers partagés par vos clients.",
@@ -1178,8 +1190,8 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
   ar: {
     "Main navigation": "التنقل الرئيسي", WORKSPACE: "مساحة العمل", Dashboard: "لوحة التحكم", Clients: "العملاء", Messages: "الرسائل",
     Home: "الرئيسية", Support: "الدعم", Contact: "اتصل بنا", "Secondary navigation": "التنقل الثانوي",
-    Templates: "القوالب", Settings: "الإعدادات", "Free plan": "الخطة المجانية", "Free Plan": "الخطة المجانية", "Starter Plan": "الخطة الأساسية", "Pro Plan": "الخطة الاحترافية", "4 of 10 client spaces used": "تم استخدام 4 من أصل 10 مساحات للعملاء",
-    "Manage plan": "إدارة الخطة", "Workspace owner": "مدير مساحة العمل", Workspace: "مساحة العمل", "client spaces used": "مساحات عمل العملاء المستخدمة",
+    Templates: "القوالب", Settings: "الإعدادات", "Free plan": "الخطة المجانية", "Free Plan": "الخطة المجانية", "Starter Plan": "الخطة الأساسية", "Pro Plan": "الخطة الاحترافية", "Starter Plan (demo)": "الخطة الأساسية (تجريبي)", "Pro Plan (demo)": "الخطة الاحترافية (تجريبي)", "4 of 10 client spaces used": "تم استخدام 4 من أصل 10 مساحات للعملاء",
+    "Manage plan": "إدارة الخطة", "Choose Starter": "اختيار الخطة الأساسية", "Free trial": "تجربة مجانية", "Demo trial": "تجربة تجريبية", "Demo preview — no payment or paid access": "معاينة تجريبية — دون دفع أو صلاحيات مدفوعة", "Demo trial ended. Choose a plan to continue.": "انتهت التجربة التوضيحية. اختر خطة للمتابعة.", "day left": "يوم متبقٍ", "days left": "أيام متبقية", "Your 7-day free trial has ended. Choose a plan to continue.": "انتهت تجربتك المجانية لمدة 7 أيام. اختر خطة للمتابعة.", "Workspace owner": "مدير مساحة العمل", Workspace: "مساحة العمل", "client spaces used": "مساحات عمل العملاء المستخدمة",
     "Search clients...": "ابحث عن العملاء...", Search: "بحث", Notifications: "الإشعارات", "Mark all as read": "تحديد الكل كمقروء",
     Filters: "تصفية",
     Documents: "المستندات", "Browse and manage files shared by your clients.": "تصفح الملفات التي يشاركها عملاؤك وأدرها.",
@@ -1711,6 +1723,7 @@ export default function Home() {
   const [billingCycle, setBillingCycle] = useState<BillingCycle>("monthly");
   const [displayCurrency, setDisplayCurrency] = useState<DisplayCurrency>("DZD");
   const [selectedPlan, setSelectedPlan] = useState<PlanId>("starter");
+  const [trialRegistration, setTrialRegistration] = useState(false);
   const [authRole, setAuthRole] = useState<"manager" | "accountant">(() => {
     if (typeof window === "undefined") return "manager";
     const search = new URLSearchParams(window.location.search);
@@ -1745,9 +1758,16 @@ export default function Home() {
   const verifiedAccessTokenRef = useRef<string | null>(null);
   const [authUser, setAuthUser] = useState<User | null>(null);
   const [workspacePlan, setWorkspacePlan] = useState<PlanId | "free">("free");
+  const [demoPlanPreview, setDemoPlanPreview] = useState<DemoPlanPreview | null>(null);
+  const [demoTrialExpired, setDemoTrialExpired] = useState(false);
+  const [workspacePlanExpiresAt, setWorkspacePlanExpiresAt] = useState<string | null>(null);
+  const [workspacePlanIsTrial, setWorkspacePlanIsTrial] = useState(false);
+  const [workspaceTrialExpired, setWorkspaceTrialExpired] = useState(false);
+  const [workspaceTrialClock, setWorkspaceTrialClock] = useState<number | null>(null);
   const [workspacePlanLoading, setWorkspacePlanLoading] = useState(false);
   const [workspacePlanUnavailable, setWorkspacePlanUnavailable] = useState(false);
   const [awaitingPlanVerification, setAwaitingPlanVerification] = useState(false);
+  const [planRefreshVersion, setPlanRefreshVersion] = useState(0);
   const authUserIdRef = useRef<string | null>(null);
   const locale = useLocale();
   const [greeting, setGreeting] = useState<Greeting>("Good morning");
@@ -2332,6 +2352,9 @@ export default function Home() {
       authUserIdRef.current = nextUserId;
       if (userChanged) {
         setWorkspacePlan("free");
+        setWorkspacePlanExpiresAt(null);
+        setWorkspacePlanIsTrial(false);
+        setWorkspaceTrialExpired(false);
         setWorkspacePlanLoading(Boolean(nextUser));
         setWorkspacePlanUnavailable(false);
         setWorkspaceNotifications([]);
@@ -2822,6 +2845,17 @@ export default function Home() {
     let disposed = false;
     let attempts = 0;
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    let expiryTimer: ReturnType<typeof setTimeout> | undefined;
+
+    function scheduleExpiryRefresh(expiresAt: unknown) {
+      if (typeof expiresAt !== "string") return;
+      const expiry = Date.parse(expiresAt);
+      if (!Number.isFinite(expiry)) return;
+      const delay = Math.max(1000, expiry - Date.now() + 100);
+      expiryTimer = setTimeout(() => {
+        if (!disposed) void loadPlan();
+      }, delay);
+    }
 
     function retryPlanVerification() {
       if (attempts < 12) {
@@ -2868,7 +2902,8 @@ export default function Home() {
           retryPlanVerification();
           return;
         }
-        const claimData: { plan?: unknown; error?: unknown } | null = await claimResponse.json().catch(() => null);
+        const claimData: { plan?: unknown; expiresAt?: unknown; isTrial?: unknown; error?: unknown } | null =
+          await claimResponse.json().catch(() => null);
         if (disposed) return;
 
         if (claimResponse.status === 202) {
@@ -2883,6 +2918,10 @@ export default function Home() {
             setWorkspaceRealtimeError("");
           }
           setWorkspacePlan(claimData.plan);
+          setWorkspacePlanExpiresAt(typeof claimData.expiresAt === "string" ? claimData.expiresAt : null);
+          setWorkspacePlanIsTrial(claimData.isTrial === true);
+          setWorkspaceTrialExpired(false);
+          scheduleExpiryRefresh(claimData.expiresAt);
           setWorkspacePlanUnavailable(false);
           setWorkspacePlanLoading(false);
           setAwaitingPlanVerification(false);
@@ -2909,7 +2948,13 @@ export default function Home() {
         setWorkspacePlanLoading(false);
         return;
       }
-      const planData: { plan?: unknown; error?: unknown } | null = await planResponse.json().catch(() => null);
+      const planData: {
+        plan?: unknown;
+        expiresAt?: unknown;
+        isTrial?: unknown;
+        trialExpired?: unknown;
+        error?: unknown;
+      } | null = await planResponse.json().catch(() => null);
       if (disposed) return;
 
       if (!planResponse.ok) {
@@ -2926,6 +2971,10 @@ export default function Home() {
           setWorkspaceRealtimeError("");
         }
         setWorkspacePlan(planData.plan);
+        setWorkspacePlanExpiresAt(typeof planData.expiresAt === "string" ? planData.expiresAt : null);
+        setWorkspacePlanIsTrial(planData.isTrial === true);
+        setWorkspaceTrialExpired(false);
+        scheduleExpiryRefresh(planData.expiresAt);
         setWorkspacePlanLoading(false);
         setAwaitingPlanVerification(false);
         return;
@@ -2937,6 +2986,9 @@ export default function Home() {
       }
 
       setWorkspacePlan("free");
+      setWorkspacePlanExpiresAt(null);
+      setWorkspacePlanIsTrial(false);
+      setWorkspaceTrialExpired(planData?.trialExpired === true);
       setWorkspaceNotifications([]);
       setWorkspaceNotificationError("");
       setWorkspaceRealtimeError("");
@@ -2945,11 +2997,44 @@ export default function Home() {
     }
 
     void loadPlan();
+    const refreshPlanOnReturn = () => {
+      if (document.visibilityState === "visible") setPlanRefreshVersion((version) => version + 1);
+    };
+    window.addEventListener("focus", refreshPlanOnReturn);
+    window.addEventListener("pageshow", refreshPlanOnReturn);
+    document.addEventListener("visibilitychange", refreshPlanOnReturn);
     return () => {
       disposed = true;
       if (retryTimer) clearTimeout(retryTimer);
+      if (expiryTimer) clearTimeout(expiryTimer);
+      window.removeEventListener("focus", refreshPlanOnReturn);
+      window.removeEventListener("pageshow", refreshPlanOnReturn);
+      document.removeEventListener("visibilitychange", refreshPlanOnReturn);
     };
-  }, [authUser, awaitingPlanVerification]);
+  }, [authUser, awaitingPlanVerification, planRefreshVersion]);
+
+  useEffect(() => {
+    const expiresAt = demoPlanPreview?.expiresAt
+      ?? (workspacePlanIsTrial ? workspacePlanExpiresAt : null);
+    if (!expiresAt) return;
+    const updateTrialClock = () => setWorkspaceTrialClock(Date.now());
+    updateTrialClock();
+    const timer = window.setInterval(updateTrialClock, 60_000);
+    return () => window.clearInterval(timer);
+  }, [demoPlanPreview?.expiresAt, workspacePlanExpiresAt, workspacePlanIsTrial]);
+
+  useEffect(() => {
+    if (!demoPlanPreview?.expiresAt) return;
+    const expiresAt = Date.parse(demoPlanPreview.expiresAt);
+    if (!Number.isFinite(expiresAt)) return;
+    const timer = window.setTimeout(() => {
+      setDemoPlanPreview((current) =>
+        current?.expiresAt === demoPlanPreview.expiresAt ? null : current
+      );
+      setDemoTrialExpired(true);
+    }, Math.max(0, expiresAt - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [demoPlanPreview?.expiresAt]);
 
   useEffect(() => {
     if (!authUser) return;
@@ -3482,7 +3567,10 @@ export default function Home() {
 
   function handleSkipPayment() {
     setCheckoutError("");
+    setTrialRegistration(false);
     if (authUser) {
+      setDemoPlanPreview(createDemoPlanPreview(selectedPlan));
+      setDemoTrialExpired(false);
       setScreen("app");
       void fetchWorkspaceCode(false);
       return;
@@ -3510,6 +3598,23 @@ export default function Home() {
       setOtpCooldown(0);
     }
     try {
+      if (trialRegistration && authIntent === "registration" && authRole === "manager") {
+        const trialResponse = await fetch("/api/subscription/trial", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ email }),
+          signal: AbortSignal.timeout(30_000),
+        });
+        const trialResult = await trialResponse.json() as { error?: unknown };
+        if (requestSequence !== otpRequestSequenceRef.current) return;
+        if (!trialResponse.ok) {
+          setAuthNotice(typeof trialResult.error === "string"
+            ? trialResult.error
+            : t("Could not start the free trial. Please try again."));
+          return;
+        }
+      }
+
       const response = await fetch("/api/auth/request-code", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -3592,6 +3697,7 @@ export default function Home() {
         error?: unknown;
         accessToken?: unknown;
         role?: unknown;
+        subscriptionClaimRequired?: unknown;
         workspaces?: Array<{ managerId?: unknown; role?: unknown }>;
       };
       if (!response.ok || typeof result.accessToken !== "string") {
@@ -3634,6 +3740,7 @@ export default function Home() {
       }
       if (hasManagerAccess) {
         clearPersistedOtpState();
+        if (result.subscriptionClaimRequired === true) setAwaitingPlanVerification(true);
         verifiedAccessTokenRef.current = result.accessToken;
         await setServerManagedSession(supabase, result.accessToken);
         const sessionResult = await supabase.auth.getSession();
@@ -3706,6 +3813,8 @@ export default function Home() {
         return;
       }
       setSettingsNotice("");
+      setDemoPlanPreview(null);
+      setDemoTrialExpired(false);
       setWorkspaceCode("");
       setQrDataUrl("");
       setPublicWorkspaceId("WS-00001");
@@ -5164,6 +5273,8 @@ export default function Home() {
         await response.json().catch(() => ({}));
       const redirectUrl = data.checkoutUrl ?? data.checkout_url ?? data.url;
       if (response.ok && redirectUrl) {
+        setDemoPlanPreview(null);
+        setDemoTrialExpired(false);
         window.location.assign(redirectUrl);
         return;
       }
@@ -5314,11 +5425,33 @@ export default function Home() {
                   return (
                     <article className={`plan-card${isPro ? " plan-card-featured" : ""}`} key={plan.id}>
                       {isPro && <div className="plan-ribbon">{t("Best value")}</div>}
-                      <div className="plan-card-title"><div><span className="plan-tier">{t(plan.id === "pro" ? "Pro" : "Starter")}</span><h2>{t(isPro ? "For growing practices" : "For independent practices")}</h2></div>{!isPro && <span className="trial-tag">{t("7-day free trial")}</span>}</div>
+                      <div className="plan-card-title"><div><span className="plan-tier">{t(plan.id === "pro" ? "Pro" : "Starter")}</span><h2>{t(isPro ? "For growing practices" : "For independent practices")}</h2></div>{!isPro && !authUser && <span className="trial-tag">{t("7-day free trial")}</span>}</div>
                       <div className="plan-price"><strong>{formatDisplayPrice(plan.id, billingCycle)}</strong><span>/{t(billingCycle === "monthly" ? "per month" : "per year")}</span></div>
                       {billingCycle === "yearly" && <p className="plan-saving">{t("Save 17%")} · {t("Billed annually")}</p>}
                       <ul className="plan-features">{plan.features.map((feature) => <li key={feature}><Icon name="check" size={16} />{t(feature)}</li>)}</ul>
-                      <button className={isPro ? "plan-secondary-cta" : "plan-primary-cta"} onClick={() => { setSelectedPlan(plan.id); setScreen("checkout"); }} type="button">{t(isPro ? "Choose Pro" : "Start free trial")}<Icon name="chevron" size={15} /></button>
+                      <button
+                        className={isPro ? "plan-secondary-cta" : "plan-primary-cta"}
+                        onClick={() => {
+                          setSelectedPlan(plan.id);
+                          if (plan.id === "starter" && !authUser) {
+                            setTrialRegistration(true);
+                            setAuthRole("manager");
+                            setAuthIntent("registration");
+                            clearPersistedOtpState();
+                            setOtpSent(false);
+                            setOtpCode("");
+                            setAuthNotice("");
+                            setScreen("auth");
+                          } else {
+                            setTrialRegistration(false);
+                            setScreen("checkout");
+                          }
+                        }}
+                        type="button"
+                      >
+                        {t(isPro ? "Choose Pro" : authUser ? "Choose Starter" : "Start free trial")}
+                        <Icon name="chevron" size={15} />
+                      </button>
                     </article>
                   );
                 })}
@@ -5852,7 +5985,6 @@ export default function Home() {
                       <small>/{t(billingCycle === "monthly" ? "per month" : "per year")}</small>
                     </strong>
                   </div>
-                  {selectedPlan === "starter" && <span className="summary-trial">{t("7-day free trial")}</span>}
                   <ul className="summary-features">
                     {activePlan.features.map((feature) => (
                       <li key={feature}><Icon name="check" size={14} />{t(feature)}</li>
@@ -6169,15 +6301,38 @@ export default function Home() {
             <div className="sidebar-plan-heading">
               <div className="plan-icon"><Icon name="file" size={16} /></div>
               <strong>
-                {workspacePlanLoading
-                  ? t(awaitingPlanVerification ? "Verifying payment…" : "Loading plan…")
-                  : workspacePlanUnavailable
-                    ? t("Plan unavailable")
-                    : t(workspacePlan === "pro" ? "Pro Plan" : workspacePlan === "starter" ? "Starter Plan" : "Free Plan")}
+                {demoPlanPreview
+                  ? t(demoPlanPreview.plan === "pro" ? "Pro Plan (demo)" : "Starter Plan (demo)")
+                  : workspacePlanLoading
+                    ? t(awaitingPlanVerification ? "Verifying payment…" : "Loading plan…")
+                    : workspacePlanUnavailable
+                      ? t("Plan unavailable")
+                      : t(workspacePlan === "pro" ? "Pro Plan" : workspacePlan === "starter" ? "Starter Plan" : "Free Plan")}
               </strong>
             </div>
-            {workspacePlanUnavailable && (
+            {demoPlanPreview && (
+              <span role="status">{t("Demo preview — no payment or paid access")}</span>
+            )}
+            {demoPlanPreview?.plan === "starter" && demoPlanPreview.expiresAt && workspaceTrialClock !== null && Number.isFinite(Date.parse(demoPlanPreview.expiresAt)) && (
+              <span role="status">
+                {t("Demo trial")}: {Math.max(0, Math.ceil((Date.parse(demoPlanPreview.expiresAt) - workspaceTrialClock) / 86_400_000))}{" "}
+                {t(Math.ceil((Date.parse(demoPlanPreview.expiresAt) - workspaceTrialClock) / 86_400_000) === 1 ? "day left" : "days left")}
+              </span>
+            )}
+            {!demoPlanPreview && workspacePlanUnavailable && (
               <span role="status">{t("Could not load your plan. Please refresh or contact support.")}</span>
+            )}
+            {!demoPlanPreview && workspacePlanIsTrial && workspacePlanExpiresAt && workspaceTrialClock !== null && Number.isFinite(Date.parse(workspacePlanExpiresAt)) && (
+              <span role="status">
+                {t("Free trial")}: {Math.max(0, Math.ceil((Date.parse(workspacePlanExpiresAt) - workspaceTrialClock) / 86_400_000))}{" "}
+                {t(Math.ceil((Date.parse(workspacePlanExpiresAt) - workspaceTrialClock) / 86_400_000) === 1 ? "day left" : "days left")}
+              </span>
+            )}
+            {demoTrialExpired && !demoPlanPreview && workspacePlan === "free" && (
+              <span role="status">{t("Demo trial ended. Choose a plan to continue.")}</span>
+            )}
+            {workspaceTrialExpired && (
+              <span role="status">{t("Your 7-day free trial has ended. Choose a plan to continue.")}</span>
             )}
             <span>{clients.length} / 10 {t("client spaces used")}</span>
             <div className="plan-track"><span style={{ width: `${Math.min(clients.length / 10 * 100, 100)}%` }} /></div>
@@ -7088,9 +7243,11 @@ export default function Home() {
                               )}
                             </div>
                             <span className="directory-company">{client.company}</span>
-                            <span className="directory-email">{client.email}</span>
-                            <span className="directory-phone">{client.phone}</span>
                           </div>
+                        </div>
+                        <div className="directory-contact">
+                          <span className="directory-email">{client.email}</span>
+                          <span className="directory-phone">{client.phone}</span>
                         </div>
                       </div>
 

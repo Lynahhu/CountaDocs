@@ -1641,7 +1641,6 @@ export default function WorkspaceTeam({
           role === "accountant" ? (
             <AccountantDocumentsView
               accountantDocuments={accountantDocuments}
-              accountantName={accountantProfile.fullName}
               clientDocuments={clientDocuments}
               clientRequests={clientRequests}
               documentTypes={accountantDocumentTypes}

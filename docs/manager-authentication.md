@@ -12,12 +12,15 @@
    - `supabase/migrations/20261215000000_secure_roles_memberships_and_subscriptions.sql`
    - `supabase/migrations/20261216000000_accountant_push_notifications.sql`
    - `supabase/migrations/20261217000000_accountant_targeted_invitations.sql`
+   - `supabase/migrations/20261224000000_manager_starter_trials.sql`
    The earlier client and messaging migrations, including `20261210000000_complete_multitenant_messaging.sql`, must already be applied before the Manager/Accountant migrations. Apply each migration once. The manager-email migration is tailored to the hosted database's integer client IDs; do not rerun older baseline migrations against the hosted database without checking its actual schema.
 2. Set `SUPABASE_SERVICE_ROLE_KEY` and `COUNTADOCS_BOOTSTRAP_ADMIN_EMAIL` as server-only website environment variables. Never expose them with a `NEXT_PUBLIC_` prefix or in the phone app.
 3. Sign in once using the bootstrap email. If no platform administrator exists, its first code request adds that address as the initial platform administrator. This still works even if manager accounts have already signed up. Remove `COUNTADOCS_BOOTSTRAP_ADMIN_EMAIL` after this bootstrap.
 4. Platform administrators are provisioned separately from Manager and Accountant accounts and cannot access manager business data. Managers sign in at `/` and retain the existing dashboard and business operations.
 5. New Manager registration requires a verified checkout claim. After the existing six-digit email verification, users entering Accountant mode see the workspace QR/code verification step before the Accountant workspace. A valid Manager invitation adds or confirms only the membership assigned to that verified email. Each manager's records remain isolated by their Supabase user ID; platform administrator privileges remain separately configured.
 6. In Supabase **Authentication → Hooks → Custom Access Token Hook**, enable `public.restrict_manager_email_access`. The hook marks verified email sign-ins as manager sessions and prevents removed or revoked accounts from refreshing an existing session. Platform administrators remain separately configured; password authentication for client accounts remains separate.
+
+The Starter free trial begins when a new Manager requests the signup code and lasts exactly seven days. It does not auto-renew or charge a payment method; after expiry, the workspace returns to Free until the Manager completes a paid checkout. Each email can start one Starter trial.
 
 The first administrator is provisioned from the server environment. The manager email table is now an account/session registry, not a sign-up allowlist; manager email addresses are not stored in source code.
 

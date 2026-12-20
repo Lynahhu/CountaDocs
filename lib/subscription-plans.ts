@@ -1,5 +1,6 @@
 export type SubscriptionPlanId = "starter" | "pro";
 export type SubscriptionBillingCycle = "monthly" | "yearly";
+export const STARTER_TRIAL_DURATION_MS = 7 * 24 * 60 * 60 * 1000;
 
 export const SUBSCRIPTION_PLAN_PRICES_DZD: Record<
   SubscriptionPlanId,

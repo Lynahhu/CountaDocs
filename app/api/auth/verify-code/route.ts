@@ -100,6 +100,7 @@ export async function POST(request: Request) {
 
   let role: "manager" | "accountant" | "platform_admin" =
     currentAccess.role ?? registrationRole ?? "accountant";
+  const subscriptionClaimRequired = !currentAccess.role && role === "manager";
   if (!currentAccess.role && role !== "platform_admin") {
     let checkoutTokenHash: string | null = null;
     if (role === "manager") {
@@ -164,6 +165,7 @@ export async function POST(request: Request) {
       roles: accountAccess.roles,
       workspaces: accountAccess.workspaces,
       workspaceManagerId: accountAccess.workspaceManagerId,
+      subscriptionClaimRequired,
     },
     { headers: { "Cache-Control": "no-store" } },
   );

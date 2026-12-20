@@ -96,7 +96,7 @@ export async function POST(request: Request) {
     const now = new Date().toISOString();
     const { data: existingRecord, error: lookupError } = await adminClient
       .from("workspace_subscriptions")
-      .select("email, manager_id, plan, is_active, expires_at")
+      .select("email, manager_id, plan, is_active, is_trial, expires_at")
       .eq("claim_token_hash", tokenHash)
       .maybeSingle();
 
@@ -152,6 +152,7 @@ export async function POST(request: Request) {
       claimed: true,
       plan: claimedRecord.plan,
       expiresAt: claimedRecord.expires_at,
+      isTrial: existingRecord.is_trial === true,
     }));
   } catch (error: unknown) {
     console.error("Subscription claim error:", error);

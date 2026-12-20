@@ -802,7 +802,6 @@ function AccountantDeveloperPreview({
       {section === "documents" && (
         <AccountantDocumentsView
           accountantDocuments={accountantDocuments}
-          accountantName={userProfile.fullName}
           clientDocuments={clientDocuments}
           clientRequests={clientRequests}
           documentTypes={documentTypes}

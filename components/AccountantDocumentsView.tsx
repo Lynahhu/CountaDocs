@@ -71,11 +71,15 @@ function formatFileSize(size: number) {
     : `${(size / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-function formatDeadline24h(isoValue: string) {
+function formatDeadline24h(
+  isoValue: string,
+  timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
+  utcOffsetLabel?: string,
+  locale?: string,
+) {
   const date = new Date(isoValue);
   if (Number.isNaN(date.getTime())) return "";
-  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
-  const parts = new Intl.DateTimeFormat(undefined, {
+  const parts = new Intl.DateTimeFormat(locale, {
     timeZone,
     year: "numeric",
     month: "short",
@@ -88,17 +92,15 @@ function formatDeadline24h(isoValue: string) {
   const part = (type: Intl.DateTimeFormatPartTypes) =>
     parts.find((item) => item.type === type)?.value ?? "";
   const offset = part("timeZoneName");
-  const utcOffset = offset === "GMT" ? "UTC+0" : offset.replace(/^GMT/u, "UTC");
+  const utcOffset = utcOffsetLabel ?? (offset === "GMT" ? "UTC+0" : offset.replace(/^GMT/u, "UTC"));
   return `${part("day")} ${part("month")} ${part("year")}, ${part("hour")}:${part("minute")} (${utcOffset})`;
 }
 
 function AccountantDeadlineTracker({
   request,
-  accountantName,
   onClose,
 }: {
   request: ConnectedClientRequest;
-  accountantName: string;
   onClose: () => void;
 }) {
   const deadlineAt = Date.parse(request.deadline_at ?? "");
@@ -130,35 +132,27 @@ function AccountantDeadlineTracker({
         className="accountant-deadline-dialog"
         role="dialog"
       >
-        <div className="modal-heading accountant-deadline-heading">
-          <div>
-            <span aria-hidden="true" className="modal-icon">
-              <svg fill="none" height="22" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" viewBox="0 0 24 24" width="22">
-                <circle cx="12" cy="12" r="9" />
-                <path d="M12 7v5l3 2" />
-              </svg>
-            </span>
-            <h2 id="accountant-deadline-title">Submission deadline</h2>
-            <p>{accountantName || "Accountant"}</p>
-          </div>
-          <button
-            aria-label="Close submission deadline tracker"
-            className="icon-button deadline-modal-close-button"
-            onClick={onClose}
-            type="button"
-          >
-            <svg aria-hidden="true" fill="none" height="18" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" viewBox="0 0 24 24" width="18">
-              <path d="m18 6-12 12M6 6l12 12" />
-            </svg>
-          </button>
-        </div>
         <DeadlineTimerPreview
           deadlineAt={deadlineAt}
-          endText={`Ends on ${formatDeadline24h(request.deadline_at ?? "")}`}
+          endText={`Due: ${formatDeadline24h(request.deadline_at ?? "", "Africa/Algiers", "UTC+1", "en-GB")}`}
+          headingId="accountant-deadline-title"
           now={now}
           onClose={onClose}
           t={(text) => text}
+          variant="accountantModal"
         />
+        <div className="accountant-deadline-footer">
+          <p>
+            <svg aria-hidden="true" fill="none" height="14" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" viewBox="0 0 24 24" width="14">
+              <rect height="11" rx="2" width="16" x="4" y="10" />
+              <path d="M8 10V7a4 4 0 0 1 8 0v3" />
+            </svg>
+            Set by manager
+          </p>
+          <div className="accountant-deadline-footer-actions">
+            <button className="cancel-button" onClick={onClose} type="button">Close</button>
+          </div>
+        </div>
       </section>
     </div>
   );
@@ -199,7 +193,6 @@ export default function AccountantDocumentsView({
   sharedDocumentRequests = [],
   clientDocuments,
   accountantDocuments,
-  accountantName,
   documentTypes,
   selectedDocumentType,
   onSelectDocumentType,
@@ -212,7 +205,6 @@ export default function AccountantDocumentsView({
   sharedDocumentRequests?: SharedDocumentRequest[];
   clientDocuments: ConnectedClientDocument[];
   accountantDocuments: ConnectedAccountantDocument[];
-  accountantName: string;
   documentTypes: DocumentTypeOption[];
   selectedDocumentType: string;
   onSelectDocumentType: (value: string) => void;
@@ -656,7 +648,6 @@ export default function AccountantDocumentsView({
       </div>
       {selectedDeadlineRequest && (
         <AccountantDeadlineTracker
-          accountantName={accountantName}
           onClose={() => setSelectedDeadlineRequest(null)}
           request={selectedDeadlineRequest}
         />

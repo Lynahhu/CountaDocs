@@ -642,6 +642,7 @@ h1, h2, h3, p { margin-top: 0; }
 .directory-copy { display: grid; min-width: 0; flex: 1; gap: 4px; }
 .directory-identity { display: flex; min-width: 0; align-items: center; gap: 8px; }
 .directory-identity-copy { display: grid; min-width: 0; align-content: center; gap: 3px; }
+.directory-contact { display: flex; min-width: 0; flex-direction: column; align-items: flex-start; margin-left: 48px; gap: 3px; }
 .directory-name-row { display: flex; min-width: 0; align-items: center; gap: 12px; }
 .directory-copy h3 { min-width: 0; flex: 1; overflow: hidden; margin: 0; color: #2b3733; line-height: 1.25; text-overflow: ellipsis; white-space: nowrap; }
 .directory-copy span, .directory-requests { color: #87918d; font-size: 13px; font-weight: 400; line-height: 1.25; }
@@ -2519,10 +2520,27 @@ a.accountant-uploaded-chip-name:hover { text-decoration: underline; }
   .accountant-upload-grid { grid-template-columns: minmax(0, 1fr); gap: 16px; }
 }
 .accountant-deadline-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: -4px 0 18px; }
-.accountant-deadline-dialog { display: grid; width: min(100%, 430px); max-height: min(90dvh, 760px); justify-items: center; gap: 16px; overflow-y: auto; padding: 24px; }
-.accountant-deadline-heading { width: 100%; align-items: center; margin-bottom: 0; }
-.accountant-deadline-heading h2 { color: #1d2939; font-size: 18px !important; }
-.accountant-deadline-heading p { color: #68716e; font-size: 12px; }
+.accountant-deadline-dialog { display: grid; width: min(100%, 548px); max-height: min(90dvh, 760px); align-content: start; gap: 18px; overflow-y: auto; padding: 26px 24px 20px; border: 1px solid #e8eeeb; border-radius: 20px; color: #1d2939; background: #fff; box-shadow: 0 24px 70px #15292330; }
+.deadline-timer-preview-accountant-modal { --deadline-timer-card-padding-block: 16px; --deadline-timer-card-padding-inline: 16px; --deadline-timer-badge-padding-block: 5px; --deadline-timer-badge-padding-inline: 14px; --deadline-timer-badge-font-size: 12px; --deadline-timer-label-font-size: 14px; --deadline-timer-column-gap: 16px; --deadline-timer-row-gap: 5px; --deadline-timer-ring-size: 80px; width: 100%; max-width: none; min-height: 0; max-height: none; flex: none; gap: 12px; overflow: visible; padding: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; }
+.deadline-timer-preview-accountant-modal .deadline-timer-preview-heading { min-height: 42px; }
+.deadline-timer-preview-accountant-modal .deadline-timer-preview-heading h3 { font-size: 28px; }
+.deadline-timer-preview-accountant-modal .deadline-timer-preview-heading .icon-button { width: 34px; height: 34px; }
+.deadline-timer-preview-accountant-modal .deadline-timer-preview-heading .icon-button svg { width: 18px; height: 18px; }
+.deadline-timer-preview-accountant-modal .deadline-timer-help { font-size: 13px; line-height: 1.5; text-align: center; }
+.deadline-timer-preview-accountant-modal .deadline-timer-card { gap: 12px; padding: 14px 16px; border-radius: 22px; }
+.deadline-timer-preview-accountant-modal .deadline-timer-ring strong { font-size: 16px; }
+.deadline-timer-preview-accountant-modal .deadline-timer-number { font-size: clamp(30px, 5vw, 40px); }
+.deadline-timer-preview-accountant-modal .deadline-timer-days { font-size: 14px; }
+.deadline-timer-preview-accountant-modal .deadline-timer-end { gap: 7px; padding-top: 2px; font-size: 13px; }
+.deadline-timer-preview-accountant-modal .deadline-timer-end svg { flex: 0 0 auto; }
+.accountant-deadline-footer { display: grid; gap: 12px; }
+.accountant-deadline-footer > p { display: flex; min-height: 40px; align-items: center; justify-content: center; gap: 7px; margin: 0; border-top: 1px solid #e3e9e6; border-bottom: 1px solid #e3e9e6; color: #69736f; font-size: 13px; }
+.accountant-deadline-footer > p svg { flex: 0 0 auto; }
+.accountant-deadline-footer-actions { display: flex; justify-content: flex-end; }
+.accountant-deadline-footer-actions .cancel-button { min-width: 72px; min-height: 40px; padding: 0 16px; font-size: 13px; }
 @media (max-width: 560px) {
-  .accountant-deadline-dialog { padding: 18px; }
+  .accountant-deadline-dialog { gap: 16px; padding: 20px 16px 16px; }
+  .deadline-timer-preview-accountant-modal { --deadline-timer-column-gap: 10px; --deadline-timer-ring-size: 68px; }
+  .deadline-timer-preview-accountant-modal .deadline-timer-preview-heading h3 { font-size: 24px; }
+  .deadline-timer-preview-accountant-modal .deadline-timer-number { font-size: clamp(26px, 8vw, 34px); }
 }
