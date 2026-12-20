@@ -351,14 +351,15 @@ h1, h2, h3, p { margin-top: 0; }
 .tab.selected::after { position: absolute; right: 0; bottom: -1px; left: 0; height: 2px; background: var(--teal); content: ""; }
 .tab-count { color: inherit; font-size: 9px; }
 .request-list, .uploads-list { padding: 0 14px; }
-.request-row { display: grid; min-height: 70px; grid-template-columns: minmax(0, 1fr) minmax(150px, 32%) 22px; align-items: center; gap: 15px; padding: 12px 6px; border-bottom: 1px solid #f0f3f2; }
+.request-row { display: grid; min-height: 70px; grid-template-columns: minmax(0, 1fr) minmax(150px, 32%) 22px; align-items: center; gap: 15px; padding: 12px 6px; border-bottom: 1px solid #a9c7b9; }
 .request-row:last-child, .upload-row:last-child { border-bottom: 0; }
-.request-main { display: flex; min-width: 0; align-items: center; gap: 8px; }
-.client-avatar { display: grid; width: 40px; height: 40px; flex: 0 0 auto; align-self: center; place-items: center; border-radius: 50%; color: #fff; background: var(--avatar-teal); font-size: 11px; font-weight: 750; line-height: 1; }
+.request-main { display: flex; min-width: 0; flex-direction: column; align-items: stretch; gap: 3px; }
+.request-identity { display: flex; min-width: 0; align-items: center; gap: 8px; }
+.client-avatar { display: grid; width: 40px; height: 40px; flex: 0 0 auto; place-items: center; border-radius: 50%; color: #fff; background: var(--avatar-teal); font-size: 11px; font-weight: 750; line-height: 1; }
 .avatar-blue { color: #fff; background: var(--avatar-blue); }
 .avatar-violet { color: #fff; background: var(--avatar-violet); }
 .avatar-amber { color: #fff; background: var(--avatar-amber); }
-.request-copy { display: grid; min-width: 0; align-content: center; gap: 3px; }
+.request-copy { display: grid; min-width: 0; flex: 1; align-content: center; gap: 3px; }
 .request-copy h3 { line-height: 1.25; }
 .request-copy h3, .directory-copy h3 { color: #2b3733; }
 .request-copy h3 { overflow: hidden; margin: 0; text-overflow: ellipsis; white-space: nowrap; }
@@ -372,6 +373,7 @@ h1, h2, h3, p { margin-top: 0; }
 .status-dot.overdue { background: #b42318; }
 .deadline-delivery-error { display: block; margin-top: 3px; color: #a63a31; font-size: 12px; }
 .request-deadline { color: #818c88; font-size: 12px; line-height: 1.25; }
+.request-meta { display: grid; min-width: 0; margin-left: 48px; gap: 3px; }
 .request-progress { display: grid; gap: 6px; }
 .progress-label { display: flex; align-items: center; justify-content: space-between; color: #596661; font-size: 12px; }
 .progress-track { height: 5px; overflow: hidden; border-radius: 6px; background: #e8eceb; }
@@ -969,7 +971,6 @@ h1, h2, h3, p { margin-top: 0; }
   .tab { font-size: 9px; white-space: nowrap; }
   .request-list, .uploads-list { padding: 0 9px; }
   .request-row { min-height: 74px; grid-template-columns: minmax(0, 1fr) 19px; gap: 5px; padding: 12px 11px; }
-  .request-main { gap: 8px; }
   .request-copy h3 { max-width: 100%; }
   .request-status { font-size: 12px; }
   .request-progress { grid-column: 1; grid-row: 2; margin: -2px 0 2px 48px; }

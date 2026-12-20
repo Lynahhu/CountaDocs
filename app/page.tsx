@@ -6353,8 +6353,19 @@ export default function Home() {
                 <div className="request-list">
                   {filteredRequests.length ? filteredRequests.map((request, index) => (
                     <article className="request-row" key={request.id}>
-                      <div className="request-main"><div className={`client-avatar ${index % 4 === 3 ? "avatar-amber" : index % 3 === 2 ? "avatar-violet" : index % 2 === 1 ? "avatar-blue" : "avatar-teal"}`}>{profileInitials(request.client || request.detail || "C")}</div>
-                        <div className="request-copy"><h3>{request.client} <span className="request-divider">·</span> <span className="request-project-set">{t(request.service)}</span></h3>{request.detail && <span className="request-detail">{request.detail}</span>}{request.status !== "Awaiting client action" && <div className="request-status"><span className={`status-dot${request.status === "Overdue" ? " overdue" : request.status === "Documents submitted" ? " complete" : request.status === "Nudge sent" ? " reminder" : ""}`} />{t(request.status)}</div>}{request.deadlineAt && <span className="request-deadline">{t("Due")}: {formatDateTime24(request.deadlineAt, locale)}</span>}{request.deadlineNotificationError && <span className="deadline-delivery-error">{t("The deadline notification could not be sent.")}</span>}</div>
+                      <div className="request-main">
+                        <div className="request-identity">
+                          <div className={`client-avatar ${index % 4 === 3 ? "avatar-amber" : index % 3 === 2 ? "avatar-violet" : index % 2 === 1 ? "avatar-blue" : "avatar-teal"}`}>{profileInitials(request.client || request.detail || "C")}</div>
+                          <div className="request-copy">
+                            <h3>{request.client} <span className="request-divider">·</span> <span className="request-project-set">{t(request.service)}</span></h3>
+                            {request.detail && <span className="request-detail">{request.detail}</span>}
+                          </div>
+                        </div>
+                        <div className="request-meta">
+                          {request.status !== "Awaiting client action" && <div className="request-status"><span className={`status-dot${request.status === "Overdue" ? " overdue" : request.status === "Documents submitted" ? " complete" : request.status === "Nudge sent" ? " reminder" : ""}`} />{t(request.status)}</div>}
+                          {request.deadlineAt && <span className="request-deadline">{t("Due")}: {formatDateTime24(request.deadlineAt, locale)}</span>}
+                          {request.deadlineNotificationError && <span className="deadline-delivery-error">{t("The deadline notification could not be sent.")}</span>}
+                        </div>
                       </div>
                       <div className="request-progress"><div className="progress-label"><span>{request.progress}% {t("complete")}</span><button aria-label={`${t("More options for")} ${request.client}`} className="row-more" onClick={() => { setView("Clients"); setSelectedClientId(request.clientId); }} type="button"><Icon name="more" size={17} /></button></div><ProgressBar label={`${request.progress}% ${t("complete")}`} value={request.progress} /></div>
                       <button aria-label={`${t("Open")} ${request.client} ${t("request")}`} className="row-chevron" onClick={() => { setView("Clients"); setSearch(request.client); }} type="button"><Icon name="chevron" size={19} /></button>
