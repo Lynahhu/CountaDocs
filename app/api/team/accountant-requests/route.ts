@@ -63,6 +63,7 @@ export async function GET(request: Request) {
       .select("value, label, description")
       .eq("manager_id", managerId)
       .eq("is_enabled", true)
+      .neq("value", "other")
       .order("created_at", { ascending: true }),
     adminClient
       .from("clients")
@@ -159,7 +160,9 @@ export async function GET(request: Request) {
           email: profile?.email ?? "",
         };
       }),
-      documentTypes: typesResult.data ?? [],
+      documentTypes: (typesResult.data ?? []).filter((type) =>
+        type.value !== "other" && type.label.trim().toLocaleLowerCase() !== "other"
+      ),
       clients: clientsResult.data ?? [],
       requests: requestRows.map((row) => ({
         ...row,
@@ -196,6 +199,7 @@ export async function POST(request: Request) {
   if (
     (!uuidPattern.test(rawAccountantId) && !rawAccountantEmail)
     || !documentTypePattern.test(documentType)
+    || documentType === "other"
     || documentType.length > 80
     || clientId === undefined
     || deadlineAt === undefined
@@ -224,7 +228,13 @@ export async function POST(request: Request) {
     .eq("is_enabled", true)
     .maybeSingle();
   if (typeResult.error) return databaseErrorResponse("verify the selected document type for", typeResult.error);
-  if (!typeResult.data) return Response.json({ error: "That document type is not enabled in this workspace." }, { status: 400 });
+    if (
+      !typeResult.data
+      || typeResult.data.value === "other"
+      || typeResult.data.label.trim().toLocaleLowerCase() === "other"
+    ) {
+      return Response.json({ error: "That document type is not enabled in this workspace." }, { status: 400 });
+    }
 
   if (clientId) {
     const { data: client, error } = await adminClient

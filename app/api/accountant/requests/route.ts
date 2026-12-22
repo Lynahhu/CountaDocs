@@ -268,6 +268,7 @@ async function loadAccountantRequests(request: Request) {
       .select("id, document_type, label, description, status, sort_order")
       .eq("manager_id", workspaceManagerId)
       .eq("is_enabled", true)
+      .neq("document_type", "other")
       .order("sort_order", { ascending: true }),
     adminClient
       .from("accountant_document_request_assignments")
@@ -324,7 +325,11 @@ async function loadAccountantRequests(request: Request) {
 
   const assignedTypes = new Set((documentAssignmentsResult.data ?? []).map((assignment) => assignment.document_type));
   const sharedRequests = (sharedRequestsResult.data ?? [])
-    .filter((request) => assignedTypes.has(request.document_type))
+    .filter((request) =>
+      request.document_type !== "other"
+      && request.label.trim().toLocaleLowerCase() !== "other"
+      && assignedTypes.has(request.document_type)
+    )
     .map((request) => ({
     id: String(request.id),
     document_type: request.document_type,
@@ -380,7 +385,12 @@ async function loadAccountantRequests(request: Request) {
       signed_url: data.signedUrl,
     };
   }));
-  const persistedAccountantRequests = (accountantRequestsResult.data ?? []).map((request) => {
+  const persistedAccountantRequests = (accountantRequestsResult.data ?? [])
+    .filter((request) =>
+      request.document_type !== "other"
+      && request.label.trim().toLocaleLowerCase() !== "other"
+    )
+    .map((request) => {
     const client = request.client_id ? clientById.get(request.client_id) : null;
     return {
       id: request.id,
@@ -404,7 +414,12 @@ async function loadAccountantRequests(request: Request) {
   const previewAccountantRequests = isDevManagerPreview
     ? matchingClients.flatMap((client) => {
       const label = typeof client.document_set === "string" ? client.document_set.trim() : "";
-      if (!label || label.length > 120 || persistedClientIds.has(client.id)) return [];
+      if (
+        !label
+        || label.length > 120
+        || getRequestDocumentType(label) === "other"
+        || persistedClientIds.has(client.id)
+      ) return [];
       return [{
         id: getClientEmailRequestId(workspaceManagerId, user.id, client.id),
         document_type: getRequestDocumentType(label),

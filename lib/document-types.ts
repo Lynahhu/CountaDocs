@@ -16,7 +16,6 @@ export const defaultDocumentTypes: DocumentTypeOption[] = [
   { value: "tax_forms", label: "Tax Forms", description: "Tax declarations, filings, and official tax notices.", color: "violet", isDefault: true },
   { value: "payroll", label: "Payroll", description: "Employee payslips, timesheets, and social contributions.", color: "amber", isDefault: true },
   { value: "receipts", label: "Receipts", description: "Expense receipts, proof of payment, and petty cash.", color: "teal", isDefault: true },
-  { value: "other", label: "Other", description: "Additional supporting documents and miscellaneous files.", color: "blue", isDefault: true },
 ];
 
 export function createDocumentTypeValue(label: string, existing: DocumentTypeOption[]) {
@@ -46,6 +45,7 @@ export function parseDocumentTypeOptions(value: unknown): DocumentTypeOption[] |
       || typeof record.label !== "string"
       || !record.label.trim()
     ) return null;
+    if (record.value === "other" || record.label.trim().toLocaleLowerCase() === "other") continue;
     const defaultType = defaultDocumentTypes.find((option) => option.value === record.value);
     const color = record.color;
     options.push({

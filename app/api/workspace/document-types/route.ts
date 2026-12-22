@@ -34,9 +34,11 @@ function parseType(value: unknown): DocumentTypeOption | null {
   if (
     typeof record.value !== "string"
     || !typeValuePattern.test(record.value)
+    || record.value === "other"
     || record.value.length > 80
     || typeof record.label !== "string"
     || !record.label.trim()
+    || record.label.trim().toLocaleLowerCase() === "other"
     || record.label.trim().length > 40
     || (record.description !== undefined && record.description !== null
       && (typeof record.description !== "string" || record.description.length > 120))
@@ -143,7 +145,11 @@ export async function GET(request: Request) {
   const catalog = await ensureWorkspaceTypes(adminClient, workspaceManagerId!);
   if (catalog.error) return databaseErrorResponse("load", catalog.error);
   const data = (catalog.data ?? [])
-    .filter((type) => type.is_enabled)
+    .filter((type) =>
+      type.is_enabled
+      && type.value !== "other"
+      && type.label.trim().toLocaleLowerCase() !== "other"
+    )
     .map((type) => toClientType(type as StoredDocumentType));
   return Response.json(
     { data, legacyImported: catalog.legacyImported },
@@ -173,8 +179,16 @@ export async function POST(request: Request) {
   if (isLegacyImport && !Array.isArray(body.types)) {
     return Response.json({ error: "The imported document type list is invalid." }, { status: 400 });
   }
+  const legacyTypes = isLegacyImport
+    ? (body.types as unknown[]).filter((value) => {
+      if (!value || typeof value !== "object" || Array.isArray(value)) return true;
+      const record = value as Record<string, unknown>;
+      return record.value !== "other"
+        && !(typeof record.label === "string" && record.label.trim().toLocaleLowerCase() === "other");
+    })
+    : [];
   const parsedTypes = isLegacyImport
-    ? (body.types as unknown[]).map(parseType)
+    ? (legacyTypes.length > 0 ? legacyTypes : defaultDocumentTypes).map(parseType)
     : [parseType(body.type)];
   if (
     parsedTypes.some((type) => type === null)
@@ -264,7 +278,11 @@ export async function POST(request: Request) {
   const catalog = await ensureWorkspaceTypes(adminClient, workspaceManagerId!);
   if (catalog.error) return databaseErrorResponse("reload", catalog.error);
   const data = (catalog.data ?? [])
-    .filter((type) => type.is_enabled)
+    .filter((type) =>
+      type.is_enabled
+      && type.value !== "other"
+      && type.label.trim().toLocaleLowerCase() !== "other"
+    )
     .map((type) => toClientType(type as StoredDocumentType));
   return Response.json({ data }, { headers: { "Cache-Control": "no-store" } });
 }
@@ -317,7 +335,11 @@ export async function DELETE(request: Request) {
   const catalog = await ensureWorkspaceTypes(adminClient, workspaceManagerId!);
   if (catalog.error) return databaseErrorResponse("reload", catalog.error);
   const data = (catalog.data ?? [])
-    .filter((type) => type.is_enabled)
+    .filter((type) =>
+      type.is_enabled
+      && type.value !== "other"
+      && type.label.trim().toLocaleLowerCase() !== "other"
+    )
     .map((type) => toClientType(type as StoredDocumentType));
   return Response.json({ data }, { headers: { "Cache-Control": "no-store" } });
 }

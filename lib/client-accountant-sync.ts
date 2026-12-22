@@ -112,6 +112,7 @@ export async function syncClientRequestToAccountant(
   const resolvedAccountantId = target.accountantId;
   const requestId = getClientEmailRequestId(managerId, resolvedAccountantId, clientId);
   const documentType = getRequestDocumentType(label);
+  if (documentType === "other") return;
 
   const { data: existing, error: existingError } = await adminClient
     .from("accountant_document_requests")

@@ -178,6 +178,7 @@ export async function POST(request: Request) {
   if (
     typeof documentType !== "string"
     || !/^[a-z0-9]+(?:_[a-z0-9]+)*$/.test(documentType)
+    || documentType === "other"
     || documentType.length > 80
   ) {
     return Response.json({ error: "Choose a valid document type." }, { status: 400 });
@@ -195,6 +196,12 @@ export async function POST(request: Request) {
   if (requestError) return databaseErrorResponse("verify the exact document request for", requestError);
   if (!requestedDocument) {
     return Response.json({ error: "That document request is not assigned to your account." }, { status: 403 });
+  }
+  if (
+    requestedDocument.document_type === "other"
+    || requestedDocument.label.trim().toLocaleLowerCase() === "other"
+  ) {
+    return Response.json({ error: "The Other document type is no longer available." }, { status: 409 });
   }
   if (requestedDocument.status === "cancelled") {
     return Response.json({ error: "That document request has been cancelled." }, { status: 409 });

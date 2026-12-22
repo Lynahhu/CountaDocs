@@ -236,19 +236,29 @@ export default function AccountantDocumentsView({
   const [selectionTouched, setSelectionTouched] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const typeLabelByValue = new Map(documentTypes.map((type) => [type.value, type.label]));
-  const activeRequests = accountantRequests.filter((request) => request.status !== "cancelled");
+  const typeLabelByValue = new Map(
+    documentTypes
+      .filter((type) =>
+        type.value !== "other" && type.label.trim().toLocaleLowerCase() !== "other"
+      )
+      .map((type) => [type.value, type.label]),
+  );
+  const activeRequests = accountantRequests.filter((request) =>
+    request.status !== "cancelled"
+    && request.document_type !== "other"
+    && request.label.trim().toLocaleLowerCase() !== "other"
+  );
   const firstActiveRequest = activeRequests.reduce<ConnectedAccountantRequest | null>(
     (first, request) => !first || Date.parse(request.created_at) < Date.parse(first.created_at) ? request : first,
     null,
   );
-  const selectedRequest = activeRequests.find((request) => request.id === selectedRequestId)
-    ?? (!selectionTouched ? firstActiveRequest : null);
-  const selectedDocumentTypeValue = selectedDocumentType ?? selectedRequest?.document_type ?? null;
-  const selectedTypeRequests = activeRequests.filter((request) =>
-    request.document_type === selectedDocumentTypeValue
+  const documentTypeOptionsByValue = new Map(
+    documentTypes
+      .filter((type) =>
+        type.value !== "other" && type.label.trim().toLocaleLowerCase() !== "other"
+      )
+      .map((type) => [type.value, type]),
   );
-  const documentTypeOptionsByValue = new Map(documentTypes.map((type) => [type.value, type]));
   for (const request of activeRequests) {
     if (!documentTypeOptionsByValue.has(request.document_type)) {
       documentTypeOptionsByValue.set(request.document_type, {
@@ -258,6 +268,13 @@ export default function AccountantDocumentsView({
     }
   }
   const documentTypeOptions = Array.from(documentTypeOptionsByValue.values());
+  const selectedRequest = activeRequests.find((request) => request.id === selectedRequestId)
+    ?? (!selectionTouched ? firstActiveRequest : null);
+  const selectedDocumentTypeValue = selectedDocumentType ?? selectedRequest?.document_type ?? null;
+  const displayedDocumentTypeValue = selectedDocumentTypeValue ?? documentTypeOptions[0]?.value ?? null;
+  const selectedTypeRequests = activeRequests.filter((request) =>
+    request.document_type === displayedDocumentTypeValue
+  );
   const selectedDeadlineRequest = activeRequests.find((request) => request.id === selectedDeadlineRequestId) ?? null;
   const requestsWithDeadline = activeRequests.filter((request) =>
     request.deadline_at !== null && Number.isFinite(Date.parse(request.deadline_at))
@@ -352,9 +369,8 @@ export default function AccountantDocumentsView({
   function handleSelectRequest(request: ConnectedAccountantRequest) {
     if (request.status === "cancelled") return;
     setSelectionTouched(true);
-    const nextSelected = selectedRequest?.id === request.id ? null : request.id;
-    setSelectedRequestId(nextSelected);
-    setSelectedDocumentType(nextSelected ? request.document_type : null);
+    setSelectedRequestId(request.id);
+    setSelectedDocumentType(request.document_type);
   }
 
   function handleSelectDocumentType(documentType: string) {
@@ -569,16 +585,18 @@ export default function AccountantDocumentsView({
             disabled={loading || documentTypeOptions.length === 0}
             id="accountant-document-request"
             onChange={(event) => handleSelectDocumentType(event.target.value)}
-            value={selectedDocumentTypeValue ?? ""}
+            value={displayedDocumentTypeValue ?? ""}
           >
-            <option value="">
-              {documentTypeOptions.length > 0 ? "Select a type" : "No document types available"}
-            </option>
-            {documentTypeOptions.map((type) => (
-              <option key={type.value} value={type.value}>
-                {type.label}
-              </option>
-            ))}
+            {documentTypeOptions.map((type) => {
+              const label = selectedRequest?.document_type === type.value
+                ? selectedRequest.label
+                : type.label;
+              return (
+                <option key={type.value} value={type.value}>
+                  {label}
+                </option>
+              );
+            })}
           </select>
 
           <div
@@ -607,7 +625,7 @@ export default function AccountantDocumentsView({
                     ? "This type is in the Manager's workspace list, but has not been requested for your account yet."
                     : selectedDocumentTypeValue
                       ? "Select the exact matching request in the list before adding files."
-                      : "Select a requested type above before adding files."
+                      : "Choose a request from the list before adding files."
                   : "Or browse your device to upload multiple files."}
             </span>
             <label className="accountant-upload-choose-btn">
@@ -633,9 +651,7 @@ export default function AccountantDocumentsView({
           <div className="accountant-upload-info">
             <span aria-hidden="true" className="accountant-upload-info-dot">i</span>
             <span>
-              {!selectedDocumentTypeValue
-                ? "Select a document type before uploading."
-                : !selectedRequest
+              {!selectedRequest
                   ? selectedTypeRequests.length === 0
                     ? "The Manager must create a request for this type before you can upload it."
                     : "Choose the exact matching request from the list before uploading."

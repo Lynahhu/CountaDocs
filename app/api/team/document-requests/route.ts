@@ -31,6 +31,7 @@ export async function GET(request: Request) {
       .select("value, label, description, color, is_default")
       .eq("manager_id", managerId)
       .eq("is_enabled", true)
+      .neq("value", "other")
       .order("created_at", { ascending: true }),
     adminClient
       .from("accountant_document_request_assignments")
@@ -54,11 +55,15 @@ export async function GET(request: Request) {
   return Response.json({
     data: {
       accountants: memberIds.map((id) => ({ id, name: namesById.get(id) ?? "Accountant" })),
-      documentTypes: typesResult.data ?? [],
-      assignments: (assignmentsResult.data ?? []).map((assignment) => ({
-        accountantId: assignment.accountant_id,
-        documentType: assignment.document_type,
-      })),
+      documentTypes: (typesResult.data ?? []).filter((type) =>
+        type.value !== "other" && type.label.trim().toLocaleLowerCase() !== "other"
+      ),
+      assignments: (assignmentsResult.data ?? [])
+        .filter((assignment) => assignment.document_type !== "other")
+        .map((assignment) => ({
+          accountantId: assignment.accountant_id,
+          documentType: assignment.document_type,
+        })),
     },
   }, { headers: { "Cache-Control": "no-store" } });
 }
@@ -87,7 +92,7 @@ export async function PUT(request: Request) {
   if (
     !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(accountantId)
     || !Array.isArray(documentTypes)
-    || documentTypes.some((type) => typeof type !== "string" || !documentTypePattern.test(type))
+    || documentTypes.some((type) => typeof type !== "string" || type === "other" || !documentTypePattern.test(type))
     || new Set(documentTypes).size !== documentTypes.length
     || documentTypes.length > 100
   ) {
@@ -107,12 +112,15 @@ export async function PUT(request: Request) {
   if (documentTypes.length > 0) {
     const { data: enabledTypes, error: typesError } = await adminClient
       .from("workspace_document_types")
-      .select("value")
+      .select("value, label")
       .eq("manager_id", managerId)
       .eq("is_enabled", true)
       .in("value", documentTypes);
     if (typesError) return databaseErrorResponse("verify document types for", typesError);
-    if ((enabledTypes ?? []).length !== documentTypes.length) {
+    const selectableTypes = (enabledTypes ?? []).filter((type) =>
+      type.value !== "other" && type.label.trim().toLocaleLowerCase() !== "other"
+    );
+    if (selectableTypes.length !== documentTypes.length) {
       return Response.json({ error: "One or more selected document types are not enabled in this workspace." }, { status: 400 });
     }
 
