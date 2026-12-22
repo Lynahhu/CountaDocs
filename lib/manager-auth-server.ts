@@ -137,8 +137,19 @@ export async function getRequestAuthContext(
   const requestedManagerId = request.headers.get("x-workspace-id")?.trim()
     || url.searchParams.get("workspaceId")?.trim()
     || null;
+  const requestedWorkspaceRole = request.headers.get("x-workspace-role")?.trim();
+  if (
+    requestedWorkspaceRole
+    && requestedWorkspaceRole !== "manager"
+    && requestedWorkspaceRole !== "accountant"
+  ) {
+    return { response: Response.json({ error: "The requested workspace role is invalid." }, { status: 400 }) };
+  }
   const selectedWorkspace = requestedManagerId
-    ? accountAccess.workspaces.find((workspace) => workspace.managerId === requestedManagerId)
+    ? accountAccess.workspaces.find((workspace) =>
+      workspace.managerId === requestedManagerId
+      && (!requestedWorkspaceRole || workspace.role === requestedWorkspaceRole)
+    )
     : null;
   if (requestedManagerId && !selectedWorkspace) {
     return { response: Response.json({ error: "You are not a member of that workspace." }, { status: 403 }) };

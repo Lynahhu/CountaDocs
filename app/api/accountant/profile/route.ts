@@ -8,9 +8,8 @@ export async function PATCH(request: Request) {
   const authResult = await getRequestAuthContext(request);
   if ("response" in authResult) return authResult.response;
 
-  const { adminClient, user, role, roles } = authResult.context;
-  const isDevManagerPreview = process.env.NODE_ENV === "development" && roles.includes("manager");
-  if (role !== "accountant" && role !== "manager" && !isDevManagerPreview) {
+  const { adminClient, user, role } = authResult.context;
+  if (role !== "accountant") {
     return Response.json({ error: "An authorized workspace account is required." }, { status: 403 });
   }
 

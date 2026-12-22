@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import DeadlineTimerPreview from "@/components/DeadlineTimerPreview";
-import { getAccountantRequestTiming, type AccountantRequestStatus } from "@/lib/accountant-request-time";
+import type { AccountantRequestStatus } from "@/lib/accountant-request-time";
 import type { DocumentTypeOption } from "@/lib/document-types";
 
 export type ConnectedClientRequest = {
@@ -205,7 +205,6 @@ export default function AccountantDocumentsView({
   accountantDocuments,
   documentTypes,
   loading = false,
-  readOnlyPreview = false,
   requestSyncMessage,
   requestSyncWorkspaceOptions = [],
   onUploadFile,
@@ -216,7 +215,6 @@ export default function AccountantDocumentsView({
   accountantDocuments: ConnectedAccountantDocument[];
   documentTypes: DocumentTypeOption[];
   loading?: boolean;
-  readOnlyPreview?: boolean;
   requestSyncMessage?: string;
   requestSyncWorkspaceOptions?: Array<{ id: string; name: string }>;
   onUploadFile: (file: File, documentType: string, requestId: string) => Promise<void>;
@@ -232,7 +230,6 @@ export default function AccountantDocumentsView({
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [localError, setLocalError] = useState("");
   const [selectedDeadlineRequestId, setSelectedDeadlineRequestId] = useState<string | null>(null);
-  const [now, setNow] = useState(() => Date.now());
   const [selectionTouched, setSelectionTouched] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -286,13 +283,7 @@ export default function AccountantDocumentsView({
   const headerTrackerRequest = selectedRequestWithDeadline
     ?? (requestsWithDeadline.length === 1 ? requestsWithDeadline[0] : null);
 
-  useEffect(() => {
-    const intervalId = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(intervalId);
-  }, []);
-
   function addFilesToQueue(fileList: FileList | File[]) {
-    if (readOnlyPreview) return;
     if (activeRequests.length === 0) return;
     if (!selectedRequest) {
       setLocalError("Select a requested document type before adding files.");
@@ -326,7 +317,7 @@ export default function AccountantDocumentsView({
   }
 
   async function handleSubmitDocuments() {
-    if (readOnlyPreview || queuedFiles.length === 0 || submitting) return;
+    if (queuedFiles.length === 0 || submitting) return;
     setSubmitting(true);
     setLocalError("");
     setSubmittedNotice("");
@@ -400,11 +391,6 @@ export default function AccountantDocumentsView({
         <div className="accountant-upload-heading-copy">
           <h2 id="upload-requested-documents-heading">Upload Requested Documents</h2>
           <p>Select a requested document type, then upload your files to its matching request.</p>
-          {readOnlyPreview && (
-            <p className="team-muted" role="note">
-              Read-only Manager preview: these requests match your verified email. Sign in with an Accountant workspace membership to upload documents.
-            </p>
-          )}
         </div>
       </div>
 
@@ -438,9 +424,8 @@ export default function AccountantDocumentsView({
             <div className="accountant-requested-list">
               {requestRows.map(({ request, accountantDocs }) => {
                 const isSelected = selectedRequest?.id === request.id;
-                const timing = getAccountantRequestTiming(request.status, request.deadline_at, now, request.submitted_at);
-                const isSubmitted = timing.displayStatus === "Submitted";
-                const rowStatus = isSubmitted ? "Uploaded Successfully" : "Pending";
+                const isSubmitted = accountantDocs.length > 0;
+                const rowStatus = isSubmitted ? "Uploaded" : "Pending upload";
                 const statusClass = isSubmitted ? "uploaded" : "pending";
                 return (
                   <div
@@ -462,7 +447,12 @@ export default function AccountantDocumentsView({
                           <strong>{request.label}</strong>
                         </span>
                       </button>
-                      <span className={`accountant-requested-status ${statusClass}`}>
+                      <span
+                        aria-label={rowStatus}
+                        className={`accountant-requested-status ${statusClass}`}
+                        role="img"
+                        title={rowStatus}
+                      >
                         {isSubmitted ? (
                           <svg aria-hidden="true" fill="none" height="12" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.4" viewBox="0 0 24 24" width="12">
                             <polyline points="20 6 9 17 4 12" />
@@ -473,7 +463,6 @@ export default function AccountantDocumentsView({
                             <path d="M12 7v5l3 2" />
                           </svg>
                         )}
-                        {rowStatus}
                       </span>
                     </div>
 
@@ -499,17 +488,16 @@ export default function AccountantDocumentsView({
                               <span className="accountant-uploaded-chip-name">{doc.file_name}</span>
                             )}
                             <span className="accountant-uploaded-chip-size">{formatFileSize(doc.size_bytes)}</span>
-                            {!doc.accountant_request_id && (
-                              <button
-                                aria-label={`Remove ${doc.file_name}`}
-                                className="accountant-uploaded-chip-remove"
-                                disabled={deletingId === doc.id}
-                                onClick={() => void handleDeleteUploaded(doc.id)}
-                                type="button"
-                              >
-                                ×
-                              </button>
-                            )}
+                            <button
+                              aria-label={`Remove ${doc.file_name}`}
+                              className="accountant-uploaded-chip-remove"
+                              disabled={deletingId === doc.id}
+                              onClick={() => void handleDeleteUploaded(doc.id)}
+                              title={doc.accountant_request_id ? "Remove this file and allow a replacement" : undefined}
+                              type="button"
+                            >
+                              ×
+                            </button>
                           </div>
                         ))}
                       </div>
@@ -600,16 +588,16 @@ export default function AccountantDocumentsView({
           </select>
 
           <div
-            className={`accountant-upload-dropzone${dragActive ? " drag-active" : ""}${!selectedRequest || readOnlyPreview ? " disabled" : ""}`}
+            className={`accountant-upload-dropzone${dragActive ? " drag-active" : ""}${!selectedRequest ? " disabled" : ""}`}
             onDragLeave={() => setDragActive(false)}
             onDragOver={(event) => {
               event.preventDefault();
-              if (!readOnlyPreview) setDragActive(true);
+              setDragActive(true);
             }}
             onDrop={(event) => {
               event.preventDefault();
               setDragActive(false);
-              if (!readOnlyPreview) addFilesToQueue(event.dataTransfer.files);
+              addFilesToQueue(event.dataTransfer.files);
             }}
           >
             <svg aria-hidden="true" className="accountant-upload-cloud" fill="none" height="44" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.9" viewBox="0 0 24 24" width="44">
@@ -635,7 +623,7 @@ export default function AccountantDocumentsView({
               Choose Files
               <input
                 accept=".pdf,.png,.jpg,.jpeg,.webp,.heic,.csv,.xls,.xlsx,.doc,.docx,application/pdf,image/jpeg,image/png"
-                disabled={!selectedRequest || readOnlyPreview}
+                disabled={!selectedRequest}
                 multiple
                 onChange={(event) => {
                   if (event.currentTarget.files) addFilesToQueue(event.currentTarget.files);
@@ -697,7 +685,7 @@ export default function AccountantDocumentsView({
 
           <button
             className="accountant-upload-submit-btn"
-            disabled={readOnlyPreview || !selectedRequest || submitting || queuedFiles.length === 0}
+            disabled={!selectedRequest || submitting || queuedFiles.length === 0}
             onClick={() => void handleSubmitDocuments()}
             type="button"
           >

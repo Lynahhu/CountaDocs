@@ -2,7 +2,6 @@ import { createHash } from "node:crypto";
 import { getRequestAuthContext } from "@/lib/manager-auth-server";
 import {
   getOrCreateAccountantWorkspaceAccess,
-  getOrCreatePermanentWorkspaceCode,
   isMissingColumnError,
 } from "@/lib/workspace-access-server";
 import { unstable_rethrow } from "next/navigation";
@@ -44,18 +43,13 @@ async function loadAccountantRequests(request: Request) {
   const authResult = await getRequestAuthContext(request);
   if ("response" in authResult) return authResult.response;
 
-  const { adminClient, user, role, roles, workspaceManagerId, workspaces } = authResult.context;
-  const isDevManagerPreview = role === "manager"
-    && process.env.NODE_ENV === "development"
-    && roles.includes("manager")
-    && workspaceManagerId === user.id;
-  if (role !== "accountant" && !isDevManagerPreview) {
+  const { adminClient, user, role, workspaceManagerId, workspaces } = authResult.context;
+  if (role !== "accountant") {
     return Response.json({ error: "An Accountant account is required." }, { status: 403 });
   }
   const requestSync = {
     identityVerified: Boolean(user.email && user.email_confirmed_at),
     managerWorkspaceLinked: Boolean(workspaceManagerId),
-    managerPreview: isDevManagerPreview,
     matchingClientCount: 0,
     configuredRequestCount: 0,
     matchingManagerWorkspaces: [] as Array<{ id: string; name: string }>,
@@ -100,15 +94,17 @@ async function loadAccountantRequests(request: Request) {
     }, { headers: { "Cache-Control": "no-store" } });
   }
 
-  const membership = workspaces.find((workspace) => workspace.managerId === workspaceManagerId);
-  if (role === "accountant" && !isDevManagerPreview && !membership?.hasTeamAccess) {
+  const membership = workspaces.find((workspace) =>
+    workspace.managerId === workspaceManagerId && workspace.role === "accountant"
+  );
+  if (!membership?.hasTeamAccess) {
     return Response.json(
       { error: "This Accountant workspace does not have active team access." },
       { status: 402 },
     );
   }
 
-  if ((role === "accountant" || isDevManagerPreview) && user.email && user.email_confirmed_at) {
+  if (user.email && user.email_confirmed_at) {
     const normalizedEmail = user.email.trim().toLowerCase();
     const emailPattern = normalizedEmail.replace(/[\\%_]/g, "\\$&");
     const clientRequestsResult = await adminClient
@@ -289,9 +285,7 @@ async function loadAccountantRequests(request: Request) {
       .eq("accountant_id", user.id)
       .order("created_at", { ascending: false })
       .limit(200),
-    role === "accountant"
-      ? getOrCreateAccountantWorkspaceAccess(adminClient, user.id)
-      : getOrCreatePermanentWorkspaceCode(adminClient, workspaceManagerId),
+    getOrCreateAccountantWorkspaceAccess(adminClient, user.id),
   ]);
 
   if (managerResult.error) return databaseErrorResponse("load workspace info for", managerResult.error);
@@ -406,36 +400,7 @@ async function loadAccountantRequests(request: Request) {
       created_at: request.created_at,
     };
   });
-  const persistedClientIds = new Set(
-    persistedAccountantRequests
-      .map((request) => request.client_id)
-      .filter((clientId): clientId is number => typeof clientId === "number"),
-  );
-  const previewAccountantRequests = isDevManagerPreview
-    ? matchingClients.flatMap((client) => {
-      const label = typeof client.document_set === "string" ? client.document_set.trim() : "";
-      if (
-        !label
-        || label.length > 120
-        || getRequestDocumentType(label) === "other"
-        || persistedClientIds.has(client.id)
-      ) return [];
-      return [{
-        id: getClientEmailRequestId(workspaceManagerId, user.id, client.id),
-        document_type: getRequestDocumentType(label),
-        label,
-        description: null,
-        client_id: client.id,
-        client_name: client.name,
-        client_company_name: client.company_name,
-        deadline_at: client.deadline_at,
-        status: "pending" as const,
-        submitted_at: null,
-        created_at: client.created_at,
-      }];
-    })
-    : [];
-  const accountantRequests = [...persistedAccountantRequests, ...previewAccountantRequests];
+  const accountantRequests = persistedAccountantRequests;
   const clientRequests = accountantRequests.map((request) => ({
     id: request.id,
     name: request.client_name || "Workspace",
@@ -445,14 +410,6 @@ async function loadAccountantRequests(request: Request) {
     deadline_at: request.deadline_at,
   }));
 
-  const normalizedAccess = "accessCode" in workspaceAccess
-    ? workspaceAccess
-    : {
-      accessCode: workspaceAccess.code,
-      qrCode: workspaceAccess.qrCode,
-      publicWorkspaceId: workspaceAccess.publicWorkspaceId,
-    };
-
   return Response.json({
     data: {
       sharedDocumentRequests: sharedRequests,
@@ -461,7 +418,7 @@ async function loadAccountantRequests(request: Request) {
       clientDocuments: [],
       accountantDocuments: signedAccountantDocs,
       requestSync,
-      workspaceAccess: normalizedAccess,
+      workspaceAccess,
       workspaceName: managerResult.data?.name || membership?.name || "Accounting workspace",
       userProfile: {
         fullName: profileResult.data?.full_name

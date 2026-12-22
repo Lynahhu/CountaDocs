@@ -5,18 +5,11 @@ import Image from "next/image";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { ReactNode } from "react";
-import AccountantDocumentsView, {
-  type ConnectedAccountantDocument,
-  type ConnectedAccountantRequest,
-} from "@/components/AccountantDocumentsView";
-import AccountantMessagesView, { type AccountantConversationMessage } from "@/components/AccountantMessagesView";
-import AccountantSettingsView from "@/components/AccountantSettingsView";
 import WorkspaceTeam, {
   type AccountantView,
   type AccountantWorkspaceChrome,
   type TeamNotification,
 } from "@/components/WorkspaceTeam";
-import { defaultDocumentTypes, parseDocumentTypeOptions } from "@/lib/document-types";
 import {
   getServerManagedAccessToken,
   getSupabaseClient,
@@ -520,370 +513,6 @@ function AccountantWorkspaceFrame({
   );
 }
 
-function AccountantDeveloperPreview({
-  accessToken,
-  accountEmail,
-  section,
-  workspaceId,
-  signingOut,
-  onSignOut,
-  onWorkspaceChromeChange,
-}: {
-  accessToken: string;
-  accountEmail: string;
-  section: AccountantView;
-  workspaceId: string | null;
-  signingOut: boolean;
-  onSignOut: () => void;
-  onWorkspaceChromeChange: (chrome: AccountantWorkspaceChrome) => void;
-}) {
-  const [documentTypes, setDocumentTypes] = useState(defaultDocumentTypes);
-  const [accountantDocuments, setAccountantDocuments] = useState<ConnectedAccountantDocument[]>([]);
-  const [accountantRequests, setAccountantRequests] = useState<ConnectedAccountantRequest[]>([]);
-  const [readOnlyRequestPreview, setReadOnlyRequestPreview] = useState(false);
-  const [requestSyncMessage, setRequestSyncMessage] = useState("");
-  const [documentsLoading, setDocumentsLoading] = useState(true);
-  const [documentError, setDocumentError] = useState("");
-  const [publicWorkspaceId, setPublicWorkspaceId] = useState("WS-00001");
-  const [workspaceName, setWorkspaceName] = useState("Accounting workspace");
-  const [accessCode, setAccessCode] = useState("");
-  const [qrCode, setQrCode] = useState("");
-  const [userProfile, setUserProfile] = useState({
-    fullName: accountEmail.split("@")[0] || "Accountant",
-    email: accountEmail,
-    recoveryPhone: "",
-  });
-  const [notifications, setNotifications] = useState<TeamNotification[]>([]);
-  const [messages, setMessages] = useState<AccountantConversationMessage[]>([]);
-  const [messageDraft, setMessageDraft] = useState("");
-
-  const loadConnectedPreviewData = useCallback(async () => {
-    if (!accessToken || !workspaceId) {
-      setDocumentsLoading(false);
-      return;
-    }
-    const headers = {
-      Authorization: `Bearer ${accessToken}`,
-      "x-workspace-id": workspaceId,
-    };
-    const [requestsResult, typesResult] = await Promise.all([
-      fetch(`/api/accountant/requests?workspaceId=${encodeURIComponent(workspaceId)}`, {
-        cache: "no-store",
-        headers,
-      }).then(async (res) => ({ ok: res.ok, body: await res.json() })),
-      fetch(`/api/workspace/document-types?workspaceId=${encodeURIComponent(workspaceId)}`, {
-        cache: "no-store",
-        headers,
-      }).then(async (res) => ({ ok: res.ok, body: await res.json() })),
-    ]);
-
-    if (requestsResult.ok && requestsResult.body?.data) {
-      const data = requestsResult.body.data as {
-        accountantRequests?: ConnectedAccountantRequest[];
-        accountantDocuments?: ConnectedAccountantDocument[];
-        requestSync?: {
-          managerPreview: boolean;
-          matchingClientCount: number;
-          configuredRequestCount: number;
-        };
-        workspaceAccess?: { accessCode?: string; qrCode?: string; publicWorkspaceId?: string } | null;
-        workspaceName?: string;
-        userProfile?: { fullName: string; email: string; recoveryPhone: string };
-      };
-      setAccountantDocuments(data.accountantDocuments ?? []);
-      setAccountantRequests(data.accountantRequests ?? []);
-      const readOnlyPreview = Boolean(data.requestSync?.managerPreview);
-      setReadOnlyRequestPreview(readOnlyPreview);
-      const hasActiveRequests = (data.accountantRequests ?? []).some((request) => request.status !== "cancelled");
-      setRequestSyncMessage(readOnlyPreview && !hasActiveRequests
-        ? data.requestSync?.matchingClientCount === 0
-          ? "No Manager client record with this verified email was found in the selected workspace."
-          : data.requestSync?.configuredRequestCount === 0
-            ? "A matching client was found, but it does not have a document type set."
-            : "No active document request is available for this Manager preview."
-        : "");
-      if (data.workspaceAccess?.publicWorkspaceId) setPublicWorkspaceId(data.workspaceAccess.publicWorkspaceId);
-      if (data.workspaceAccess?.accessCode) setAccessCode(data.workspaceAccess.accessCode);
-      if (data.workspaceAccess?.qrCode) setQrCode(data.workspaceAccess.qrCode);
-      if (data.workspaceName) setWorkspaceName(data.workspaceName);
-      if (data.userProfile) setUserProfile(data.userProfile);
-    }
-
-    if (typesResult.ok && Array.isArray(typesResult.body?.data)) {
-      const parsedTypes = parseDocumentTypeOptions(typesResult.body.data);
-      if (parsedTypes && parsedTypes.length > 0) {
-        setDocumentTypes(parsedTypes);
-      }
-    }
-
-    const teamRes = await fetch(`/api/team?workspaceId=${encodeURIComponent(workspaceId)}`, {
-      cache: "no-store",
-      headers,
-    });
-    if (teamRes.ok) {
-      const teamJson = await teamRes.json() as {
-        data?: { messages?: AccountantConversationMessage[] };
-      };
-      if (Array.isArray(teamJson.data?.messages)) {
-        setMessages(teamJson.data.messages);
-      }
-      const notifRes = await fetch(`/api/team/notifications?workspaceId=${encodeURIComponent(workspaceId)}`, {
-        cache: "no-store",
-        headers,
-      });
-      if (notifRes.ok) {
-        const notifJson = await notifRes.json() as { data?: TeamNotification[] };
-        if (Array.isArray(notifJson.data)) setNotifications(notifJson.data);
-      }
-    }
-  }, [accessToken, workspaceId]);
-
-  useEffect(() => {
-    let active = true;
-    queueMicrotask(() => {
-      void loadConnectedPreviewData()
-        .catch((loadError: unknown) => {
-          if (active) {
-            setDocumentError(loadError instanceof Error ? loadError.message : "Could not load workspace data.");
-          }
-        })
-        .finally(() => {
-          if (active) setDocumentsLoading(false);
-        });
-    });
-    return () => {
-      active = false;
-    };
-  }, [loadConnectedPreviewData]);
-
-  useEffect(() => {
-    if (!workspaceId || !accessToken) return;
-    const supabase = getSupabaseClient();
-    if (!supabase) return;
-    supabase.realtime.setAuth(accessToken);
-    const channel = supabase
-      .channel(`accountant-preview:${workspaceId}`)
-      .on("postgres_changes", { event: "*", schema: "public", table: "clients", filter: `manager_id=eq.${workspaceId}` }, () => {
-        void loadConnectedPreviewData();
-      })
-      .on("postgres_changes", { event: "*", schema: "public", table: "workspace_document_types", filter: `manager_id=eq.${workspaceId}` }, () => {
-        void loadConnectedPreviewData();
-      })
-      .on("postgres_changes", { event: "*", schema: "public", table: "accountant_document_requests", filter: `manager_id=eq.${workspaceId}` }, () => {
-        void loadConnectedPreviewData();
-      })
-      .on("postgres_changes", { event: "*", schema: "public", table: "client_documents" }, () => {
-        void loadConnectedPreviewData();
-      })
-      .on("postgres_changes", { event: "*", schema: "public", table: "accountant_private_documents" }, () => {
-        void loadConnectedPreviewData();
-      })
-      .subscribe();
-    return () => {
-      void supabase.removeChannel(channel);
-    };
-  }, [accessToken, loadConnectedPreviewData, workspaceId]);
-
-  useEffect(() => {
-    if (!workspaceId || !accessToken) return;
-    const interval = window.setInterval(() => {
-      void loadConnectedPreviewData().catch(() => {});
-    }, 5000);
-    return () => window.clearInterval(interval);
-  }, [accessToken, loadConnectedPreviewData, workspaceId]);
-
-  const markNotificationsRead = useCallback(async (id?: string) => {
-    if (!accessToken || !workspaceId) return;
-    const res = await fetch("/api/team/notifications", {
-      method: "PATCH",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${accessToken}`,
-        "x-workspace-id": workspaceId,
-      },
-      body: JSON.stringify(id ? { id } : {}),
-    });
-    if (res.ok) {
-      setNotifications((current) => current.map((item) => (!id || item.id === id) ? { ...item, is_read: true } : item));
-    }
-  }, [accessToken, workspaceId]);
-
-  useEffect(() => {
-    onWorkspaceChromeChange({
-      workspaceId: workspaceId ?? "",
-      publicWorkspaceId,
-      workspaceName,
-      accessCode,
-      qrCode,
-      userProfile,
-      notifications,
-      onMarkNotificationsRead: markNotificationsRead,
-    });
-  }, [accessCode, markNotificationsRead, notifications, onWorkspaceChromeChange, publicWorkspaceId, qrCode, userProfile, workspaceId, workspaceName]);
-
-  async function handleUploadFile(file: File, type: string, requestId: string) {
-    if (!accessToken || !workspaceId) {
-      const localDocument: ConnectedAccountantDocument = {
-        id: `preview-document-${Date.now()}-${Math.random().toString(36).slice(2)}`,
-        document_type: type,
-        file_name: file.name,
-        mime_type: file.type,
-        size_bytes: file.size,
-        created_at: new Date().toISOString(),
-        accountant_request_id: requestId,
-        signed_url: URL.createObjectURL(file),
-      };
-      setAccountantDocuments((current) => [localDocument, ...current]);
-      return;
-    }
-    const formData = new FormData();
-    formData.set("file", file);
-    formData.set("document_type", type);
-    formData.set("accountant_request_id", requestId);
-    const response = await fetch(`/api/accountant/documents?workspaceId=${encodeURIComponent(workspaceId)}`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        "x-workspace-id": workspaceId,
-      },
-      body: formData,
-    });
-    const result = await response.json() as { data?: ConnectedAccountantDocument; error?: string };
-    if (!response.ok || !result.data) {
-      throw new Error(result.error || `Could not upload ${file.name}.`);
-    }
-    await loadConnectedPreviewData();
-  }
-
-  async function handleDeleteDocument(id: string) {
-    if (!accessToken || !workspaceId) {
-      setAccountantDocuments((current) => {
-        const removed = current.find((document) => document.id === id);
-        if (removed?.signed_url?.startsWith("blob:")) URL.revokeObjectURL(removed.signed_url);
-        return current.filter((document) => document.id !== id);
-      });
-      return;
-    }
-    const response = await fetch(`/api/accountant/documents?workspaceId=${encodeURIComponent(workspaceId)}`, {
-      method: "DELETE",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${accessToken}`,
-        "x-workspace-id": workspaceId,
-      },
-      body: JSON.stringify({ id }),
-    });
-    const result = await response.json() as { error?: string };
-    if (!response.ok) throw new Error(result.error || "Could not remove this document.");
-    setAccountantDocuments((current) => current.filter((item) => item.id !== id));
-  }
-
-  async function handleSaveProfile(values: { fullName: string; recoveryPhone: string }) {
-    const response = await fetch("/api/accountant/profile", {
-      method: "PATCH",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${accessToken}`,
-      },
-      body: JSON.stringify(values),
-    });
-    const result = await response.json() as { data?: { fullName: string; recoveryPhone: string }; error?: string };
-    if (!response.ok || !result.data) {
-      throw new Error(result.error || "Could not save your settings.");
-    }
-    setUserProfile((current) => ({
-      ...current,
-      fullName: result.data!.fullName,
-      recoveryPhone: result.data!.recoveryPhone,
-    }));
-  }
-
-  return (
-    <>
-      {section === "settings" ? (
-        <div className="page-title-row">
-          <div>
-            <div className="date-eyebrow">WORKSPACE PREFERENCES</div>
-            <h1>Settings</h1>
-            <p className="page-subtitle">Manage your CountaDocs workspace and profile.</p>
-          </div>
-        </div>
-      ) : section === "messages" ? (
-        <div className="page-title-row messages-page-title-row">
-          <div>
-            <div className="date-eyebrow">YOUR WORKSPACE</div>
-            <h1>Messages</h1>
-            <p className="page-subtitle">Keep client conversations and document coordination together.</p>
-          </div>
-        </div>
-      ) : null}
-
-      {documentError && <p className="team-error" role="alert">{documentError}</p>}
-
-      {section === "messages" && (
-        <AccountantMessagesView
-          currentUserId="preview-accountant"
-          managerName="Manager"
-          messages={messages}
-          onEditMessage={async (messageId, content) => {
-            if (!messages.some((message) => message.id === messageId)) {
-              throw new Error("That message is no longer available.");
-            }
-            setMessages((current) => current.map((message) => message.id === messageId
-              ? { ...message, content }
-              : message));
-          }}
-          messageDraft={messageDraft}
-          onMessageDraftChange={setMessageDraft}
-          onSend={(event) => {
-            event.preventDefault();
-            const content = messageDraft.trim();
-            if (!content) return;
-            setMessages((current) => [...current, {
-              id: `preview-message-${Date.now()}`,
-              sender_id: "preview-accountant",
-              sender_name: userProfile.fullName || "You",
-              content,
-              created_at: new Date().toISOString(),
-              read_by: [],
-              read_by_ids: [],
-            }]);
-            setMessageDraft("");
-          }}
-          sending={false}
-          workspaceName={workspaceName}
-        />
-      )}
-
-      {section === "documents" && (
-        <AccountantDocumentsView
-          accountantRequests={accountantRequests}
-          accountantDocuments={accountantDocuments}
-          documentTypes={documentTypes}
-          loading={documentsLoading}
-          readOnlyPreview={readOnlyRequestPreview}
-          requestSyncMessage={requestSyncMessage}
-          onDeleteAccountantDocument={handleDeleteDocument}
-          onUploadFile={handleUploadFile}
-        />
-      )}
-
-      {section === "settings" && (
-        <AccountantSettingsView
-          email={userProfile.email || accountEmail}
-          fullName={userProfile.fullName}
-          onSaveProfile={handleSaveProfile}
-          onSignOut={onSignOut}
-          publicWorkspaceId={publicWorkspaceId}
-          recoveryPhone={userProfile.recoveryPhone}
-          signingOut={signingOut}
-          workspaceName={workspaceName}
-        />
-      )}
-    </>
-  );
-}
-
 export default function AccountantPage() {
   const router = useRouter();
   const immediateJoinHandoff = useSyncExternalStore(
@@ -910,9 +539,7 @@ export default function AccountantPage() {
   }, []);
   const [workspaces, setWorkspaces] = useState<WorkspaceOption[]>([]);
   const [workspaceId, setWorkspaceId] = useState<string | null>(null);
-  const [workspaceRole, setWorkspaceRole] = useState<"manager" | "accountant">("accountant");
   const [joinOnly, setJoinOnly] = useState(false);
-  const [developerPreview, setDeveloperPreview] = useState(false);
   const [accountantView, setAccountantView] = useState<AccountantView>(() => {
     if (typeof window === "undefined") return "messages";
     const fromUrl = new URLSearchParams(window.location.search).get("view");
@@ -977,7 +604,6 @@ export default function AccountantPage() {
 
     setWorkspaces(authorizedWorkspaces);
     setWorkspaceId(managerId);
-    setWorkspaceRole("accountant");
     setJoinOnly(false);
     setPageState("workspace");
     window.sessionStorage.setItem("accountant-workspace-id", managerId);
@@ -1011,21 +637,6 @@ export default function AccountantPage() {
 
     async function restoreAccountant() {
       const params = new URLSearchParams(window.location.search);
-      if (process.env.NODE_ENV === "development") {
-        const requestedView = params.get("view");
-        if (params.get("developer") === "1") {
-          setJoinOnly(false);
-          setWorkspaceId(null);
-          setWorkspaceRole("accountant");
-          if (requestedView === "messages" || requestedView === "documents" || requestedView === "settings") {
-            setAccountantView(requestedView);
-            window.sessionStorage.setItem("accountant-workspace-view", requestedView);
-          }
-          setDeveloperPreview(true);
-          finishRestore("workspace");
-          return;
-        }
-      }
       const urlWorkspaceId = params.get("workspaceId");
       const storedWorkspaceId = window.sessionStorage.getItem("accountant-workspace-id")
         || window.localStorage.getItem("accountant-workspace-id");
@@ -1147,72 +758,50 @@ export default function AccountantPage() {
         const selectedAccountantWorkspace = authorizedWorkspaces.some((workspace) =>
           workspace.managerId === selectedWorkspaceId && workspace.role === "accountant"
         );
-        const ownManagerWorkspace = authorizedWorkspaces.find((workspace) =>
-          workspace.role === "manager" && workspace.managerId === sessionData.session?.user.id
-        );
         const hasAccountantMembership = authorizedWorkspaces.some((workspace) => workspace.role === "accountant");
-        const isOwnManagerPreview = process.env.NODE_ENV === "development"
-          && result.role === "manager"
-          && Boolean(ownManagerWorkspace)
-          && !hasAccountantMembership
-          && (!selectedWorkspaceId || selectedWorkspaceId === ownManagerWorkspace?.managerId);
         const requestedView = params.get("view");
         if (requestedView === "documents" || requestedView === "settings" || requestedView === "messages") {
           setAccountantView(requestedView);
           window.sessionStorage.setItem("accountant-workspace-view", requestedView);
           window.localStorage.setItem("accountant-workspace-view", requestedView);
         }
-        if (isOwnManagerPreview && ownManagerWorkspace) {
-          setWorkspaceId(ownManagerWorkspace.managerId);
-          setWorkspaceRole("manager");
-          setDeveloperPreview(true);
-          setJoinOnly(false);
-          finishRestore("workspace");
-          return;
-        }
-        if (result.role === "manager" && !joiningInvitation && !hasPendingInvite && !selectedAccountantWorkspace) {
-          if (preservedWorkspace) {
-            setJoinOnly(false);
-            finishRestore("workspace");
-            return;
-          }
-          router.replace("/");
-          return;
-        }
-
         if (!selectedWorkspaceId && !joiningInvitation && !hasPendingInvite && (forceSwitcher || authorizedWorkspaces.length > 1)) {
           finishRestore("switcher");
           return;
         }
+        if (result.role === "manager" && !joiningInvitation && !hasPendingInvite && !selectedAccountantWorkspace) {
+          if (hasAccountantMembership) {
+            router.replace("/accountant?switcher=1");
+          } else {
+            router.replace("/");
+          }
+          return;
+        }
 
-        const hasExistingAccountantWorkspace = authorizedWorkspaces.some((workspace) => workspace.role === "accountant");
         if (joiningInvitation && !selectedAccountantWorkspace) {
           setJoinOnly(true);
           setWorkspaceId(null);
-          setWorkspaceRole("accountant");
           finishRestore("workspace");
           window.history.replaceState(null, "", "/accountant?join=1");
           return;
         }
         const shouldShowJoinGate = !selectedAccountantWorkspace
           && !preservedWorkspace
-          && !hasExistingAccountantWorkspace
+          && !hasAccountantMembership
           && hasPendingInvite;
         if (shouldShowJoinGate) {
           setJoinOnly(true);
           setWorkspaceId(null);
-          setWorkspaceRole("accountant");
           finishRestore("workspace");
           return;
         }
 
         if (result.role !== "accountant" && !selectedAccountantWorkspace) {
-          if (preservedWorkspace) {
-            setJoinOnly(false);
-            finishRestore("workspace");
-            return;
+          if (hasAccountantMembership) {
+            router.replace("/accountant?switcher=1");
+          } else {
+            router.replace("/");
           }
-          router.replace(loginUrl);
           return;
         }
 
@@ -1222,7 +811,6 @@ export default function AccountantPage() {
           ? null
           : authorizedWorkspaces.find((workspace) => workspace.role === "accountant") ?? null);
         setWorkspaceId(selectedWorkspace?.managerId ?? null);
-        setWorkspaceRole("accountant");
         if (selectedWorkspace) {
           window.sessionStorage.setItem("accountant-workspace-id", selectedWorkspace.managerId);
           window.localStorage.setItem("accountant-workspace-id", selectedWorkspace.managerId);
@@ -1305,31 +893,6 @@ export default function AccountantPage() {
       qrCode: result.data!.qrCode,
       publicWorkspaceId: result.data!.publicWorkspaceId,
     } : current);
-  }
-
-  if (developerPreview && process.env.NODE_ENV === "development") {
-    return (
-      <AccountantWorkspaceFrame
-        accountEmail={accountEmail}
-        chrome={workspaceChrome}
-        locale={locale}
-        onFocusNotificationTarget={handleFocusNotificationTarget}
-        onLocaleChange={handleLocaleChange}
-        onRotateAccessCode={workspaceRole === "accountant" ? rotateAccountantAccessCode : undefined}
-        onSectionChange={handleAccountantViewChange}
-        section={accountantView}
-      >
-        <AccountantDeveloperPreview
-          accessToken={accessToken}
-          accountEmail={accountEmail}
-          onSignOut={() => void signOut()}
-          onWorkspaceChromeChange={setWorkspaceChrome}
-          section={accountantView}
-          signingOut={signingOut}
-          workspaceId={workspaces.find((workspace) => workspace.role === "manager")?.managerId ?? workspaceId ?? null}
-        />
-      </AccountantWorkspaceFrame>
-    );
   }
 
   if (pageState === "loading" && !immediateJoinHandoff) {
@@ -1463,7 +1026,7 @@ export default function AccountantPage() {
       locale={locale}
       onFocusNotificationTarget={handleFocusNotificationTarget}
       onLocaleChange={handleLocaleChange}
-      onRotateAccessCode={workspaceRole === "accountant" ? rotateAccountantAccessCode : undefined}
+      onRotateAccessCode={rotateAccountantAccessCode}
       onSectionChange={handleAccountantViewChange}
       section={accountantView}
     >
@@ -1482,7 +1045,7 @@ export default function AccountantPage() {
           focusMessageId={focusMessageId}
           accountantView={accountantView}
           onAccountantViewChange={handleAccountantViewChange}
-          role={workspaceRole}
+          role="accountant"
           signingOut={signingOut}
           workspaceId={workspaceId}
         />

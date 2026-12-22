@@ -238,7 +238,6 @@ export default function WorkspaceTeam({
   const [accountantRequests, setAccountantRequests] = useState<ConnectedAccountantRequest[]>([]);
   const [accountantRequestSyncMessage, setAccountantRequestSyncMessage] = useState("");
   const [accountantRequestWorkspaceOptions, setAccountantRequestWorkspaceOptions] = useState<Array<{ id: string; name: string }>>([]);
-  const [accountantReadOnlyPreview, setAccountantReadOnlyPreview] = useState(false);
   const [accountantDocumentTypes, setAccountantDocumentTypes] = useState<DocumentTypeOption[]>(defaultDocumentTypes);
   const [accountantDocumentsLoading, setAccountantDocumentsLoading] = useState(false);
   const [accountantProfile, setAccountantProfile] = useState<{ fullName: string; email: string; recoveryPhone: string }>({
@@ -324,8 +323,9 @@ export default function WorkspaceTeam({
     const headers: Record<string, string> = {};
     if (accessToken) headers.Authorization = `Bearer ${accessToken}`;
     if (workspaceId) headers["x-workspace-id"] = workspaceId;
+    headers["x-workspace-role"] = role;
     return headers;
-  }, [accessToken, workspaceId]);
+  }, [accessToken, role, workspaceId]);
 
   useEffect(() => {
     if (initialAccessToken) return;
@@ -467,7 +467,6 @@ export default function WorkspaceTeam({
         requestSync?: {
           identityVerified: boolean;
           managerWorkspaceLinked: boolean;
-          managerPreview: boolean;
           matchingClientCount: number;
           configuredRequestCount: number;
           matchingManagerWorkspaces: Array<{ id: string; name: string }>;
@@ -507,7 +506,6 @@ export default function WorkspaceTeam({
       .some((request) => request.status !== "cancelled");
     if (
       !hasActiveRequests
-      && !requestSync?.managerPreview
       && requestSync?.matchingClientCount === 0
       && matchingWorkspaces.length === 1
       && new URL(window.location.href).searchParams.get("workspaceId") !== matchingWorkspaces[0].id
@@ -521,14 +519,11 @@ export default function WorkspaceTeam({
 
     setAccountantDocuments(requestData.accountantDocuments ?? []);
     setAccountantRequests(requestData.accountantRequests ?? []);
-    setAccountantReadOnlyPreview(Boolean(requestSync?.managerPreview));
     setAccountantRequestWorkspaceOptions(matchingWorkspaces);
     setAccountantRequestSyncMessage(hasActiveRequests || !requestSync
       ? ""
       : !requestSync.identityVerified
         ? "Verify your Accountant email before matching Manager client requests."
-        : requestSync.managerPreview
-          ? "This is a Manager preview, not a separate Accountant account. Sign in with the verified Accountant account whose email the Manager entered."
         : !requestSync.managerWorkspaceLinked
           ? "This Accountant account is not linked to the selected Manager workspace."
           : matchingWorkspaces.length > 1
@@ -1338,11 +1333,29 @@ export default function WorkspaceTeam({
       headers: { "Content-Type": "application/json", ...workspaceHeaders },
       body: JSON.stringify({ id }),
     });
-    const result = await response.json() as { error?: string };
-    if (!response.ok) {
+    const result = await response.json() as {
+      data?: {
+        id: string;
+        request: Pick<ConnectedAccountantRequest, "id" | "status" | "submitted_at"> | null;
+      };
+      error?: string;
+    };
+    if (!response.ok || !result.data) {
       throw new Error(result.error || "Could not remove this document.");
     }
     setAccountantDocuments((current) => current.filter((item) => item.id !== id));
+    const updatedRequest = result.data.request;
+    if (updatedRequest) {
+      setAccountantRequests((current) => current.map((request) =>
+        request.id === updatedRequest.id
+          ? {
+            ...request,
+            status: updatedRequest.status,
+            submitted_at: updatedRequest.submitted_at,
+          }
+          : request
+      ));
+    }
   }
 
   async function saveAccountantProfile(values: { fullName: string; recoveryPhone: string }) {
@@ -2036,7 +2049,6 @@ export default function WorkspaceTeam({
               documentTypes={accountantDocumentTypes}
               focusFileId={focusFileId}
               loading={accountantDocumentsLoading}
-              readOnlyPreview={accountantReadOnlyPreview}
               requestSyncMessage={accountantRequestSyncMessage}
               requestSyncWorkspaceOptions={accountantRequestWorkspaceOptions}
               onDeleteAccountantDocument={deleteAccountantDocument}

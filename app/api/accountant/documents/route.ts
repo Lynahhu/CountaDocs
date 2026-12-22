@@ -21,9 +21,8 @@ const allowedMimeTypes = new Set([
 async function getAccountantContext(request: Request, allowManagerRead = false) {
   const authResult = await getRequestAuthContext(request);
   if ("response" in authResult) return authResult;
-  const { role, roles, workspaces, workspaceManagerId } = authResult.context;
-  const isDevManagerPreview = process.env.NODE_ENV === "development" && roles.includes("manager");
-  if (role !== "accountant" && !(allowManagerRead && role === "manager") && !isDevManagerPreview) {
+  const { role, workspaces, workspaceManagerId } = authResult.context;
+  if (role !== "accountant" && !(allowManagerRead && role === "manager")) {
     return {
       response: Response.json({ error: "An Accountant account is required." }, { status: 403 }),
     };
@@ -338,6 +337,10 @@ export async function DELETE(request: Request) {
 
   const { adminClient, user } = authResult.context;
   const managerId = authResult.context.workspaceManagerId;
+  if (!managerId) {
+    return Response.json({ error: "Join a manager workspace before removing documents." }, { status: 409 });
+  }
+
   let { data: existing, error: lookupError } = await adminClient
     .from("accountant_private_documents")
     .select("id, storage_path, manager_id, accountant_request_id")
@@ -359,17 +362,11 @@ export async function DELETE(request: Request) {
   if (!existing) {
     return Response.json({ error: "That document was not found." }, { status: 404 });
   }
-  if (existing.accountant_request_id) {
-    return Response.json(
-      { error: "A file submitted for a specific request cannot be removed after submission." },
-      { status: 409 },
-    );
-  }
-
   if (existing.storage_path) {
     const { error: storageError } = await adminClient.storage.from(bucketName).remove([existing.storage_path]);
     if (storageError) {
       console.error("Could not remove Accountant document from storage:", storageError);
+      return Response.json({ error: "Could not remove the document. Please try again." }, { status: 502 });
     }
   }
 
@@ -377,8 +374,52 @@ export async function DELETE(request: Request) {
     .from("accountant_private_documents")
     .delete()
     .eq("id", id)
-    .eq("accountant_id", user.id);
+    .eq("accountant_id", user.id)
+    .eq("manager_id", managerId);
   if (deleteError) return databaseErrorResponse("delete", deleteError);
 
-  return Response.json({ data: { id } }, { headers: { "Cache-Control": "no-store" } });
+  let updatedRequest: { id: string; status: string; submitted_at: string | null } | null = null;
+  if (existing.accountant_request_id) {
+    const remainingDocumentsResult = await adminClient
+      .from("accountant_private_documents")
+      .select("id")
+      .eq("manager_id", managerId)
+      .eq("accountant_id", user.id)
+      .eq("accountant_request_id", existing.accountant_request_id)
+      .limit(1);
+    if (remainingDocumentsResult.error) {
+      return databaseErrorResponse("check remaining files for", remainingDocumentsResult.error);
+    }
+
+    if (remainingDocumentsResult.data.length === 0) {
+      const { error: reopenError } = await adminClient
+        .from("accountant_document_requests")
+        .update({
+          status: "pending",
+          submitted_at: null,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", existing.accountant_request_id)
+        .eq("manager_id", managerId)
+        .eq("accountant_id", user.id)
+        .eq("status", "submitted");
+      if (reopenError) return databaseErrorResponse("reopen the document request for", reopenError);
+    }
+
+    const requestResult = await adminClient
+      .from("accountant_document_requests")
+      .select("id, status, submitted_at")
+      .eq("id", existing.accountant_request_id)
+      .eq("manager_id", managerId)
+      .eq("accountant_id", user.id)
+      .maybeSingle();
+    if (requestResult.error) {
+      return databaseErrorResponse("load the request status after removing", requestResult.error);
+    }
+    updatedRequest = requestResult.data;
+  }
+
+  return Response.json({
+    data: { id, request: updatedRequest },
+  }, { headers: { "Cache-Control": "no-store" } });
 }

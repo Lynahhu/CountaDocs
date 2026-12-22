@@ -2365,15 +2365,14 @@ h1, h2, h3, p { margin-top: 0; }
 }
 .accountant-requested-status {
   display: inline-flex;
+  width: 28px;
+  height: 28px;
   flex: 0 0 auto;
   flex-shrink: 0;
+  justify-content: center;
   align-items: center;
-  gap: 4px;
-  padding: 4px 10px;
+  padding: 0;
   border-radius: 9999px;
-  font-size: 11px;
-  font-weight: 650;
-  white-space: nowrap;
 }
 .accountant-requested-status.uploaded { color: #15803d; background: #dcfce7; }
 .accountant-requested-status.pending { color: #b45309; background: #fef3c7; }
