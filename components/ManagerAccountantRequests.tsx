@@ -66,6 +66,21 @@ function formatFileSize(size: number) {
     : `${(size / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+function getRequestSubmissionState(request: AccountantRequest) {
+  if (request.status === "cancelled") {
+    return { status: request.status, submittedAt: null };
+  }
+
+  const submittedAt = request.files.reduce<string | null>((earliest, file) =>
+    !earliest || Date.parse(file.created_at) < Date.parse(earliest) ? file.created_at : earliest,
+  null);
+
+  return {
+    status: request.files.length > 0 ? "submitted" as const : "pending" as const,
+    submittedAt: request.files.length > 0 ? submittedAt ?? request.submitted_at : null,
+  };
+}
+
 export default function ManagerAccountantRequests({
   accessToken,
   headers,
@@ -314,7 +329,8 @@ export default function ManagerAccountantRequests({
             let submittedCount = 0;
             let overdueCount = 0;
             for (const request of activeRequests) {
-              const timing = getAccountantRequestTiming(request.status, request.deadline_at, now, request.submitted_at);
+              const submission = getRequestSubmissionState(request);
+              const timing = getAccountantRequestTiming(submission.status, request.deadline_at, now, submission.submittedAt);
               if (timing.displayStatus === "Submitted") submittedCount += 1;
               else if (timing.displayStatus === "Overdue") overdueCount += 1;
               else pendingCount += 1;
@@ -361,7 +377,8 @@ export default function ManagerAccountantRequests({
                     {requests.length > 0 ? (
                       <div className="manager-accountant-request-list">
                         {requests.map((request) => {
-                          const timing = getAccountantRequestTiming(request.status, request.deadline_at, now, request.submitted_at);
+                          const submission = getRequestSubmissionState(request);
+                          const timing = getAccountantRequestTiming(submission.status, request.deadline_at, now, submission.submittedAt);
                           const hasDeadline = request.deadline_at !== null && Number.isFinite(Date.parse(request.deadline_at));
                           return (
                             <article className={`manager-accountant-request manager-request-${timing.displayStatus.toLowerCase()}`} key={request.id}>
@@ -397,7 +414,7 @@ export default function ManagerAccountantRequests({
                                   )}
                                 </div>
                               </div>
-                              {request.status === "pending" && (
+                              {submission.status === "pending" && (
                                 <div className="manager-request-actions">
                                   <label>
                                     Deadline
@@ -418,9 +435,9 @@ export default function ManagerAccountantRequests({
                                   </button>
                                 </div>
                               )}
-                              {request.submitted_at && (
+                              {submission.submittedAt && (
                                 <small className="manager-request-submitted-at">
-                                  Submitted {formatDeadline(request.submitted_at)}
+                                  Submitted {formatDeadline(submission.submittedAt)}
                                 </small>
                               )}
                               {request.files.length > 0 && (
@@ -523,8 +540,8 @@ export default function ManagerAccountantRequests({
               headingId="manager-request-tracker-title"
               now={now}
               onClose={() => setTrackedRequestId(null)}
-              status={trackedRequest.status}
-              submittedAt={trackedRequest.submitted_at}
+              status={getRequestSubmissionState(trackedRequest).status}
+              submittedAt={getRequestSubmissionState(trackedRequest).submittedAt}
               t={(text) => text}
               variant="accountantModal"
             />

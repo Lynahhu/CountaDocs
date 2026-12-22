@@ -127,6 +127,65 @@ type ClientDocument = {
   createdAt: string;
   source?: "client" | "accountant";
 };
+type DocumentShareDraft = {
+  documentId: string;
+  source: "client" | "accountant";
+  fileName: string;
+  label: string;
+  fileType: string;
+  url: string;
+  linkError: string;
+};
+type EmailProvider = "gmail" | "outlook" | "yahoo" | "other";
+
+const emailProviderStorageKey = "countadocs_email_provider";
+const emailProviderOptions: Array<{ id: EmailProvider; label: string }> = [
+  { id: "gmail", label: "Gmail" },
+  { id: "outlook", label: "Outlook" },
+  { id: "yahoo", label: "Yahoo" },
+  { id: "other", label: "Other" },
+];
+
+function isEmailProvider(value: string | null): value is EmailProvider {
+  return value === "gmail" || value === "outlook" || value === "yahoo" || value === "other";
+}
+
+function EmailProviderIcon({ provider }: { provider: EmailProvider }) {
+  if (provider === "gmail") {
+    return (
+      <svg aria-hidden="true" className="email-provider-logo gmail" fill="none" viewBox="0 0 16 12">
+        <rect fill="#fff" height="10.5" rx="1.5" stroke="#dadce0" width="14.5" x=".75" y=".75" />
+        <path d="M1.5 2.5 8 7.3l6.5-4.8" stroke="#ea4335" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.7" />
+        <path d="M1.5 3v7.2" stroke="#4285f4" strokeLinecap="round" strokeWidth="1.7" />
+        <path d="M14.5 3v7.2" stroke="#34a853" strokeLinecap="round" strokeWidth="1.7" />
+        <path d="m1.5 2.5 2.1 1.6" stroke="#fbbc04" strokeLinecap="round" strokeWidth="1.7" />
+      </svg>
+    );
+  }
+  if (provider === "outlook") {
+    return (
+      <svg aria-hidden="true" className="email-provider-logo outlook" viewBox="0 0 16 14">
+        <rect fill="#28a8ea" height="11" rx="1.3" width="11" x="4.3" y="1.5" />
+        <path d="m5.2 3.5 4.6 3.3 4.6-3.3" fill="none" stroke="#fff" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.1" />
+        <rect fill="#0078d4" height="8" rx="1.3" width="8" x=".7" y="3" />
+        <text fill="#fff" fontFamily="Arial, sans-serif" fontSize="5.6" fontWeight="700" x="2.1" y="8.6">O</text>
+      </svg>
+    );
+  }
+  if (provider === "yahoo") {
+    return (
+      <svg aria-hidden="true" className="email-provider-logo yahoo" viewBox="0 0 18 14">
+        <text fill="#6001d2" fontFamily="Arial, sans-serif" fontSize="11" fontWeight="700" x="1" y="11.5">Y!</text>
+      </svg>
+    );
+  }
+  return (
+    <svg aria-hidden="true" className="email-provider-logo other" fill="none" viewBox="0 0 16 12">
+      <rect height="9.5" rx="1.5" stroke="currentColor" strokeWidth="1.4" width="13.5" x="1.25" y="1.25" />
+      <path d="m2 2.5 6 4.3 6-4.3" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.4" />
+    </svg>
+  );
+}
 // Shape of a row coming from the database. `category` is optional because
 // older databases don't have that column yet (fallback query omits it).
 type StoredClientDocument = {
@@ -615,12 +674,28 @@ function isStoredAccountantDocument(value: unknown): value is StoredAccountantDo
     && typeof row.signed_url === "string";
 }
 
-async function fetchManagerAccountantDocuments(accessToken: string): Promise<ClientDocument[]> {
-  const response = await fetch("/api/accountant/documents", {
+async function fetchManagerAccountantDocuments(
+  supabase: NonNullable<ReturnType<typeof getSupabaseClient>>,
+): Promise<ClientDocument[]> {
+  let accessToken = await getServerManagedAccessToken(supabase);
+  if (!accessToken) throw new Error("Sign in again to load Accountant submissions.");
+
+  const requestDocuments = (token: string) => fetch("/api/accountant/documents", {
     cache: "no-store",
-    headers: { Authorization: `Bearer ${accessToken}` },
+    headers: { Authorization: `Bearer ${token}` },
     signal: AbortSignal.timeout(30_000),
   });
+  let response = await requestDocuments(accessToken);
+  if (response.status === 401) {
+    const restored = await restoreServerManagedSession(supabase);
+    if (!restored.authenticated) throw new Error("Your session expired. Sign in again.");
+    const refreshedAccessToken = await getServerManagedAccessToken(supabase);
+    if (!refreshedAccessToken || refreshedAccessToken === accessToken) {
+      throw new Error("Your session could not be refreshed. Sign in again.");
+    }
+    accessToken = refreshedAccessToken;
+    response = await requestDocuments(accessToken);
+  }
   const result = await response.json() as { data?: unknown; error?: string };
   if (!response.ok || !Array.isArray(result.data)) {
     throw new Error(result.error || `Accountant document request failed (HTTP ${response.status}).`);
@@ -869,12 +944,40 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
     "Additional supporting documents and miscellaneous files.": "Pièces justificatives complémentaires et fichiers divers.",
     "Select a client": "Sélectionner un client", "No documents found": "Aucun document trouvé",
     "Could not load documents.": "Impossible de charger les documents.", "Document uploaded successfully.": "Document téléversé.",
-    "Share link copied. It expires in 1 hour.": "Lien copié. Il expire dans une heure.",
-    "Could not copy the share link.": "Impossible de copier le lien de partage.",
+    "Share Document": "Partager le document",
+    "Secure Sharing": "Partage sécurisé",
+    "Share securely with the company manager.": "Partagez en toute sécurité avec le responsable de l’entreprise.",
+    "Send via email": "Envoyer par e-mail",
+    "Send the original document file from CountaDocs to any email address.": "Envoyez le fichier original du document depuis CountaDocs à n’importe quelle adresse e-mail.",
+    "Enter manager's email (e.g. manager@company.com)": "Saisissez l’e-mail du responsable (ex. manager@company.com)",
+    "Send via WhatsApp": "Envoyer via WhatsApp",
+    "Opens WhatsApp with a secure link.": "Ouvre WhatsApp avec un lien sécurisé.",
+    "Enter phone number (e.g. +213 ...)": "Saisissez un numéro de téléphone (ex. +213 ...)",
+    "Enter a valid phone number.": "Saisissez un numéro de téléphone valide.",
+    "Provider:": "Fournisseur :",
+    "Remember my choice": "Mémoriser mon choix",
+    "Could not save your email provider preference.": "Impossible d’enregistrer votre préférence de fournisseur e-mail.",
+    "Sending email…": "Envoi de l’e-mail…",
+    "Sending email in the background. You can continue working.": "E-mail en cours d’envoi en arrière-plan. Vous pouvez continuer à travailler.",
+    "CountaDocs mail service accepted the email. Check the recipient's Inbox and Spam/Junk.": "Le service e-mail de CountaDocs a accepté l’e-mail. Vérifiez la boîte de réception et les courriers indésirables du destinataire.",
+    "The email service returned an invalid response.": "Le service e-mail a renvoyé une réponse invalide.",
+    "Could not send this email.": "Impossible d’envoyer cet e-mail.",
+    "The document was downloaded. Attach it in the WhatsApp chat.": "Le document a été téléchargé. Joignez-le dans la conversation WhatsApp.",
+    "Choose the WhatsApp contact in the share panel to send the attached document.": "Choisissez le contact WhatsApp dans le panneau de partage pour envoyer le document joint.",
+    "Sign in again to share this document.": "Reconnectez-vous pour partager ce document.",
+    "Copy secure link": "Copier le lien sécurisé",
+    "Copy view-only link to paste into messages or email.": "Copiez le lien en lecture seule pour le coller dans un message ou un e-mail.",
+    "Secure links expire in 1 hour.": "Les liens sécurisés expirent dans une heure.",
+    "Secure link is still being prepared.": "Le lien sécurisé est en cours de préparation.",
+    "Could not copy the secure link.": "Impossible de copier le lien sécurisé.",
+    "Could not create the secure share link.": "Impossible de créer le lien de partage sécurisé.",
+    "Copied!": "Copié !",
+    Done: "Terminé",
     Uploads: "Dépôts", Share: "Partager", Delete: "Supprimer", "Delete client": "Supprimer le client",
     "Are you sure you want to delete": "Voulez-vous vraiment supprimer",
     "This will also permanently remove all their uploaded documents.": "Tous ses documents téléversés seront également supprimés définitivement.",
     "You are all caught up!": "Vous êtes à jour !", "Loading notifications…": "Chargement des notifications…",
+    "Loading documents…": "Chargement des documents…",
     "Workspace uploads will show here.": "Les fichiers déposés dans votre espace de travail s’afficheront ici.",
     "New document received": "Nouveau document reçu",
     "The clients uploads will appear here.": "Les fichiers déposés par vos clients apparaîtront ici.", "YOUR ACCOUNTING WORKSPACE": "VOTRE ESPACE COMPTABLE",
@@ -1233,12 +1336,40 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
     "Additional supporting documents and miscellaneous files.": "مستندات داعمة إضافية وملفات متنوعة.",
     "Select a client": "اختر عميلاً", "No documents found": "لم يتم العثور على مستندات",
     "Could not load documents.": "تعذر تحميل المستندات.", "Document uploaded successfully.": "تم رفع المستند بنجاح.",
-    "Share link copied. It expires in 1 hour.": "تم نسخ الرابط. تنتهي صلاحيته خلال ساعة.",
-    "Could not copy the share link.": "تعذر نسخ رابط المشاركة.",
+    "Share Document": "مشاركة المستند",
+    "Secure Sharing": "مشاركة آمنة",
+    "Share securely with the company manager.": "شارك بأمان مع مدير الشركة.",
+    "Send via email": "إرسال عبر البريد الإلكتروني",
+    "Send the original document file from CountaDocs to any email address.": "أرسل ملف المستند الأصلي من CountaDocs إلى أي عنوان بريد إلكتروني.",
+    "Enter manager's email (e.g. manager@company.com)": "أدخل بريد المدير (مثال: manager@company.com)",
+    "Send via WhatsApp": "إرسال عبر واتساب",
+    "Opens WhatsApp with a secure link.": "يفتح واتساب مع رابط آمن.",
+    "Enter phone number (e.g. +213 ...)": "أدخل رقم الهاتف (مثال: +213 ...)",
+    "Enter a valid phone number.": "أدخل رقم هاتف صالحًا.",
+    "Provider:": "المزوّد:",
+    "Remember my choice": "تذكّر اختياري",
+    "Could not save your email provider preference.": "تعذّر حفظ تفضيل مزوّد البريد الإلكتروني.",
+    "Sending email…": "جارٍ إرسال البريد الإلكتروني…",
+    "Sending email in the background. You can continue working.": "يُرسل البريد الإلكتروني في الخلفية. يمكنك مواصلة العمل.",
+    "CountaDocs mail service accepted the email. Check the recipient's Inbox and Spam/Junk.": "قبلت خدمة بريد CountaDocs الرسالة. تحقق من صندوق الوارد والبريد العشوائي لدى المستلم.",
+    "The email service returned an invalid response.": "أعادت خدمة البريد الإلكتروني استجابة غير صالحة.",
+    "Could not send this email.": "تعذر إرسال هذا البريد الإلكتروني.",
+    "The document was downloaded. Attach it in the WhatsApp chat.": "تم تنزيل المستند. أرفقه في محادثة واتساب.",
+    "Choose the WhatsApp contact in the share panel to send the attached document.": "اختر جهة اتصال واتساب من لوحة المشاركة لإرسال المستند المرفق.",
+    "Sign in again to share this document.": "سجل الدخول مجددًا لمشاركة هذا المستند.",
+    "Copy secure link": "نسخ الرابط الآمن",
+    "Copy view-only link to paste into messages or email.": "انسخ رابط العرض فقط للصقه في الرسائل أو البريد الإلكتروني.",
+    "Secure links expire in 1 hour.": "تنتهي صلاحية الروابط الآمنة خلال ساعة.",
+    "Secure link is still being prepared.": "جارٍ إعداد الرابط الآمن.",
+    "Could not copy the secure link.": "تعذر نسخ الرابط الآمن.",
+    "Could not create the secure share link.": "تعذر إنشاء رابط المشاركة الآمن.",
+    "Copied!": "تم النسخ!",
+    Done: "تم",
     Uploads: "الملفات", Share: "مشاركة", Delete: "حذف", "Delete client": "حذف العميل",
     "Are you sure you want to delete": "هل أنت متأكد من حذف",
     "This will also permanently remove all their uploaded documents.": "سيؤدي هذا أيضاً إلى حذف جميع مستنداته المرفوعة نهائياً.",
     "You are all caught up!": "أنت على اطلاع بكل جديد!", "Loading notifications…": "جارٍ تحميل الإشعارات…",
+    "Loading documents…": "جارٍ تحميل المستندات…",
     "Workspace uploads will show here.": "ستظهر الملفات المرفوعة إلى مساحة عملك هنا.",
     "New document received": "تم استلام مستند جديد",
     "The clients uploads will appear here.": "ستظهر هنا ملفات العملاء.", "YOUR ACCOUNTING WORKSPACE": "مساحة عملك المحاسبية",
@@ -1899,6 +2030,37 @@ export default function Home() {
     restoredWorkspaceUiState?.selectedDocumentId ?? null,
   );
   const [documentNotice, setDocumentNotice] = useState("");
+  const [documentShareDraft, setDocumentShareDraft] = useState<DocumentShareDraft | null>(null);
+  const [shareEmail, setShareEmail] = useState("");
+  const [sharePhone, setSharePhone] = useState("");
+  const [emailProvider, setEmailProvider] = useState<EmailProvider>("gmail");
+  const [rememberEmailProvider, setRememberEmailProvider] = useState(false);
+  const [shareEmailBackgroundNotice, setShareEmailBackgroundNotice] = useState("");
+  const [shareEmailError, setShareEmailError] = useState("");
+  const [sharePhoneError, setSharePhoneError] = useState("");
+  const [shareWhatsAppNotice, setShareWhatsAppNotice] = useState("");
+  const [shareWhatsAppError, setShareWhatsAppError] = useState("");
+  const [shareCopyError, setShareCopyError] = useState("");
+  const [secureLinkCopied, setSecureLinkCopied] = useState(false);
+  const copiedLinkTimerRef = useRef<number | null>(null);
+  useEffect(() => {
+    let savedProvider: string | null;
+    try {
+      savedProvider = window.localStorage.getItem(emailProviderStorageKey);
+    } catch (error: unknown) {
+      console.warn("Could not read the saved email provider preference:", error);
+      return;
+    }
+    if (!isEmailProvider(savedProvider)) return;
+    const frame = window.requestAnimationFrame(() => {
+      setEmailProvider(savedProvider);
+      setRememberEmailProvider(true);
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, []);
+  useEffect(() => () => {
+    if (copiedLinkTimerRef.current !== null) window.clearTimeout(copiedLinkTimerRef.current);
+  }, []);
   const [clientToDelete, setClientToDelete] = useState<Client | null>(null);
   const [deletingClient, setDeletingClient] = useState(false);
   const [showRequestForm, setShowRequestForm] = useState(false);
@@ -2491,6 +2653,7 @@ export default function Home() {
       if (otpVerificationInFlightRef.current) {
         return;
       }
+      setManagerAccessToken(session?.access_token ?? "");
       if (!session && readPersistedOtpState()?.sent) {
         setScreen("auth");
         return;
@@ -3067,50 +3230,52 @@ export default function Home() {
             }
           })
           .catch(() => {});
-        try {
-          const headers = { Authorization: `Bearer ${accessToken}` };
-          const response = await fetch("/api/workspace/document-types", { cache: "no-store", headers });
-          const result = await response.json() as {
-            data?: unknown;
-            legacyImported?: boolean;
-            error?: string;
-          };
-          if (!response.ok || !Array.isArray(result.data)) {
-            throw new Error(result.error || "Could not load workspace document types.");
-          }
-
-          let sharedTypes = parseDocumentTypeOptions(result.data);
-          if (!sharedTypes) throw new Error("The shared document type list is invalid.");
-          if (result.legacyImported === false) {
-            const importTypes = hasStoredDocumentTypes(activeUser.id)
-              ? localDocumentTypes
-              : defaultDocumentTypes;
-            const importResponse = await fetch("/api/workspace/document-types", {
-              method: "POST",
-              headers: { ...headers, "Content-Type": "application/json" },
-              body: JSON.stringify({ types: importTypes, replace: true, legacyImport: true }),
-            });
-            const imported = await importResponse.json() as { data?: unknown; error?: string };
-            if (!importResponse.ok || !Array.isArray(imported.data)) {
-              throw new Error(imported.error || "Could not migrate document types to the shared workspace catalog.");
-            }
-            sharedTypes = parseDocumentTypeOptions(imported.data);
-            if (!sharedTypes) throw new Error("The shared document type list is invalid.");
-          }
-          if (disposed) return;
-          setDocumentTypes(sharedTypes);
+        void (async () => {
           try {
-            window.localStorage.setItem(`autolyn-document-types-${activeUser.id}`, JSON.stringify(sharedTypes));
-          } catch (storageError: unknown) {
-            console.warn("Could not cache shared workspace document types:", storageError);
+            const headers = { Authorization: `Bearer ${accessToken}` };
+            const response = await fetch("/api/workspace/document-types", { cache: "no-store", headers });
+            const result = await response.json() as {
+              data?: unknown;
+              legacyImported?: boolean;
+              error?: string;
+            };
+            if (!response.ok || !Array.isArray(result.data)) {
+              throw new Error(result.error || "Could not load workspace document types.");
+            }
+
+            let sharedTypes = parseDocumentTypeOptions(result.data);
+            if (!sharedTypes) throw new Error("The shared document type list is invalid.");
+            if (result.legacyImported === false) {
+              const importTypes = hasStoredDocumentTypes(activeUser.id)
+                ? localDocumentTypes
+                : defaultDocumentTypes;
+              const importResponse = await fetch("/api/workspace/document-types", {
+                method: "POST",
+                headers: { ...headers, "Content-Type": "application/json" },
+                body: JSON.stringify({ types: importTypes, replace: true, legacyImport: true }),
+              });
+              const imported = await importResponse.json() as { data?: unknown; error?: string };
+              if (!importResponse.ok || !Array.isArray(imported.data)) {
+                throw new Error(imported.error || "Could not migrate document types to the shared workspace catalog.");
+              }
+              sharedTypes = parseDocumentTypeOptions(imported.data);
+              if (!sharedTypes) throw new Error("The shared document type list is invalid.");
+            }
+            if (disposed) return;
+            setDocumentTypes(sharedTypes);
+            try {
+              window.localStorage.setItem(`autolyn-document-types-${activeUser.id}`, JSON.stringify(sharedTypes));
+            } catch (storageError: unknown) {
+              console.warn("Could not cache shared workspace document types:", storageError);
+            }
+          } catch (typeError: unknown) {
+            if (!disposed) {
+              setDocumentNotice(typeError instanceof Error
+                ? `Could not load shared document types. ${typeError.message}`
+                : "Could not load shared document types.");
+            }
           }
-        } catch (typeError: unknown) {
-          if (!disposed) {
-            setDocumentNotice(typeError instanceof Error
-              ? `Could not load shared document types. ${typeError.message}`
-              : "Could not load shared document types.");
-          }
-        }
+        })();
       }
       const messagesRequest = (async (): Promise<{
         messageRows: unknown[];
@@ -3234,8 +3399,7 @@ export default function Home() {
         setInteractiveMessageSchemaAvailable(false);
         setPinSystemEventsAvailable(false);
         try {
-          if (!accessToken) throw new Error(t("Sign in again to load accountant submissions."));
-          const accountantDocuments = await fetchManagerAccountantDocuments(accessToken);
+          const accountantDocuments = await fetchManagerAccountantDocuments(activeSupabase);
           if (disposed) return;
           setDocuments(accountantDocuments);
           setDocumentsError("");
@@ -3284,6 +3448,17 @@ export default function Home() {
         setNotificationError(error instanceof Error ? error.message : "Could not load saved notification read state.");
       }
 
+      const accountantDocumentsLoad = (async () => {
+        try {
+          return { documents: await fetchManagerAccountantDocuments(activeSupabase), error: "" };
+        } catch (error: unknown) {
+          return {
+            documents: [] as ClientDocument[],
+            error: error instanceof Error ? error.message : "Unexpected error.",
+          };
+        }
+      })();
+
       const documentsLoad = activeSupabase
         .from("client_documents")
         .select("id, client_id, uploaded_by, storage_path, file_name, mime_type, size_bytes, category, created_at")
@@ -3306,14 +3481,7 @@ export default function Home() {
             documentError = fallback.error;
           }
           if (disposed) return;
-          let accountantDocuments: ClientDocument[] = [];
-          let accountantDocumentsError = "";
-          try {
-            if (!accessToken) throw new Error(t("Sign in again to load accountant submissions."));
-            accountantDocuments = await fetchManagerAccountantDocuments(accessToken);
-          } catch (error: unknown) {
-            accountantDocumentsError = error instanceof Error ? error.message : "Unexpected error.";
-          }
+          const { documents: accountantDocuments, error: accountantDocumentsError } = await accountantDocumentsLoad;
           if (disposed) return;
           if (documentError) {
             setDocumentsError(`Could not load documents. ${documentError.message}${accountantDocumentsError ? ` Could not load accountant submissions. ${accountantDocumentsError}` : ""}`);
@@ -3485,11 +3653,7 @@ export default function Home() {
           table: "accountant_private_documents",
           filter: `manager_id=eq.${activeUser.id}`,
         }, () => {
-          if (!accessToken) {
-            setDocumentsError(t("Sign in again to load accountant submissions."));
-            return;
-          }
-          void fetchManagerAccountantDocuments(accessToken)
+          void fetchManagerAccountantDocuments(activeSupabase)
             .then((accountantDocuments) => {
               setDocuments((current) => [
                 ...current.filter((document) => document.source !== "accountant"),
@@ -3969,8 +4133,29 @@ export default function Home() {
     const match = documentTypes.find((item) => item.value === category || item.label.toLowerCase() === category.toLowerCase());
     if (match) return match.isDefault ? t(match.label) : match.label;
     if (defaultDocumentTypeLabels[category]) return t(defaultDocumentTypeLabels[category]);
-    return category.replace(/_/g, " ");
+    return category.replace(/_/g, " ").replace(/\b[a-z]/g, (letter) => letter.toUpperCase());
   };
+  const documentCategoryOptions = new Map(
+    documentTypes.map((option) => [
+      option.value,
+      {
+        value: option.value,
+        label: option.isDefault ? t(option.label) : option.label,
+      },
+    ]),
+  );
+  for (const document of documents) {
+    const category = document.category.trim();
+    if (category && !documentCategoryOptions.has(category)) {
+      documentCategoryOptions.set(category, {
+        value: category,
+        label: documentCategoryLabel(category),
+      });
+    }
+  }
+  const documentShareMessage = documentShareDraft
+    ? `${documentShareDraft.label} · ${documentShareDraft.fileType}`
+    : "";
   const realUploads = documents
     .slice()
     .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
@@ -4724,11 +4909,56 @@ export default function Home() {
     }
   }
 
-  async function shareDocument(document: ClientDocument) {
+  async function shareDocument(fileDocument: ClientDocument) {
     setDocumentsError("");
+    setDocumentNotice("");
+    if (!rememberEmailProvider) setEmailProvider("gmail");
+    const documentId = fileDocument.id.startsWith("accountant:")
+      ? fileDocument.id.slice("accountant:".length)
+      : fileDocument.id;
+    const source = fileDocument.source === "accountant" ? "accountant" : "client";
+    if (copiedLinkTimerRef.current !== null) {
+      window.clearTimeout(copiedLinkTimerRef.current);
+      copiedLinkTimerRef.current = null;
+    }
+    setDocumentShareDraft({
+      documentId,
+      source,
+      fileName: fileDocument.fileName,
+      label: documentCategoryLabel(fileDocument.category),
+      fileType: documentFileType(fileDocument.fileName, fileDocument.mimeType),
+      url: "",
+      linkError: "",
+    });
+    setShareEmail("");
+    setSharePhone("");
+    setShareEmailError("");
+    setSharePhoneError("");
+    setShareWhatsAppNotice("");
+    setShareWhatsAppError("");
+    setShareCopyError("");
+    setSecureLinkCopied(false);
+
     try {
-      if (document.signedUrl) {
-        await navigator.clipboard.writeText(document.signedUrl);
+      let shareUrl: string;
+      if (fileDocument.source === "accountant") {
+        if (!managerAccessToken) throw new Error(t("Sign in again to share this document."));
+        const response = await fetch(
+          `/api/accountant/documents?documentId=${encodeURIComponent(documentId)}`,
+          {
+            cache: "no-store",
+            headers: { Authorization: `Bearer ${managerAccessToken}` },
+          },
+        );
+        const result = await response.json() as {
+          data?: Array<{ id: string; signed_url: string }>;
+          error?: string;
+        };
+        const sharedDocument = result.data?.find((item) => item.id === documentId);
+        if (!response.ok || !sharedDocument?.signed_url) {
+          throw new Error(result.error || "Could not create a fresh document link.");
+        }
+        shareUrl = sharedDocument.signed_url;
       } else {
         const supabase = getSupabaseClient();
         if (!supabase) {
@@ -4736,13 +4966,137 @@ export default function Home() {
         }
         const { data, error } = await supabase.storage
           .from("client-documents")
-          .createSignedUrl(document.storagePath, 60 * 60, { download: document.fileName });
+          .createSignedUrl(fileDocument.storagePath, 60 * 60, { download: fileDocument.fileName });
         if (error) throw new Error(error.message);
-        await navigator.clipboard.writeText(data.signedUrl);
+        shareUrl = data.signedUrl;
       }
-      setDocumentNotice(t("Share link copied. It expires in 1 hour."));
+
+      setDocumentShareDraft((current) => current?.documentId === documentId && current.source === source
+        ? { ...current, url: shareUrl }
+        : current);
     } catch (error: unknown) {
-      setDocumentsError(error instanceof Error ? `${t("Could not copy the share link.")} ${error.message}` : t("Could not copy the share link."));
+      const linkError = error instanceof Error
+        ? `${t("Could not create the secure share link.")} ${error.message}`
+        : t("Could not create the secure share link.");
+      setDocumentShareDraft((current) => current?.documentId === documentId && current.source === source
+        ? { ...current, linkError }
+        : current);
+    }
+  }
+
+  function selectEmailProvider(provider: EmailProvider) {
+    setEmailProvider(provider);
+    setShareEmailError("");
+    if (!rememberEmailProvider) return;
+    try {
+      window.localStorage.setItem(emailProviderStorageKey, provider);
+    } catch (error: unknown) {
+      console.warn("Could not save the selected email provider:", error);
+      setShareEmailError(t("Could not save your email provider preference."));
+    }
+  }
+
+  function setRememberEmailProviderPreference(remember: boolean) {
+    setRememberEmailProvider(remember);
+    setShareEmailError("");
+    try {
+      if (remember) {
+        window.localStorage.setItem(emailProviderStorageKey, emailProvider);
+      } else {
+        window.localStorage.removeItem(emailProviderStorageKey);
+      }
+    } catch (error: unknown) {
+      console.warn("Could not update the saved email provider preference:", error);
+      setShareEmailError(t("Could not save your email provider preference."));
+    }
+  }
+
+  function sendDocumentViaEmail() {
+    const draft = documentShareDraft;
+    if (!draft) return;
+    const email = shareEmail.trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      setShareEmailError(t("Enter a valid email address."));
+      return;
+    }
+    if (!managerAccessToken) {
+      setShareEmailError(t("Sign in again to share this document."));
+      return;
+    }
+
+    setShareEmailError("");
+    setDocumentsError("");
+    setDocumentNotice("");
+    setShareEmailBackgroundNotice(t("Sending email in the background. You can continue working."));
+    setDocumentShareDraft(null);
+
+    const formData = new FormData();
+    formData.set("email", email);
+    formData.set("document_id", draft.documentId);
+    formData.set("document_source", draft.source);
+    formData.set("document_title", draft.label);
+    formData.set("provider", emailProvider);
+
+    void (async () => {
+      try {
+        const response = await fetch("/api/documents/share-email", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${managerAccessToken}` },
+          body: formData,
+        });
+        let result: { error?: string };
+        try {
+          result = await response.json() as { error?: string };
+        } catch {
+          throw new Error(t("The email service returned an invalid response."));
+        }
+        if (!response.ok) throw new Error(result.error || t("Could not send this email."));
+        setShareEmailBackgroundNotice(t("CountaDocs mail service accepted the email. Check the recipient's Inbox and Spam/Junk."));
+      } catch (error: unknown) {
+        setShareEmailBackgroundNotice("");
+        setDocumentsError(error instanceof Error ? error.message : t("Could not send this email."));
+      }
+    })();
+  }
+
+  function sendDocumentViaWhatsApp() {
+    if (!documentShareDraft) return;
+    if (!documentShareDraft.url) {
+      setShareWhatsAppError(documentShareDraft.linkError || t("Secure link is still being prepared."));
+      return;
+    }
+    const digits = sharePhone.replace(/\D/g, "");
+    const cleanPhone = digits.startsWith("00")
+      ? digits.slice(2)
+      : digits.startsWith("0") ? `213${digits.slice(1)}` : digits;
+    if (!/^\d{8,15}$/.test(cleanPhone)) {
+      setSharePhoneError(t("Enter a valid phone number."));
+      return;
+    }
+
+    setSharePhoneError("");
+    setShareWhatsAppError("");
+    setShareWhatsAppNotice("");
+
+    const message = `${documentShareDraft.label} (${documentShareDraft.fileName})\n${documentShareDraft.url}`;
+    window.open(`https://wa.me/${cleanPhone}?text=${encodeURIComponent(message)}`, "_blank", "noopener,noreferrer");
+  }
+
+  async function copySecureDocumentLink() {
+    if (!documentShareDraft?.url) return;
+    setShareCopyError("");
+    try {
+      await navigator.clipboard.writeText(documentShareDraft.url);
+      setSecureLinkCopied(true);
+      if (copiedLinkTimerRef.current !== null) window.clearTimeout(copiedLinkTimerRef.current);
+      copiedLinkTimerRef.current = window.setTimeout(() => {
+        setSecureLinkCopied(false);
+        copiedLinkTimerRef.current = null;
+      }, 2000);
+    } catch (error: unknown) {
+      setShareCopyError(error instanceof Error
+        ? `${t("Could not copy the secure link.")} ${error.message}`
+        : t("Could not copy the secure link."));
     }
   }
 
@@ -6791,7 +7145,7 @@ export default function Home() {
                         </button>
                       )}
                       <div aria-live="polite" className="messages-chat-history" ref={messagesChatHistoryRef}>
-                        {messagesLoading ? (
+                        {messagesLoading && conversationTimeline.length === 0 ? (
                           <p className="messages-chat-empty">{t("Loading messages…")}</p>
                         ) : conversationTimeline.length ? conversationTimeline.map((entry) => {
                           if (entry.kind === "system-event") {
@@ -7084,9 +7438,9 @@ export default function Home() {
                   <Icon name="templates" size={16} /> {t("Document Types")} <Icon name="chevron" size={15} />
                 </button>
               </div>
-              {(documentsError || documentNotice) && (
+              {(documentsError || shareEmailBackgroundNotice || documentNotice) && (
                 <p className={`document-notice${documentsError ? " error" : ""}`} role={documentsError ? "alert" : "status"}>
-                  {documentsError || documentNotice}
+                  {documentsError || shareEmailBackgroundNotice || documentNotice}
                 </p>
               )}
               <section className="content-card documents-library">
@@ -7134,7 +7488,7 @@ export default function Home() {
                     >
                       {t("All")}
                     </button>
-                    {documentTypes.map((option) => (
+                    {Array.from(documentCategoryOptions.values()).map((option) => (
                       <button
                         aria-pressed={documentCategory === option.value}
                         className={`document-category-filter${documentCategory === option.value ? " selected" : ""}`}
@@ -7142,7 +7496,7 @@ export default function Home() {
                         onClick={() => setDocumentCategory(option.value)}
                         type="button"
                       >
-                        {option.isDefault ? t(option.label) : option.label}
+                        {option.label}
                       </button>
                     ))}
                   </div>
@@ -7187,10 +7541,192 @@ export default function Home() {
                       <span>{t("Files submitted to your workspace will appear here.")}</span>
                     </div>
                   )}
-                  {documentsLoading && <p className="notification-status">{t("Loading notifications…")}</p>}
+                  {documentsLoading && documents.length === 0 && <p className="notification-status">{t("Loading documents…")}</p>}
                   {documentsError && <p className="notification-error" role="alert">{documentsError}</p>}
                 </div>
               </section>
+              {documentShareDraft && (
+                <div
+                  className="modal-backdrop document-share-backdrop"
+                  onMouseDown={(event) => {
+                    if (event.target === event.currentTarget) setDocumentShareDraft(null);
+                  }}
+                >
+                  <section
+                    aria-labelledby="document-share-title"
+                    aria-modal="true"
+                    className="request-modal document-share-modal"
+                    role="dialog"
+                    style={{ maxHeight: "none", overflow: "visible" }}
+                  >
+                    <div className="document-share-modal-header">
+                      <div>
+                        <h2 id="document-share-title">
+                          {t("Share Document")}
+                          <svg aria-hidden="true" className="document-share-title-lock" fill="none" height="17" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" viewBox="0 0 24 24" width="17">
+                            <rect height="11" rx="2" width="16" x="4" y="10" />
+                            <path d="M8 10V7a4 4 0 0 1 8 0v3" />
+                          </svg>
+                        </h2>
+                        <p>{documentShareMessage}</p>
+                      </div>
+                      <button
+                        aria-label={t("Close dialog")}
+                        className="icon-button"
+                        onClick={() => setDocumentShareDraft(null)}
+                        type="button"
+                      >
+                        <Icon name="close" />
+                      </button>
+                    </div>
+                    <div className="document-share-security">
+                      <svg aria-hidden="true" fill="none" height="18" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" viewBox="0 0 24 24" width="18">
+                        <rect height="11" rx="2" width="16" x="4" y="10" />
+                        <path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v3" />
+                      </svg>
+                      <span><strong>{t("Secure Sharing")}:</strong> {t("Share securely with the company manager.")}</span>
+                    </div>
+                    {documentShareDraft.linkError && <p className="document-share-inline-error" role="alert">{documentShareDraft.linkError}</p>}
+                    <div className="document-share-options">
+                      <section className="document-share-option-card">
+                        <div className="document-share-option-heading">
+                          <span className="document-share-option-icon email">
+                            <svg aria-hidden="true" fill="none" height="24" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" viewBox="0 0 24 24" width="24">
+                              <rect height="16" rx="2" width="20" x="2" y="4" />
+                              <path d="m22 7-10 6L2 7" />
+                            </svg>
+                          </span>
+                          <span>
+                            <strong>{t("Send via email")}</strong>
+                            <small>{t("Send the original document file from CountaDocs to any email address.")}</small>
+                          </span>
+                        </div>
+                        <form
+                          className="document-share-input-row"
+                          noValidate
+                          onSubmit={(event) => {
+                            event.preventDefault();
+                            sendDocumentViaEmail();
+                          }}
+                        >
+                          <input
+                            aria-label={t("Enter manager's email (e.g. manager@company.com)")}
+                            aria-describedby={shareEmailError ? "document-share-email-error" : undefined}
+                            aria-invalid={Boolean(shareEmailError)}
+                            autoComplete="email"
+                            onChange={(event) => {
+                              setShareEmail(event.target.value);
+                              setShareEmailError("");
+                            }}
+                            placeholder={t("Enter manager's email (e.g. manager@company.com)")}
+                            type="email"
+                            value={shareEmail}
+                          />
+                          <button
+                            className="document-share-send-button"
+                            type="submit"
+                          >
+                            {t("Send")}
+                          </button>
+                        </form>
+                        <div className="document-email-provider-row">
+                          <span className="document-email-provider-label">{t("Provider:")}</span>
+                          <div aria-label={t("Provider:")} className="document-email-provider-pills" role="group">
+                            {emailProviderOptions.map((option) => (
+                              <button
+                                aria-pressed={emailProvider === option.id}
+                                className={`document-email-provider-pill${emailProvider === option.id ? " selected" : ""}`}
+                                key={option.id}
+                                onClick={() => selectEmailProvider(option.id)}
+                                type="button"
+                              >
+                                <EmailProviderIcon provider={option.id} />
+                                {option.label}
+                              </button>
+                            ))}
+                          </div>
+                          <label className="document-email-provider-remember">
+                            <input
+                              checked={rememberEmailProvider}
+                              onChange={(event) => setRememberEmailProviderPreference(event.target.checked)}
+                              type="checkbox"
+                            />
+                            <span>{t("Remember my choice")}</span>
+                          </label>
+                        </div>
+                        {shareEmailError && <p className="document-share-inline-error" id="document-share-email-error" role="alert">{shareEmailError}</p>}
+                      </section>
+                      <section className="document-share-option-card">
+                        <div className="document-share-option-heading">
+                          <span className="document-share-option-icon whatsapp">
+                            <svg aria-hidden="true" fill="currentColor" height="24" viewBox="0 0 24 24" width="24">
+                              <path d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51-.173-.008-.371-.01-.57-.01-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.247-.57-.347m-5.421 7.403h-.004a9.87 9.87 0 0 1-5.031-1.378l-.361-.214-3.741.982.998-3.648-.235-.374a9.86 9.86 0 0 1-1.51-5.26c.001-5.45 4.436-9.884 9.888-9.884 2.64 0 5.122 1.03 6.988 2.898a9.825 9.825 0 0 1 2.893 6.994c-.003 5.45-4.437 9.884-9.885 9.884m8.413-18.297A11.815 11.815 0 0 0 12.05 0C5.495 0 .16 5.335.157 11.892c0 2.096.547 4.142 1.588 5.945L.057 24l6.305-1.654a11.882 11.882 0 0 0 5.683 1.448h.005c6.554 0 11.89-5.335 11.893-11.893a11.821 11.821 0 0 0-3.48-8.413Z" />
+                            </svg>
+                          </span>
+                          <span>
+                            <strong>{t("Send via WhatsApp")}</strong>
+                            <small>{t("Opens WhatsApp with a secure link.")}</small>
+                          </span>
+                        </div>
+                        <div className="document-share-input-row">
+                          <input
+                            aria-label={t("Enter phone number (e.g. +213 ...)")}
+                            aria-describedby={sharePhoneError ? "document-share-phone-error" : undefined}
+                            aria-invalid={Boolean(sharePhoneError)}
+                            autoComplete="tel"
+                            onChange={(event) => {
+                              setSharePhone(event.target.value);
+                              setSharePhoneError("");
+                              setShareWhatsAppError("");
+                              setShareWhatsAppNotice("");
+                            }}
+                            onKeyDown={(event) => {
+                              if (event.key === "Enter") sendDocumentViaWhatsApp();
+                            }}
+                            placeholder={t("Enter phone number (e.g. +213 ...)")}
+                            type="tel"
+                            value={sharePhone}
+                          />
+                          <button className="document-share-send-button" disabled={!documentShareDraft.url} onClick={() => sendDocumentViaWhatsApp()} type="button">
+                            {t("Send")}
+                          </button>
+                        </div>
+                        {sharePhoneError && <p className="document-share-inline-error" id="document-share-phone-error" role="alert">{sharePhoneError}</p>}
+                        {shareWhatsAppError && <p className="document-share-inline-error" role="alert">{shareWhatsAppError}</p>}
+                        {shareWhatsAppNotice && <p className="document-share-inline-success" role="status">{shareWhatsAppNotice}</p>}
+                      </section>
+                      <section className="document-share-option-card document-share-copy-card">
+                        <div className="document-share-option-heading">
+                          <span className="document-share-option-icon link">
+                            <svg aria-hidden="true" fill="none" height="24" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" viewBox="0 0 24 24" width="24">
+                              <path d="M10 13a5 5 0 0 0 7.1 0l3-3A5 5 0 0 0 13 2.9l-1.7 1.7" />
+                              <path d="M14 11a5 5 0 0 0-7.1 0l-3 3A5 5 0 0 0 11 21.1l1.7-1.7" />
+                            </svg>
+                          </span>
+                          <span>
+                            <strong>{t("Copy secure link")}</strong>
+                            <small>{t("Copy view-only link to paste into messages or email.")}</small>
+                          </span>
+                        </div>
+                        <button className="document-share-send-button copy" disabled={!documentShareDraft.url} onClick={() => void copySecureDocumentLink()} type="button">
+                          <svg aria-hidden="true" fill="none" height="15" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" viewBox="0 0 24 24" width="15">
+                            <path d="M10 13a5 5 0 0 0 7.1 0l3-3A5 5 0 0 0 13 2.9l-1.7 1.7" />
+                            <path d="M14 11a5 5 0 0 0-7.1 0l-3 3A5 5 0 0 0 11 21.1l1.7-1.7" />
+                          </svg>
+                          {t(secureLinkCopied ? "Copied!" : "Copy")}
+                        </button>
+                        {shareCopyError && <p className="document-share-inline-error" role="alert">{shareCopyError}</p>}
+                      </section>
+                    </div>
+                    <div className="document-share-footer">
+                      <p>{t("Secure links expire in 1 hour.")}</p>
+                      <button className="primary-button" onClick={() => setDocumentShareDraft(null)} type="button">
+                        {t("Done")}
+                      </button>
+                    </div>
+                  </section>
+                </div>
+              )}
             </>
           )}
 

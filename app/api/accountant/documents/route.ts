@@ -58,12 +58,15 @@ export async function GET(request: Request) {
   const { adminClient, user } = authResult.context;
   if (authResult.context.role === "manager") {
     const managerId = user.id;
-    const { data: managerDocuments, error: managerDocumentsError } = await adminClient
+    const documentId = new URL(request.url).searchParams.get("documentId");
+    const baseQuery = adminClient
       .from("accountant_private_documents")
       .select("id, accountant_id, manager_id, client_id, request_id, accountant_request_id, submission_status, document_type, storage_path, file_name, mime_type, size_bytes, created_at")
-      .eq("manager_id", managerId)
+      .eq("manager_id", managerId);
+    const documentsQuery = documentId ? baseQuery.eq("id", documentId) : baseQuery;
+    const { data: managerDocuments, error: managerDocumentsError } = await documentsQuery
       .order("created_at", { ascending: false })
-      .limit(500);
+      .limit(documentId ? 1 : 500);
     if (managerDocumentsError) return databaseErrorResponse("load submissions for", managerDocumentsError);
 
     const accountantIds = Array.from(new Set((managerDocuments ?? []).map((document) => document.accountant_id)));

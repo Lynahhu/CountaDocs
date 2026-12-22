@@ -84,6 +84,7 @@ The deadline status becomes **Overdue** when the deadline passes without an uplo
 
 3. Configure a verified sender and custom SMTP provider in the Supabase project's **Authentication → SMTP Settings**. Supabase's default email service is restricted and rate-limited, so it is not suitable for sending sign-in codes to all manager addresses. Check the provider's sending limits if delivery fails.
 4. In **Authentication → Email Templates → Magic Link**, make sure the message contains `{{ .Token }}` so clients receive a code.
+5. Document email sharing sends the original attachment from the CountaDocs Gmail account. Set server-only `GMAIL_USER` and `GMAIL_APP_PASSWORD` for `POST /api/documents/share-email`. Create a Google App Password for the sending account (2-Step Verification must be enabled); do not use the account's normal password or expose the app password to the browser or mobile app. The provider selector describes the recipient's mail service; it does not change the sender. Gmail can address Gmail, Outlook, Yahoo, and other valid mailboxes. An SMTP acceptance confirms CountaDocs' mail service accepted the message, but inbox placement depends on the recipient's provider; check Spam/Junk if it is missing.
 
 ### Phone app setup
 

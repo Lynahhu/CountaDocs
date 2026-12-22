@@ -27,17 +27,17 @@ export default function DeadlineTimerPreview({
   const isCancelled = status === "cancelled";
   const submittedMs = submittedAt ? Date.parse(submittedAt) : Number.NaN;
   const referenceNow = isSubmitted && Number.isFinite(submittedMs) ? submittedMs : now;
-  const isOverdue = !isSubmitted && !isCancelled && Number.isFinite(deadlineAt) && deadlineAt <= referenceNow;
+  const isOverdue = !isCancelled && Number.isFinite(deadlineAt) && deadlineAt <= referenceNow;
   const totalSeconds = Number.isFinite(deadlineAt)
     ? Math.floor(Math.abs(deadlineAt - referenceNow) / 1000)
     : 0;
   const hours = String(Math.floor(totalSeconds / 3600)).padStart(2, "0");
   const minutes = String(Math.floor((totalSeconds % 3600) / 60)).padStart(2, "0");
   const seconds = String(totalSeconds % 60).padStart(2, "0");
-  const progressPercent = isSubmitted
-    ? 100
-    : isOverdue
-      ? 0
+  const progressPercent = isOverdue
+    ? 0
+    : isSubmitted
+      ? 100
       : Math.min(100, Math.round((totalSeconds / 86_400) * 100));
   const ringCircumference = 2 * Math.PI * 34;
   const ringAngle = (progressPercent / 100) * 2 * Math.PI;

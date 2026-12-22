@@ -272,7 +272,21 @@ export default function AccountantDocumentsView({
   const selectedTypeRequests = activeRequests.filter((request) =>
     request.document_type === displayedDocumentTypeValue
   );
-  const selectedDeadlineRequest = activeRequests.find((request) => request.id === selectedDeadlineRequestId) ?? null;
+  const selectedDeadlineRequestData = activeRequests.find((request) => request.id === selectedDeadlineRequestId) ?? null;
+  const selectedDeadlineDocuments = selectedDeadlineRequestData
+    ? accountantDocuments.filter((document) =>
+      document.accountant_request_id === selectedDeadlineRequestData.id
+    )
+    : [];
+  const selectedDeadlineRequest = selectedDeadlineRequestData
+    ? {
+      ...selectedDeadlineRequestData,
+      status: selectedDeadlineDocuments.length > 0 ? "submitted" as const : "pending" as const,
+      submitted_at: selectedDeadlineDocuments
+        .map((document) => document.created_at)
+        .sort((left, right) => Date.parse(left) - Date.parse(right))[0] ?? null,
+    }
+    : null;
   const requestsWithDeadline = activeRequests.filter((request) =>
     request.deadline_at !== null && Number.isFinite(Date.parse(request.deadline_at))
   );
