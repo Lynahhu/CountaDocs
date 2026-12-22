@@ -176,3 +176,99 @@ export async function getConnectedAccountantWorkspaceAccess(
     publicWorkspaceId: permanentWorkspace.publicWorkspaceId,
   };
 }
+
+export async function getOrCreateAccountantWorkspaceAccess(
+  adminClient: SupabaseClient,
+  accountantId: string,
+): Promise<{
+  accessCode: string;
+  qrCode: string;
+  publicWorkspaceId: string;
+}> {
+  const loadExisting = async () => {
+    const { data, error } = await adminClient
+      .from("accountant_workspace_credentials")
+      .select("access_code, qr_code")
+      .eq("accountant_id", accountantId)
+      .maybeSingle();
+    if (error) {
+      throw new Error(`Could not load Accountant access code${error.code ? ` (${error.code})` : ""}.`);
+    }
+    return data;
+  };
+
+  let credential = await loadExisting();
+  if (!credential) {
+    for (let attempt = 0; attempt < 8 && !credential; attempt += 1) {
+      const accessCode = generateAccessCode();
+      const qrCode = await buildWorkspaceQrDataUrl(accessCode);
+      const { data, error } = await adminClient
+        .from("accountant_workspace_credentials")
+        .insert({ accountant_id: accountantId, access_code: accessCode, qr_code: qrCode })
+        .select("access_code, qr_code")
+        .maybeSingle();
+      if (!error && data) {
+        credential = data;
+        break;
+      }
+      if (error?.code === "23505") {
+        credential = await loadExisting();
+        continue;
+      }
+      throw new Error(`Could not create Accountant access code${error?.code ? ` (${error.code})` : ""}.`);
+    }
+  }
+
+  if (!credential) {
+    throw new Error("Could not create a unique Accountant access code after several attempts.");
+  }
+  const qrCode = credential.qr_code || await buildWorkspaceQrDataUrl(credential.access_code);
+  if (!credential.qr_code) {
+    const { error } = await adminClient
+      .from("accountant_workspace_credentials")
+      .update({ qr_code: qrCode, updated_at: new Date().toISOString() })
+      .eq("accountant_id", accountantId);
+    if (error) {
+      throw new Error(`Could not save Accountant QR code${error.code ? ` (${error.code})` : ""}.`);
+    }
+  }
+
+  return {
+    accessCode: credential.access_code,
+    qrCode,
+    publicWorkspaceId: `AC-${accountantId.slice(0, 8).toUpperCase()}`,
+  };
+}
+
+export async function rotateAccountantWorkspaceAccess(
+  adminClient: SupabaseClient,
+  accountantId: string,
+): Promise<{
+  accessCode: string;
+  qrCode: string;
+  publicWorkspaceId: string;
+}> {
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    const accessCode = generateAccessCode();
+    const qrCode = await buildWorkspaceQrDataUrl(accessCode);
+    const { data, error } = await adminClient
+      .from("accountant_workspace_credentials")
+      .update({ access_code: accessCode, qr_code: qrCode, updated_at: new Date().toISOString() })
+      .eq("accountant_id", accountantId)
+      .select("access_code, qr_code")
+      .maybeSingle();
+    if (!error && data) {
+      return {
+        accessCode: data.access_code,
+        qrCode: data.qr_code,
+        publicWorkspaceId: `AC-${accountantId.slice(0, 8).toUpperCase()}`,
+      };
+    }
+    if (error?.code === "23505") continue;
+    if (error) {
+      throw new Error(`Could not rotate Accountant access code${error.code ? ` (${error.code})` : ""}.`);
+    }
+    return getOrCreateAccountantWorkspaceAccess(adminClient, accountantId);
+  }
+  throw new Error("Could not generate a unique Accountant access code after several attempts.");
+}

@@ -2,9 +2,10 @@ import { randomUUID } from "node:crypto";
 import { getRequestAuthContext } from "@/lib/manager-auth-server";
 import { checkRateLimit } from "@/lib/rate-limit";
 import { isMissingColumnError } from "@/lib/workspace-access-server";
+import { sendWorkspacePushNotifications } from "@/lib/workspace-push";
 
 const bucketName = "accountant-private-documents";
-const maximumFileBytes = 25 * 1024 * 1024;
+const maximumFileBytes = 20 * 1024 * 1024;
 const allowedMimeTypes = new Set([
   "application/pdf",
   "image/jpeg",
@@ -60,7 +61,7 @@ export async function GET(request: Request) {
     const managerId = user.id;
     const { data: managerDocuments, error: managerDocumentsError } = await adminClient
       .from("accountant_private_documents")
-      .select("id, accountant_id, manager_id, client_id, request_id, submission_status, document_type, storage_path, file_name, mime_type, size_bytes, created_at")
+      .select("id, accountant_id, manager_id, client_id, request_id, accountant_request_id, submission_status, document_type, storage_path, file_name, mime_type, size_bytes, created_at")
       .eq("manager_id", managerId)
       .order("created_at", { ascending: false })
       .limit(500);
@@ -98,7 +99,7 @@ export async function GET(request: Request) {
   const managerId = authResult.context.workspaceManagerId;
   let { data: documents, error } = await adminClient
     .from("accountant_private_documents")
-    .select("id, document_type, storage_path, file_name, mime_type, size_bytes, created_at, manager_id, client_id, request_id, submission_status")
+    .select("id, document_type, storage_path, file_name, mime_type, size_bytes, created_at, manager_id, client_id, request_id, accountant_request_id, submission_status")
     .eq("accountant_id", user.id)
     .eq("manager_id", managerId)
     .order("created_at", { ascending: false })
@@ -115,6 +116,7 @@ export async function GET(request: Request) {
       manager_id: null,
       client_id: null,
       request_id: null,
+      accountant_request_id: null,
       submission_status: "pending",
     }));
     error = fallback.error;
@@ -168,8 +170,8 @@ export async function POST(request: Request) {
 
   const file = formData.get("file");
   const documentType = formData.get("document_type");
-  const rawClientId = formData.get("client_id");
-  const requestedClientId = typeof rawClientId === "string" && rawClientId.trim() ? rawClientId.trim() : null;
+  const rawRequestId = formData.get("accountant_request_id");
+  const accountantRequestId = typeof rawRequestId === "string" ? rawRequestId.trim() : "";
   if (typeof File === "undefined" || !(file instanceof File)) {
     return Response.json({ error: "Choose a document to upload." }, { status: 400 });
   }
@@ -180,47 +182,33 @@ export async function POST(request: Request) {
   ) {
     return Response.json({ error: "Choose a valid document type." }, { status: 400 });
   }
-  const { data: workspaceType, error: typeError } = await adminClient
-    .from("workspace_document_types")
-    .select("value")
-    .eq("manager_id", managerId)
-    .eq("value", documentType)
-    .eq("is_enabled", true)
-    .maybeSingle();
-  if (typeError) return databaseErrorResponse("verify document type for", typeError);
-  if (!workspaceType) {
-    return Response.json({ error: "Choose a document type enabled in this workspace." }, { status: 400 });
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(accountantRequestId)) {
+    return Response.json({ error: "Select a specific document request before uploading." }, { status: 400 });
   }
-  if (requestedClientId) {
-    const { data: clientRow, error: clientError } = await adminClient
-      .from("clients")
-      .select("id")
-      .eq("manager_id", managerId)
-      .eq("id", requestedClientId)
-      .maybeSingle();
-    if (clientError) return databaseErrorResponse("verify client request for", clientError);
-    if (!clientRow) {
-      return Response.json({ error: "The selected client request is not in this workspace." }, { status: 400 });
-    }
+  const { data: requestedDocument, error: requestError } = await adminClient
+    .from("accountant_document_requests")
+    .select("id, document_type, label, client_id, status, submitted_at")
+    .eq("id", accountantRequestId)
+    .eq("manager_id", managerId)
+    .eq("accountant_id", user.id)
+    .maybeSingle();
+  if (requestError) return databaseErrorResponse("verify the exact document request for", requestError);
+  if (!requestedDocument) {
+    return Response.json({ error: "That document request is not assigned to your account." }, { status: 403 });
+  }
+  if (requestedDocument.status === "cancelled") {
+    return Response.json({ error: "That document request has been cancelled." }, { status: 409 });
+  }
+  if (requestedDocument.document_type !== documentType) {
+    return Response.json({ error: "The document type does not match the selected request." }, { status: 400 });
   }
   if (file.size < 1 || file.size > maximumFileBytes) {
-    return Response.json({ error: "Documents must be between 1 byte and 25 MB." }, { status: 413 });
+    return Response.json({ error: "Documents must be between 1 byte and 20 MB." }, { status: 413 });
   }
   const mimeType = file.type.toLowerCase();
   if (!allowedMimeTypes.has(mimeType)) {
     return Response.json({ error: "This document type is not supported." }, { status: 415 });
   }
-
-  let requestId: string | null = null;
-  const { data: requestRow, error: requestError } = await adminClient
-    .from("workspace_document_requests")
-    .select("id")
-    .eq("manager_id", managerId)
-    .eq("document_type", documentType)
-    .eq("is_enabled", true)
-    .maybeSingle();
-  if (requestError) return databaseErrorResponse("find shared document request for", requestError);
-  requestId = requestRow?.id ?? null;
 
   const safeName = file.name
     .replace(/[\\/\0]/g, "_")
@@ -236,13 +224,28 @@ export async function POST(request: Request) {
     return Response.json({ error: "Could not upload the document. Please try again." }, { status: 502 });
   }
 
+  const { data: signedData, error: signedUrlError } = await adminClient.storage
+    .from(bucketName)
+    .createSignedUrl(storagePath, 300);
+  if (signedUrlError || !signedData) {
+    if (signedUrlError) {
+      console.error("Could not create a secure link for an uploaded Accountant document:", signedUrlError);
+    }
+    const { error: cleanupError } = await adminClient.storage.from(bucketName).remove([storagePath]);
+    if (cleanupError) {
+      console.error("Could not remove an Accountant document after its secure link could not be created:", cleanupError);
+    }
+    return Response.json({ error: "Could not prepare a secure link for the uploaded document." }, { status: 502 });
+  }
+
   const { data, error } = await adminClient
     .from("accountant_private_documents")
     .insert({
       accountant_id: user.id,
       manager_id: managerId,
-      client_id: requestedClientId,
-      request_id: requestId,
+      client_id: requestedDocument.client_id === null ? null : String(requestedDocument.client_id),
+      request_id: null,
+      accountant_request_id: requestedDocument.id,
       submission_status: "submitted",
       document_type: documentType,
       storage_path: storagePath,
@@ -250,7 +253,7 @@ export async function POST(request: Request) {
       mime_type: mimeType,
       size_bytes: file.size,
     })
-    .select("id, document_type, file_name, mime_type, size_bytes, created_at, manager_id, client_id, request_id, submission_status")
+    .select("id, document_type, file_name, mime_type, size_bytes, created_at, manager_id, client_id, request_id, accountant_request_id, submission_status")
     .single();
   if (error || !data) {
     const { error: cleanupError } = await adminClient.storage.from(bucketName).remove([storagePath]);
@@ -260,10 +263,51 @@ export async function POST(request: Request) {
     return databaseErrorResponse("save metadata for", error ?? { message: "No row returned." });
   }
 
-  const { data: signedData } = await adminClient.storage.from(bucketName).createSignedUrl(storagePath, 300);
+  const submittedAt = requestedDocument.submitted_at ?? data.created_at;
+  const { data: updatedRequest, error: requestUpdateError } = await adminClient
+    .from("accountant_document_requests")
+    .update({
+      status: "submitted",
+      submitted_at: submittedAt,
+      updated_at: new Date().toISOString(),
+    })
+    .eq("id", requestedDocument.id)
+    .eq("manager_id", managerId)
+    .eq("accountant_id", user.id)
+    .in("status", ["pending", "submitted"])
+    .select("id, status, submitted_at")
+    .maybeSingle();
+  if (requestUpdateError) {
+    console.error("Could not mark Accountant document request submitted:", requestUpdateError);
+  }
+
+  const accountantName = typeof user.user_metadata?.full_name === "string" && user.user_metadata.full_name.trim()
+    ? user.user_metadata.full_name.trim()
+    : user.email?.split("@")[0] || "Accountant";
+  const { data: managerNotifs, error: managerNotifError } = await adminClient
+    .from("workspace_notifications")
+    .insert({
+      manager_id: managerId,
+      recipient_id: managerId,
+      sender_id: user.id,
+      type: "file",
+      title: "Document submitted",
+      message: `${accountantName} submitted ${requestedDocument.label} (${safeName}).`,
+    })
+    .select("id, recipient_id, title, message, related_message_id, related_file_id");
+  if (!managerNotifError && managerNotifs?.length) {
+    void sendWorkspacePushNotifications(adminClient, managerId, managerNotifs).catch(() => {});
+  }
 
   return Response.json(
-    { data: { ...data, signed_url: signedData?.signedUrl } },
+    {
+      data: { ...data, signed_url: signedData.signedUrl },
+      request: updatedRequest ?? {
+        id: requestedDocument.id,
+        status: "submitted",
+        submitted_at: submittedAt,
+      },
+    },
     { status: 201, headers: { "Cache-Control": "no-store" } },
   );
 }
@@ -289,7 +333,7 @@ export async function DELETE(request: Request) {
   const managerId = authResult.context.workspaceManagerId;
   let { data: existing, error: lookupError } = await adminClient
     .from("accountant_private_documents")
-    .select("id, storage_path, manager_id")
+    .select("id, storage_path, manager_id, accountant_request_id")
     .eq("id", id)
     .eq("accountant_id", user.id)
     .eq("manager_id", managerId)
@@ -307,6 +351,12 @@ export async function DELETE(request: Request) {
   if (lookupError) return databaseErrorResponse("find", lookupError);
   if (!existing) {
     return Response.json({ error: "That document was not found." }, { status: 404 });
+  }
+  if (existing.accountant_request_id) {
+    return Response.json(
+      { error: "A file submitted for a specific request cannot be removed after submission." },
+      { status: 409 },
+    );
   }
 
   if (existing.storage_path) {

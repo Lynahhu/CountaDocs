@@ -1,6 +1,6 @@
 import { getRequestAuthContext } from "@/lib/manager-auth-server";
 import {
-  getConnectedAccountantWorkspaceAccess,
+  getOrCreateAccountantWorkspaceAccess,
   getOrCreatePermanentWorkspaceCode,
   isMissingColumnError,
 } from "@/lib/workspace-access-server";
@@ -68,7 +68,7 @@ export async function GET(request: Request) {
         .limit(25)
       : Promise.resolve({ data: [], error: null }),
     role === "accountant"
-      ? getConnectedAccountantWorkspaceAccess(adminClient, managerId)
+      ? getOrCreateAccountantWorkspaceAccess(adminClient, user.id)
       : getOrCreatePermanentWorkspaceCode(adminClient, managerId),
   ]);
   let invitations = invitationResult.data ?? [];
@@ -124,14 +124,14 @@ export async function GET(request: Request) {
   const { data: profiles, error: profilesError } = userIds.size > 0
     ? await adminClient
       .from("profiles")
-      .select("id, full_name, role")
+      .select("id, full_name, role, email")
       .in("id", Array.from(userIds))
     : { data: [], error: null };
   if (profilesError) return databaseErrorResponse("load workspace member profiles for", profilesError);
 
   const profileById = new Map((profiles ?? []).map((profile) => [
     profile.id,
-    { fullName: profile.full_name || "Workspace member", role: profile.role },
+    { fullName: profile.full_name || "Workspace member", role: profile.role, email: profile.email },
   ]));
   const readsByMessage = new Map<string, string[]>();
   const readIdsByMessage = new Map<string, string[]>();
@@ -175,11 +175,13 @@ export async function GET(request: Request) {
           userId: managerId,
           name: profileById.get(managerId)?.fullName || managerResult.data?.name || "Workspace manager",
           role: "manager",
+          email: profileById.get(managerId)?.email ?? "",
         },
         ...(memberResult.data ?? []).map((member) => ({
           userId: member.user_id,
           name: profileById.get(member.user_id)?.fullName ?? "Accountant",
           role: member.role,
+          email: profileById.get(member.user_id)?.email ?? "",
           joinedAt: member.joined_at,
         })),
       ],

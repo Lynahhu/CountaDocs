@@ -290,7 +290,75 @@ export async function getAuthenticatedAccountAccess(
 
   const hasManagerRole = Boolean(managerResult.data);
   const hasAdminRole = adminResult.allowed;
-  const memberships = membershipResult.data ?? [];
+  let memberships = membershipResult.data ?? [];
+  if (
+    profileResult.data?.role === "accountant"
+    && !hasManagerRole
+    && !hasAdminRole
+  ) {
+    const identityResult = await adminClient.auth.admin.getUserById(userId);
+    if (identityResult.error) {
+      return { role: null, roles: [], workspaceManagerId: null, workspaces: [], error: identityResult.error };
+    }
+
+    const identityEmail = normalizeEmail(identityResult.data.user?.email ?? "");
+    if (
+      identityResult.data.user?.email_confirmed_at
+      && identityEmail
+      && identityEmail === normalizeEmail(email)
+    ) {
+      const emailPattern = identityEmail.replace(/[\\%_]/g, "\\$&");
+      const clientMatchesResult = await adminClient
+        .from("clients")
+        .select("manager_id, email")
+        .ilike("email", emailPattern)
+        .limit(100);
+      if (clientMatchesResult.error) {
+        return { role: null, roles: [], workspaceManagerId: null, workspaces: [], error: clientMatchesResult.error };
+      }
+
+      const matchingManagerIds = Array.from(new Set(
+        (clientMatchesResult.data ?? [])
+          .filter((client) => normalizeEmail(client.email) === identityEmail)
+          .map((client) => client.manager_id),
+      ));
+      if (matchingManagerIds.length > 0) {
+        const managersResult = await adminClient
+          .from("managers")
+          .select("user_id")
+          .in("user_id", matchingManagerIds)
+          .limit(1000);
+        if (managersResult.error) {
+          return { role: null, roles: [], workspaceManagerId: null, workspaces: [], error: managersResult.error };
+        }
+
+        const existingManagerIds = new Set(memberships.map((membership) => membership.manager_id));
+        const eligibleManagerIds = Array.from(new Set(
+          (managersResult.data ?? []).map((manager) => manager.user_id),
+        ));
+        const managerIdsToLink = eligibleManagerIds.filter((managerId) => !existingManagerIds.has(managerId));
+        if (managerIdsToLink.length > 0) {
+          const { error: membershipInsertError } = await adminClient
+            .from("workspace_members")
+            .upsert(
+              managerIdsToLink.map((managerId) => ({
+                manager_id: managerId,
+                user_id: userId,
+                role: "accountant",
+              })),
+              { onConflict: "manager_id,user_id", ignoreDuplicates: true },
+            );
+          if (membershipInsertError) {
+            return { role: null, roles: [], workspaceManagerId: null, workspaces: [], error: membershipInsertError };
+          }
+          memberships = [
+            ...memberships,
+            ...managerIdsToLink.map((manager_id) => ({ manager_id })),
+          ];
+        }
+      }
+    }
+  }
   const hasAccountantRole = profileResult.data?.role === "accountant" || memberships.length > 0;
   const roles: AuthenticatedAccountAccess["roles"] = [];
   if (hasAdminRole) roles.push("platform_admin");

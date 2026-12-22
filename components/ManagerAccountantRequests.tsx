@@ -1,0 +1,536 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useState } from "react";
+import DeadlineTimerPreview from "@/components/DeadlineTimerPreview";
+import { getAccountantRequestTiming, type AccountantRequestStatus } from "@/lib/accountant-request-time";
+import { getSupabaseClient } from "@/lib/supabase";
+
+type Accountant = { id: string; name: string; email: string };
+type DocumentType = { value: string; label: string; description: string | null };
+type Client = { id: number; name: string; company_name: string };
+type RequestFile = {
+  id: string;
+  accountant_request_id: string;
+  accountant_id: string;
+  document_type: string;
+  file_name: string;
+  mime_type: string;
+  size_bytes: number;
+  created_at: string;
+  signed_url: string;
+};
+type AccountantRequest = {
+  id: string;
+  accountant_id: string;
+  client_id: number | null;
+  document_type: string;
+  label: string;
+  description: string | null;
+  deadline_at: string | null;
+  status: AccountantRequestStatus;
+  submitted_at: string | null;
+  created_at: string;
+  updated_at: string;
+  client: Client | null;
+  files: RequestFile[];
+};
+type RequestData = {
+  accountants: Accountant[];
+  documentTypes: DocumentType[];
+  clients: Client[];
+  requests: AccountantRequest[];
+};
+
+function formatDeadline(value: string) {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime())
+    ? "Invalid deadline"
+    : new Intl.DateTimeFormat(undefined, {
+      dateStyle: "medium",
+      timeStyle: "short",
+      hourCycle: "h23",
+    }).format(date);
+}
+
+function toLocalDateTimeInput(value: string | null) {
+  if (!value) return "";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  const local = new Date(date.getTime() - date.getTimezoneOffset() * 60_000);
+  return local.toISOString().slice(0, 16);
+}
+
+function formatFileSize(size: number) {
+  return size < 1024 * 1024
+    ? `${Math.max(1, Math.round(size / 1024))} KB`
+    : `${(size / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+export default function ManagerAccountantRequests({
+  accessToken,
+  headers,
+  managerId,
+  refreshSignal = 0,
+  onRequestsChanged,
+}: {
+  accessToken: string;
+  headers: Record<string, string>;
+  managerId: string;
+  refreshSignal?: number;
+  onRequestsChanged?: () => void;
+}) {
+  const [data, setData] = useState<RequestData>({
+    accountants: [],
+    documentTypes: [],
+    clients: [],
+    requests: [],
+  });
+  const [expandedAccountantIds, setExpandedAccountantIds] = useState<Set<string>>(() => new Set());
+  const [deadlineDrafts, setDeadlineDrafts] = useState<Record<string, string>>({});
+  const [docTypeDrafts, setDocTypeDrafts] = useState<Record<string, string>>({});
+  const [clientDrafts, setClientDrafts] = useState<Record<string, string>>({});
+  const [newDeadlineDrafts, setNewDeadlineDrafts] = useState<Record<string, string>>({});
+  const [trackedRequestId, setTrackedRequestId] = useState<string | null>(null);
+  const [now, setNow] = useState(() => Date.now());
+  const [loading, setLoading] = useState(true);
+  const [working, setWorking] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+
+  const refresh = useCallback(async () => {
+    if (!accessToken) return;
+    try {
+      const response = await fetch("/api/team/accountant-requests", {
+        cache: "no-store",
+        headers,
+      });
+      const result = await response.json() as { data?: RequestData; error?: string };
+      if (!response.ok || !result.data) {
+        throw new Error(result.error || "Could not load Accountant document requests.");
+      }
+      setData(result.data);
+      setDeadlineDrafts((current) => {
+        const next = { ...current };
+        for (const request of result.data!.requests) {
+          if (!(request.id in next)) next[request.id] = toLocalDateTimeInput(request.deadline_at);
+        }
+        return next;
+      });
+      setError("");
+    } catch (loadError: unknown) {
+      setError(loadError instanceof Error ? loadError.message : "Could not load Accountant document requests.");
+    } finally {
+      setLoading(false);
+    }
+  }, [accessToken, headers]);
+
+  useEffect(() => {
+    const initialLoad = window.setTimeout(() => void refresh(), 0);
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    const syncInterval = window.setInterval(() => void refresh(), 5000);
+    const handleFocus = () => void refresh();
+    window.addEventListener("focus", handleFocus);
+    return () => {
+      window.clearTimeout(initialLoad);
+      window.clearInterval(timer);
+      window.clearInterval(syncInterval);
+      window.removeEventListener("focus", handleFocus);
+    };
+  }, [refresh, refreshSignal]);
+
+  useEffect(() => {
+    const supabase = getSupabaseClient();
+    if (!supabase || !accessToken || !managerId) return;
+    supabase.realtime.setAuth(accessToken);
+    const channel = supabase
+      .channel(`manager-accountant-requests:${managerId}`)
+      .on("postgres_changes", {
+        event: "*",
+        schema: "public",
+        table: "accountant_document_requests",
+        filter: `manager_id=eq.${managerId}`,
+      }, () => {
+        void refresh();
+        onRequestsChanged?.();
+      })
+      .on("postgres_changes", {
+        event: "*",
+        schema: "public",
+        table: "accountant_private_documents",
+        filter: `manager_id=eq.${managerId}`,
+      }, () => {
+        void refresh();
+        onRequestsChanged?.();
+      })
+      .on("postgres_changes", {
+        event: "*",
+        schema: "public",
+        table: "workspace_members",
+        filter: `manager_id=eq.${managerId}`,
+      }, () => void refresh())
+      .on("postgres_changes", {
+        event: "*",
+        schema: "public",
+        table: "clients",
+        filter: `manager_id=eq.${managerId}`,
+      }, () => void refresh())
+      .subscribe();
+    return () => {
+      void supabase.removeChannel(channel);
+    };
+  }, [accessToken, managerId, onRequestsChanged, refresh]);
+
+  const requestsByAccountant = useMemo(() => {
+    const grouped = new Map<string, AccountantRequest[]>();
+    for (const request of data.requests) {
+      const requests = grouped.get(request.accountant_id) ?? [];
+      requests.push(request);
+      grouped.set(request.accountant_id, requests);
+    }
+    return grouped;
+  }, [data.requests]);
+
+  const trackedRequest = useMemo(
+    () => data.requests.find((request) => request.id === trackedRequestId) ?? null,
+    [data.requests, trackedRequestId],
+  );
+
+  function toggleAccountantGroup(accountantId: string) {
+    setExpandedAccountantIds((current) => {
+      const next = new Set(current);
+      if (next.has(accountantId)) next.delete(accountantId);
+      else next.add(accountantId);
+      return next;
+    });
+  }
+
+  async function createRequest(accountantId: string) {
+    const selectedType = docTypeDrafts[accountantId] || data.documentTypes[0]?.value || "";
+    const selectedClient = clientDrafts[accountantId] || "";
+    const deadlineInput = newDeadlineDrafts[accountantId] || "";
+    if (!selectedType || working) return;
+    setWorking(true);
+    setError("");
+    setNotice("");
+    try {
+      const response = await fetch("/api/team/accountant-requests", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...headers },
+        body: JSON.stringify({
+          accountantId,
+          documentType: selectedType,
+          clientId: selectedClient || null,
+          deadlineAt: deadlineInput ? new Date(deadlineInput).toISOString() : null,
+        }),
+      });
+      const result = await response.json() as { error?: string };
+      if (!response.ok) throw new Error(result.error || "Could not create the document request.");
+      setNotice("Document request added.");
+      setNewDeadlineDrafts((current) => ({ ...current, [accountantId]: "" }));
+      setExpandedAccountantIds((current) => new Set(current).add(accountantId));
+      await refresh();
+      onRequestsChanged?.();
+    } catch (actionError: unknown) {
+      setError(actionError instanceof Error ? actionError.message : "Could not create the document request.");
+    } finally {
+      setWorking(false);
+    }
+  }
+
+  async function updateDeadline(request: AccountantRequest) {
+    if (working) return;
+    const draft = deadlineDrafts[request.id] ?? "";
+    setWorking(true);
+    setError("");
+    setNotice("");
+    try {
+      const response = await fetch("/api/team/accountant-requests", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", ...headers },
+        body: JSON.stringify({
+          id: request.id,
+          deadlineAt: draft ? new Date(draft).toISOString() : null,
+        }),
+      });
+      const result = await response.json() as { error?: string };
+      if (!response.ok) throw new Error(result.error || "Could not update the deadline.");
+      setNotice("Deadline updated.");
+      await refresh();
+      onRequestsChanged?.();
+    } catch (actionError: unknown) {
+      setError(actionError instanceof Error ? actionError.message : "Could not update the deadline.");
+    } finally {
+      setWorking(false);
+    }
+  }
+
+  async function cancelRequest(request: AccountantRequest) {
+    if (working || !window.confirm(`Cancel the request for “${request.label}”?`)) return;
+    setWorking(true);
+    setError("");
+    setNotice("");
+    try {
+      const response = await fetch("/api/team/accountant-requests", {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json", ...headers },
+        body: JSON.stringify({ id: request.id }),
+      });
+      const result = await response.json() as { error?: string };
+      if (!response.ok) throw new Error(result.error || "Could not cancel the request.");
+      setNotice("Request cancelled.");
+      await refresh();
+      onRequestsChanged?.();
+    } catch (actionError: unknown) {
+      setError(actionError instanceof Error ? actionError.message : "Could not cancel the request.");
+    } finally {
+      setWorking(false);
+    }
+  }
+
+  return (
+    <section className="team-card manager-accountant-requests">
+      <div className="team-card-heading">
+        <div>
+          <h2>Document requests by Accountant</h2>
+          <p>Requests are grouped by Accountant. Click an Accountant to expand their individual requests, deadlines, timers, and submissions.</p>
+        </div>
+        <span className="manager-accountant-total-badge">
+          {data.accountants.length} {data.accountants.length === 1 ? "accountant" : "accountants"}
+        </span>
+      </div>
+      {error && <p className="team-error" role="alert">{error}</p>}
+      {notice && <p className="team-success" role="status">{notice}</p>}
+      {loading ? (
+        <p className="team-muted" role="status">Loading Accountant requests…</p>
+      ) : data.accountants.length === 0 ? (
+        <p className="team-muted">Connect an Accountant using their QR code or access code to assign document requests.</p>
+      ) : (
+        <div className="manager-accountant-groups">
+          {data.accountants.map((accountant) => {
+            const requests = requestsByAccountant.get(accountant.id) ?? [];
+            const activeRequests = requests.filter((request) => request.status !== "cancelled");
+            const isExpanded = expandedAccountantIds.has(accountant.id);
+            let pendingCount = 0;
+            let submittedCount = 0;
+            let overdueCount = 0;
+            for (const request of activeRequests) {
+              const timing = getAccountantRequestTiming(request.status, request.deadline_at, now, request.submitted_at);
+              if (timing.displayStatus === "Submitted") submittedCount += 1;
+              else if (timing.displayStatus === "Overdue") overdueCount += 1;
+              else pendingCount += 1;
+            }
+            const defaultDocType = docTypeDrafts[accountant.id] || data.documentTypes[0]?.value || "";
+            const defaultClientId = clientDrafts[accountant.id] || "";
+            const defaultNewDeadline = newDeadlineDrafts[accountant.id] || "";
+
+            return (
+              <div className={`manager-accountant-group${isExpanded ? " expanded" : ""}`} key={accountant.id}>
+                <button
+                  aria-expanded={isExpanded}
+                  className="manager-accountant-summary"
+                  onClick={() => toggleAccountantGroup(accountant.id)}
+                  type="button"
+                >
+                  <span aria-hidden="true" className="manager-accountant-avatar">
+                    {(accountant.name || accountant.email || "A").slice(0, 1).toUpperCase()}
+                  </span>
+                  <span className="manager-accountant-identity">
+                    <span className="manager-accountant-title-row">
+                      <span className="manager-accountant-role-tag">ACCOUNTANT</span>
+                      <strong>{accountant.email || accountant.name}</strong>
+                    </span>
+                    <small>{accountant.name}{accountant.email && accountant.name !== accountant.email ? ` · ${accountant.email}` : ""}</small>
+                  </span>
+                  <span className="manager-accountant-summary-badges">
+                    <span className="manager-accountant-count">
+                      {activeRequests.length} {activeRequests.length === 1 ? "request" : "requests"}
+                    </span>
+                    {pendingCount > 0 && <span className="manager-count-pill pending">{pendingCount} pending</span>}
+                    {submittedCount > 0 && <span className="manager-count-pill submitted">{submittedCount} submitted</span>}
+                    {overdueCount > 0 && <span className="manager-count-pill overdue">{overdueCount} overdue</span>}
+                  </span>
+                  <span aria-hidden="true" className="manager-accountant-arrow">
+                    <svg fill="none" height="16" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.2" viewBox="0 0 24 24" width="16">
+                      <path d="m9 6 6 6-6 6" />
+                    </svg>
+                  </span>
+                </button>
+
+                {isExpanded && (
+                  <div className="manager-accountant-group-content">
+                    {requests.length > 0 ? (
+                      <div className="manager-accountant-request-list">
+                        {requests.map((request) => {
+                          const timing = getAccountantRequestTiming(request.status, request.deadline_at, now, request.submitted_at);
+                          const hasDeadline = request.deadline_at !== null && Number.isFinite(Date.parse(request.deadline_at));
+                          return (
+                            <article className={`manager-accountant-request manager-request-${timing.displayStatus.toLowerCase()}`} key={request.id}>
+                              <div className="manager-accountant-request-main">
+                                <div className="manager-accountant-request-info">
+                                  <div className="manager-accountant-request-title">
+                                    <strong>{request.label}</strong>
+                                    <span className={`manager-request-status manager-request-status-${timing.displayStatus.toLowerCase()}`}>
+                                      {timing.displayStatus}
+                                    </span>
+                                  </div>
+                                  <small>
+                                    {request.client
+                                      ? `${request.client.name}${request.client.company_name ? ` · ${request.client.company_name}` : ""}`
+                                      : "Workspace request"}
+                                  </small>
+                                </div>
+                                <div className="manager-request-deadline">
+                                  <span>
+                                    {request.deadline_at ? `Due ${formatDeadline(request.deadline_at)}` : "No deadline set"}
+                                  </span>
+                                  <strong className={`manager-request-timer manager-request-timer-${timing.displayStatus.toLowerCase()}`}>
+                                    {timing.timerText}
+                                  </strong>
+                                  {hasDeadline && (
+                                    <button
+                                      className="client-deadline-button manager-request-tracker-btn"
+                                      onClick={() => setTrackedRequestId(request.id)}
+                                      type="button"
+                                    >
+                                      Tracker
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                              {request.status === "pending" && (
+                                <div className="manager-request-actions">
+                                  <label>
+                                    Deadline
+                                    <input
+                                      onChange={(event) => setDeadlineDrafts((current) => ({
+                                        ...current,
+                                        [request.id]: event.target.value,
+                                      }))}
+                                      type="datetime-local"
+                                      value={deadlineDrafts[request.id] ?? toLocalDateTimeInput(request.deadline_at)}
+                                    />
+                                  </label>
+                                  <button className="secondary-button" disabled={working} onClick={() => void updateDeadline(request)} type="button">
+                                    Save deadline
+                                  </button>
+                                  <button className="team-text-button" disabled={working} onClick={() => void cancelRequest(request)} type="button">
+                                    Cancel request
+                                  </button>
+                                </div>
+                              )}
+                              {request.submitted_at && (
+                                <small className="manager-request-submitted-at">
+                                  Submitted {formatDeadline(request.submitted_at)}
+                                </small>
+                              )}
+                              {request.files.length > 0 && (
+                                <div className="manager-request-files">
+                                  {request.files.map((file) => (
+                                    <a href={file.signed_url} key={file.id} rel="noreferrer" target="_blank">
+                                      <span>{file.file_name}</span>
+                                      <small>{formatFileSize(file.size_bytes)} · {formatDeadline(file.created_at)}</small>
+                                    </a>
+                                  ))}
+                                </div>
+                              )}
+                            </article>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <p className="team-muted">No document requests for this Accountant yet.</p>
+                    )}
+                    {data.documentTypes.length > 0 ? (
+                      <div className="manager-add-request">
+                        <label>
+                          Document
+                          <select
+                            onChange={(event) => setDocTypeDrafts((current) => ({
+                              ...current,
+                              [accountant.id]: event.target.value,
+                            }))}
+                            value={defaultDocType}
+                          >
+                            {data.documentTypes.map((type) => (
+                              <option key={type.value} value={type.value}>{type.label}</option>
+                            ))}
+                          </select>
+                        </label>
+                        <label>
+                          Client (optional)
+                          <select
+                            onChange={(event) => setClientDrafts((current) => ({
+                              ...current,
+                              [accountant.id]: event.target.value,
+                            }))}
+                            value={defaultClientId}
+                          >
+                            <option value="">Workspace request</option>
+                            {data.clients.map((client) => (
+                              <option key={client.id} value={client.id}>
+                                {client.name}{client.company_name ? ` · ${client.company_name}` : ""}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                        <label>
+                          Deadline (optional)
+                          <input
+                            onChange={(event) => setNewDeadlineDrafts((current) => ({
+                              ...current,
+                              [accountant.id]: event.target.value,
+                            }))}
+                            type="datetime-local"
+                            value={defaultNewDeadline}
+                          />
+                        </label>
+                        <button
+                          className="primary-button"
+                          disabled={working || !defaultDocType}
+                          onClick={() => void createRequest(accountant.id)}
+                          type="button"
+                        >
+                          {working ? "Saving…" : "Add request"}
+                        </button>
+                      </div>
+                    ) : (
+                      <p className="team-muted">Add an enabled document type before creating requests.</p>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {trackedRequest && trackedRequest.deadline_at && (
+        <div
+          className="modal-backdrop deadline-countdown-backdrop accountant-deadline-backdrop"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) setTrackedRequestId(null);
+          }}
+        >
+          <section
+            aria-labelledby="manager-request-tracker-title"
+            aria-modal="true"
+            className="accountant-deadline-dialog"
+            role="dialog"
+          >
+            <DeadlineTimerPreview
+              deadlineAt={Date.parse(trackedRequest.deadline_at)}
+              endText={`${trackedRequest.label} · Due ${formatDeadline(trackedRequest.deadline_at)}`}
+              headingId="manager-request-tracker-title"
+              now={now}
+              onClose={() => setTrackedRequestId(null)}
+              status={trackedRequest.status}
+              submittedAt={trackedRequest.submitted_at}
+              t={(text) => text}
+              variant="accountantModal"
+            />
+          </section>
+        </div>
+      )}
+    </section>
+  );
+}

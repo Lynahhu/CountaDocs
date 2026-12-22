@@ -86,7 +86,10 @@ export async function POST(request: Request) {
   }
   if (accountRole.role) {
     return Response.json(
-      { error: "This account already exists. Sign in and choose a paid plan instead." },
+      {
+        error: "This account already exists. Sign in and choose a paid plan instead.",
+        code: "ACCOUNT_ALREADY_EXISTS",
+      },
       { status: 409 },
     );
   }

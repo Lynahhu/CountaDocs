@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import DeadlineTimerPreview from "@/components/DeadlineTimerPreview";
+import { getAccountantRequestTiming, type AccountantRequestStatus } from "@/lib/accountant-request-time";
 import type { DocumentTypeOption } from "@/lib/document-types";
 
 export type ConnectedClientRequest = {
@@ -15,7 +16,7 @@ export type ConnectedClientRequest = {
 
 export type ConnectedClientDocument = {
   id: string;
-  client_id: string;
+  client_id: number;
   file_name: string;
   mime_type: string;
   size_bytes: number;
@@ -32,7 +33,22 @@ export type ConnectedAccountantDocument = {
   size_bytes: number;
   created_at: string;
   client_id?: string | null;
+  accountant_request_id?: string | null;
   signed_url?: string;
+};
+
+export type ConnectedAccountantRequest = {
+  id: string;
+  document_type: string;
+  label: string;
+  description: string | null;
+  client_id: number | null;
+  client_name: string | null;
+  client_company_name: string | null;
+  deadline_at: string | null;
+  status: AccountantRequestStatus;
+  submitted_at: string | null;
+  created_at: string;
 };
 
 export type SharedDocumentRequest = {
@@ -48,10 +64,10 @@ type QueuedUploadFile = {
   id: string;
   file: File;
   documentType: string;
-  clientId: string | null;
+  requestId: string;
 };
 
-const maximumUploadSize = 25 * 1024 * 1024;
+const maximumUploadSize = 20 * 1024 * 1024;
 const allowedMimeTypes = new Set([
   "application/pdf",
   "image/jpeg",
@@ -100,16 +116,17 @@ function AccountantDeadlineTracker({
   request,
   onClose,
 }: {
-  request: ConnectedClientRequest;
+  request: ConnectedAccountantRequest;
   onClose: () => void;
 }) {
   const deadlineAt = Date.parse(request.deadline_at ?? "");
   const [now, setNow] = useState(() => Date.now());
 
   useEffect(() => {
+    if (request.status === "submitted" || request.status === "cancelled") return;
     const intervalId = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(intervalId);
-  }, []);
+  }, [request.status]);
 
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent) {
@@ -138,17 +155,12 @@ function AccountantDeadlineTracker({
           headingId="accountant-deadline-title"
           now={now}
           onClose={onClose}
+          status={request.status}
+          submittedAt={request.submitted_at}
           t={(text) => text}
-          variant="accountantModal"
+          variant="accountantReadOnlyModal"
         />
         <div className="accountant-deadline-footer">
-          <p>
-            <svg aria-hidden="true" fill="none" height="14" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" viewBox="0 0 24 24" width="14">
-              <rect height="11" rx="2" width="16" x="4" y="10" />
-              <path d="M8 10V7a4 4 0 0 1 8 0v3" />
-            </svg>
-            Set by manager
-          </p>
           <div className="accountant-deadline-footer-actions">
             <button className="cancel-button" onClick={onClose} type="button">Close</button>
           </div>
@@ -189,51 +201,86 @@ function RequestCategoryIcon({ label }: { label: string }) {
 }
 
 export default function AccountantDocumentsView({
-  clientRequests,
-  sharedDocumentRequests = [],
-  clientDocuments,
+  accountantRequests,
   accountantDocuments,
   documentTypes,
-  selectedDocumentType,
-  onSelectDocumentType,
   loading = false,
+  readOnlyPreview = false,
+  requestSyncMessage,
+  requestSyncWorkspaceOptions = [],
   onUploadFile,
   onDeleteAccountantDocument,
   focusFileId,
 }: {
-  clientRequests: ConnectedClientRequest[];
-  sharedDocumentRequests?: SharedDocumentRequest[];
-  clientDocuments: ConnectedClientDocument[];
+  accountantRequests: ConnectedAccountantRequest[];
   accountantDocuments: ConnectedAccountantDocument[];
   documentTypes: DocumentTypeOption[];
-  selectedDocumentType: string;
-  onSelectDocumentType: (value: string) => void;
   loading?: boolean;
-  onUploadFile: (file: File, documentType: string, clientId: string | null) => Promise<void>;
+  readOnlyPreview?: boolean;
+  requestSyncMessage?: string;
+  requestSyncWorkspaceOptions?: Array<{ id: string; name: string }>;
+  onUploadFile: (file: File, documentType: string, requestId: string) => Promise<void>;
   onDeleteAccountantDocument: (id: string) => Promise<void>;
   focusFileId?: string | null;
 }) {
   const [selectedRequestId, setSelectedRequestId] = useState<string | null>(null);
+  const [selectedDocumentType, setSelectedDocumentType] = useState<string | null>(null);
   const [queuedFiles, setQueuedFiles] = useState<QueuedUploadFile[]>([]);
   const [dragActive, setDragActive] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [submittedNotice, setSubmittedNotice] = useState("");
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [localError, setLocalError] = useState("");
-  const [selectedDeadlineRequest, setSelectedDeadlineRequest] = useState<ConnectedClientRequest | null>(null);
+  const [selectedDeadlineRequestId, setSelectedDeadlineRequestId] = useState<string | null>(null);
+  const [now, setNow] = useState(() => Date.now());
+  const [selectionTouched, setSelectionTouched] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const typeLabelByValue = new Map(documentTypes.map((type) => [type.value, type.label]));
-  const requestedTypes = documentTypes.filter((type) =>
-    sharedDocumentRequests.some((request) => request.document_type === type.value)
+  const activeRequests = accountantRequests.filter((request) => request.status !== "cancelled");
+  const firstActiveRequest = activeRequests.reduce<ConnectedAccountantRequest | null>(
+    (first, request) => !first || Date.parse(request.created_at) < Date.parse(first.created_at) ? request : first,
+    null,
   );
-  const selectedRequest = clientRequests.find((request) => request.id === selectedRequestId) ?? null;
-  const deadlineRequests = clientRequests.filter((request) =>
+  const selectedRequest = activeRequests.find((request) => request.id === selectedRequestId)
+    ?? (!selectionTouched ? firstActiveRequest : null);
+  const selectedDocumentTypeValue = selectedDocumentType ?? selectedRequest?.document_type ?? null;
+  const selectedTypeRequests = activeRequests.filter((request) =>
+    request.document_type === selectedDocumentTypeValue
+  );
+  const documentTypeOptionsByValue = new Map(documentTypes.map((type) => [type.value, type]));
+  for (const request of activeRequests) {
+    if (!documentTypeOptionsByValue.has(request.document_type)) {
+      documentTypeOptionsByValue.set(request.document_type, {
+        value: request.document_type,
+        label: request.label,
+      });
+    }
+  }
+  const documentTypeOptions = Array.from(documentTypeOptionsByValue.values());
+  const selectedDeadlineRequest = activeRequests.find((request) => request.id === selectedDeadlineRequestId) ?? null;
+  const requestsWithDeadline = activeRequests.filter((request) =>
     request.deadline_at !== null && Number.isFinite(Date.parse(request.deadline_at))
   );
+  const selectedRequestWithDeadline = selectedRequest?.deadline_at
+    && Number.isFinite(Date.parse(selectedRequest.deadline_at))
+    ? selectedRequest
+    : null;
+  const headerTrackerRequest = selectedRequestWithDeadline
+    ?? (requestsWithDeadline.length === 1 ? requestsWithDeadline[0] : null);
+
+  useEffect(() => {
+    const intervalId = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(intervalId);
+  }, []);
 
   function addFilesToQueue(fileList: FileList | File[]) {
-    if (requestedTypes.length === 0) return;
+    if (readOnlyPreview) return;
+    if (activeRequests.length === 0) return;
+    if (!selectedRequest) {
+      setLocalError("Select a requested document type before adding files.");
+      return;
+    }
     const incoming = Array.from(fileList);
     if (incoming.length === 0) return;
 
@@ -241,7 +288,7 @@ export default function AccountantDocumentsView({
     const errors: string[] = [];
     for (const file of incoming) {
       if (file.size < 1 || file.size > maximumUploadSize) {
-        errors.push(`${file.name} exceeds the 25 MB limit.`);
+        errors.push(`${file.name} exceeds the 20 MB limit.`);
         continue;
       }
       if (!allowedMimeTypes.has(file.type.toLowerCase())) {
@@ -249,10 +296,10 @@ export default function AccountantDocumentsView({
         continue;
       }
       accepted.push({
-        id: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
+        id: crypto.randomUUID(),
         file,
-        documentType: selectedDocumentType,
-        clientId: null,
+        documentType: selectedRequest.document_type,
+        requestId: selectedRequest.id,
       });
     }
     setLocalError(errors[0] ?? "");
@@ -262,7 +309,7 @@ export default function AccountantDocumentsView({
   }
 
   async function handleSubmitDocuments() {
-    if (queuedFiles.length === 0 || submitting) return;
+    if (readOnlyPreview || queuedFiles.length === 0 || submitting) return;
     setSubmitting(true);
     setLocalError("");
     setSubmittedNotice("");
@@ -271,7 +318,7 @@ export default function AccountantDocumentsView({
 
     for (const item of queuedFiles) {
       try {
-        await onUploadFile(item.file, item.documentType, item.clientId);
+        await onUploadFile(item.file, item.documentType, item.requestId);
       } catch (uploadError: unknown) {
         remaining.push(item);
         if (!firstError) {
@@ -302,42 +349,30 @@ export default function AccountantDocumentsView({
     }
   }
 
-  function handleSelectRequest(request: ConnectedClientRequest) {
-    const nextSelected = selectedRequestId === request.id ? null : request.id;
+  function handleSelectRequest(request: ConnectedAccountantRequest) {
+    if (request.status === "cancelled") return;
+    setSelectionTouched(true);
+    const nextSelected = selectedRequest?.id === request.id ? null : request.id;
     setSelectedRequestId(nextSelected);
-    if (nextSelected) {
-      const matchingType = requestedTypes.find(
-        (type) => type.label.toLowerCase() === request.document_set.trim().toLowerCase()
-          || type.value === request.document_set.trim().toLowerCase(),
-      );
-      if (matchingType) onSelectDocumentType(matchingType.value);
-    }
+    setSelectedDocumentType(nextSelected ? request.document_type : null);
+  }
+
+  function handleSelectDocumentType(documentType: string) {
+    setSelectionTouched(true);
+    setSelectedDocumentType(documentType || null);
+    const matchingRequests = activeRequests.filter((request) => request.document_type === documentType);
+    setSelectedRequestId(matchingRequests.length === 1 ? matchingRequests[0].id : null);
   }
 
   const matchedAccountantDocIds = new Set<string>();
-  const sharedRequests = sharedDocumentRequests
-    .filter((request) => requestedTypes.some((type) => type.value === request.document_type))
-    .map((request) => ({
-      id: request.id,
-      name: "Workspace",
-      company_name: "",
-      document_set: request.label,
-      requests: 1,
-      deadline_at: null,
-    }));
-  const requestRows = sharedRequests.map((request) => {
-    const reqClientDocs = clientDocuments.filter((doc) => doc.client_id === request.id);
+  const requestRows = activeRequests.map((request) => {
     const reqAccountantDocs = accountantDocuments.filter((doc) => {
-      if (doc.client_id) return doc.client_id === request.id;
-      const docTypeLabel = typeLabelByValue.get(doc.document_type)?.toLowerCase() ?? "";
-      return docTypeLabel === request.document_set.trim().toLowerCase();
+      return doc.accountant_request_id === request.id;
     });
     for (const doc of reqAccountantDocs) matchedAccountantDocIds.add(doc.id);
     return {
       request,
-      clientDocs: reqClientDocs,
       accountantDocs: reqAccountantDocs,
-      hasUploads: reqClientDocs.length > 0 || reqAccountantDocs.length > 0,
     };
   });
 
@@ -346,86 +381,87 @@ export default function AccountantDocumentsView({
   return (
     <section aria-labelledby="upload-requested-documents-heading" className="accountant-upload-shell">
       <div className="accountant-upload-header">
-        <h2 id="upload-requested-documents-heading">Upload Requested Documents</h2>
-        <p>Select a document category, then upload your files.</p>
-      </div>
-
-      {!loading && deadlineRequests.length > 0 && (
-        <div aria-label="Submission deadline actions" className="accountant-deadline-actions">
-          {deadlineRequests.map((request, index) => (
-            <button
-              aria-label={`View submission deadline ${index + 1}`}
-              className="client-deadline-button"
-              key={request.id}
-              onClick={() => setSelectedDeadlineRequest(request)}
-              type="button"
-            >
-              <svg aria-hidden="true" fill="none" height="14" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" viewBox="0 0 24 24" width="14">
-                <circle cx="12" cy="12" r="9" />
-                <path d="M12 7v5l3 2" />
-              </svg>
-              Deadline
-            </button>
-          ))}
+        <div className="accountant-upload-heading-copy">
+          <h2 id="upload-requested-documents-heading">Upload Requested Documents</h2>
+          <p>Select a requested document type, then upload your files to its matching request.</p>
+          {readOnlyPreview && (
+            <p className="team-muted" role="note">
+              Read-only Manager preview: these requests match your verified email. Sign in with an Accountant workspace membership to upload documents.
+            </p>
+          )}
         </div>
-      )}
+      </div>
 
       <div className="accountant-upload-grid">
         <section aria-labelledby="requested-documents-list-heading" className="accountant-requested-card">
-          <h3 id="requested-documents-list-heading">Requested Documents</h3>
+          <h3
+            className="accountant-requested-card-header accountant-requested-row-bar"
+            id="requested-documents-list-heading"
+            style={{ justifyContent: "space-between" }}
+          >
+            <span>Requested Documents</span>
+            {headerTrackerRequest && (
+              <button
+              aria-label={`View deadline for ${headerTrackerRequest.label}`}
+                className="client-deadline-button"
+                onClick={() => setSelectedDeadlineRequestId(headerTrackerRequest.id)}
+                type="button"
+              >
+              <svg aria-hidden="true" fill="none" height="15" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" viewBox="0 0 24 24" width="15">
+                  <circle cx="12" cy="12" r="9" />
+                  <path d="M12 7v5l3 2" />
+                </svg>
+              Deadline
+              </button>
+            )}
+          </h3>
 
           {loading ? (
             <p className="accountant-requested-empty" role="status">Loading workspace requests…</p>
           ) : requestRows.length > 0 ? (
             <div className="accountant-requested-list">
-              {requestRows.map(({ request, clientDocs, accountantDocs, hasUploads }) => {
-                const isSelected = selectedRequestId === request.id;
+              {requestRows.map(({ request, accountantDocs }) => {
+                const isSelected = selectedRequest?.id === request.id;
+                const timing = getAccountantRequestTiming(request.status, request.deadline_at, now, request.submitted_at);
+                const isSubmitted = timing.displayStatus === "Submitted";
+                const rowStatus = isSubmitted ? "Uploaded Successfully" : "Pending";
+                const statusClass = isSubmitted ? "uploaded" : "pending";
                 return (
                   <div
                     className={`accountant-requested-item${isSelected ? " selected" : ""}`}
                     key={request.id}
                   >
-                    <button
-                      aria-pressed={isSelected}
-                      className="accountant-requested-row"
-                      onClick={() => handleSelectRequest(request)}
-                      type="button"
-                    >
-                      <span className="accountant-requested-icon">
-                        <RequestCategoryIcon label={request.document_set} />
-                      </span>
-                      <span className="accountant-requested-copy">
-                        <strong>{request.document_set}</strong>
-                        <small>
-                          {request.name} · {request.company_name} · PDF, JPEG or PNG
-                        </small>
-                        {request.deadline_at && (
-                          <small className="accountant-requested-deadline">
-                            Due: {formatDeadline24h(request.deadline_at)}
-                          </small>
-                        )}
-                      </span>
-                      <span className={`accountant-requested-status${hasUploads ? " uploaded" : " pending"}`}>
-                        {hasUploads ? (
-                          <>
-                            <svg aria-hidden="true" fill="none" height="12" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.4" viewBox="0 0 24 24" width="12">
-                              <polyline points="20 6 9 17 4 12" />
-                            </svg>
-                            Uploaded
-                          </>
+                    <div className="accountant-requested-row-bar">
+                      <button
+                        aria-pressed={isSelected}
+                        className="accountant-requested-row"
+                        onClick={() => handleSelectRequest(request)}
+                        disabled={request.status === "cancelled"}
+                        type="button"
+                      >
+                        <span className="accountant-requested-icon">
+                          <RequestCategoryIcon label={request.label} />
+                        </span>
+                        <span className="accountant-requested-copy">
+                          <strong>{request.label}</strong>
+                        </span>
+                      </button>
+                      <span className={`accountant-requested-status ${statusClass}`}>
+                        {isSubmitted ? (
+                          <svg aria-hidden="true" fill="none" height="12" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.4" viewBox="0 0 24 24" width="12">
+                            <polyline points="20 6 9 17 4 12" />
+                          </svg>
                         ) : (
-                          <>
-                            <svg aria-hidden="true" fill="none" height="12" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.1" viewBox="0 0 24 24" width="12">
-                              <circle cx="12" cy="12" r="9" />
-                              <path d="M12 7v5l3 2" />
-                            </svg>
-                            Pending
-                          </>
+                          <svg aria-hidden="true" fill="none" height="12" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" viewBox="0 0 24 24" width="12">
+                            <circle cx="12" cy="12" r="9" />
+                            <path d="M12 7v5l3 2" />
+                          </svg>
                         )}
+                        {rowStatus}
                       </span>
-                    </button>
+                    </div>
 
-                    {(accountantDocs.length > 0 || clientDocs.length > 0) && (
+                    {accountantDocs.length > 0 && (
                       <div className="accountant-requested-files">
                         {accountantDocs.map((doc) => (
                           <div
@@ -447,33 +483,17 @@ export default function AccountantDocumentsView({
                               <span className="accountant-uploaded-chip-name">{doc.file_name}</span>
                             )}
                             <span className="accountant-uploaded-chip-size">{formatFileSize(doc.size_bytes)}</span>
-                            <button
-                              aria-label={`Remove ${doc.file_name}`}
-                              className="accountant-uploaded-chip-remove"
-                              disabled={deletingId === doc.id}
-                              onClick={() => void handleDeleteUploaded(doc.id)}
-                              type="button"
-                            >
-                              ×
-                            </button>
-                          </div>
-                        ))}
-                        {clientDocs.map((doc) => (
-                          <div className="accountant-uploaded-chip" key={`client-${doc.id}`}>
-                            <span aria-hidden="true" className="accountant-uploaded-chip-icon">
-                              <svg fill="none" height="14" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" viewBox="0 0 24 24" width="14">
-                                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-                                <path d="M14 2v6h6" />
-                              </svg>
-                            </span>
-                            {doc.signed_url ? (
-                              <a className="accountant-uploaded-chip-name" href={doc.signed_url} rel="noreferrer" target="_blank">
-                                {doc.file_name}
-                              </a>
-                            ) : (
-                              <span className="accountant-uploaded-chip-name">{doc.file_name}</span>
+                            {!doc.accountant_request_id && (
+                              <button
+                                aria-label={`Remove ${doc.file_name}`}
+                                className="accountant-uploaded-chip-remove"
+                                disabled={deletingId === doc.id}
+                                onClick={() => void handleDeleteUploaded(doc.id)}
+                                type="button"
+                              >
+                                ×
+                              </button>
                             )}
-                            <span className="accountant-uploaded-chip-size">{formatFileSize(doc.size_bytes)}</span>
                           </div>
                         ))}
                       </div>
@@ -485,7 +505,16 @@ export default function AccountantDocumentsView({
           ) : (
             <div className="accountant-requested-empty">
               <strong>No requested documents yet</strong>
-              <span>Requests added by your manager in Clients will appear here.</span>
+              <span>{requestSyncMessage || "Requests assigned to your account will appear here."}</span>
+              {requestSyncWorkspaceOptions.map((workspace) => (
+                <a
+                  className="accountant-requested-workspace-link"
+                  href={`/accountant?workspaceId=${encodeURIComponent(workspace.id)}&view=documents`}
+                  key={workspace.id}
+                >
+                  Open {workspace.name}
+                </a>
+              ))}
             </div>
           )}
 
@@ -532,46 +561,54 @@ export default function AccountantDocumentsView({
         </section>
 
         <section className="accountant-upload-controls">
-          <label className="accountant-upload-type-label" htmlFor="accountant-document-type">
+          <label className="accountant-upload-type-label" htmlFor="accountant-document-request">
             Document Type
           </label>
           <select
             className="accountant-upload-type-select"
-            disabled={requestedTypes.length === 0}
-            id="accountant-document-type"
-            onChange={(event) => onSelectDocumentType(event.target.value)}
-            value={requestedTypes.some((type) => type.value === selectedDocumentType) ? selectedDocumentType : ""}
+            disabled={loading || documentTypeOptions.length === 0}
+            id="accountant-document-request"
+            onChange={(event) => handleSelectDocumentType(event.target.value)}
+            value={selectedDocumentTypeValue ?? ""}
           >
-            {requestedTypes.map((option) => (
-              <option key={option.value} value={option.value}>
-                {option.label}
+            <option value="">
+              {documentTypeOptions.length > 0 ? "Select a type" : "No document types available"}
+            </option>
+            {documentTypeOptions.map((type) => (
+              <option key={type.value} value={type.value}>
+                {type.label}
               </option>
             ))}
-            {requestedTypes.length === 0 && <option value="">No document types requested</option>}
           </select>
 
           <div
-            className={`accountant-upload-dropzone${dragActive ? " drag-active" : ""}${requestedTypes.length === 0 ? " disabled" : ""}`}
+            className={`accountant-upload-dropzone${dragActive ? " drag-active" : ""}${!selectedRequest || readOnlyPreview ? " disabled" : ""}`}
             onDragLeave={() => setDragActive(false)}
             onDragOver={(event) => {
               event.preventDefault();
-              setDragActive(true);
+              if (!readOnlyPreview) setDragActive(true);
             }}
             onDrop={(event) => {
               event.preventDefault();
               setDragActive(false);
-              addFilesToQueue(event.dataTransfer.files);
+              if (!readOnlyPreview) addFilesToQueue(event.dataTransfer.files);
             }}
           >
             <svg aria-hidden="true" className="accountant-upload-cloud" fill="none" height="44" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.9" viewBox="0 0 24 24" width="44">
               <path d="M12 16V8m0 0-3 3m3-3 3 3" />
               <path d="M20 16.5a4.5 4.5 0 0 0-3.5-4.39 6 6 0 1 0-11.5 1.89A3.5 3.5 0 0 0 5.5 21H16a4 4 0 0 0 4-4.5Z" />
             </svg>
-            <strong>{requestedTypes.length === 0 ? "No documents requested yet" : "Drag and drop your files here"}</strong>
+            <strong>{activeRequests.length === 0 ? "No documents requested yet" : "Drag and drop your files here"}</strong>
             <span>
-              {requestedTypes.length === 0
-                ? "Your manager's requested document types will appear here."
-                : "Or browse your device to upload multiple files."}
+              {activeRequests.length === 0
+                ? "Your manager's requests will appear here."
+                : !selectedRequest
+                  ? selectedDocumentTypeValue && selectedTypeRequests.length === 0
+                    ? "This type is in the Manager's workspace list, but has not been requested for your account yet."
+                    : selectedDocumentTypeValue
+                      ? "Select the exact matching request in the list before adding files."
+                      : "Select a requested type above before adding files."
+                  : "Or browse your device to upload multiple files."}
             </span>
             <label className="accountant-upload-choose-btn">
               <svg aria-hidden="true" fill="none" height="15" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" viewBox="0 0 24 24" width="15">
@@ -580,7 +617,7 @@ export default function AccountantDocumentsView({
               Choose Files
               <input
                 accept=".pdf,.png,.jpg,.jpeg,.webp,.heic,.csv,.xls,.xlsx,.doc,.docx,application/pdf,image/jpeg,image/png"
-                disabled={requestedTypes.length === 0}
+                disabled={!selectedRequest || readOnlyPreview}
                 multiple
                 onChange={(event) => {
                   if (event.currentTarget.files) addFilesToQueue(event.currentTarget.files);
@@ -590,20 +627,30 @@ export default function AccountantDocumentsView({
                 type="file"
               />
             </label>
-            <small>PDF, JPEG, PNG • Max 25 MB per file</small>
+            <small>PDF, JPEG, PNG • Max 20 MB per file</small>
           </div>
 
           <div className="accountant-upload-info">
             <span aria-hidden="true" className="accountant-upload-info-dot">i</span>
             <span>
-              {requestedTypes.length === 0
-                ? "You can upload documents after your manager requests a document type."
-                : selectedRequest
-                ? `Files will be assigned to ${selectedRequest.name} (${selectedRequest.document_set}) under ${typeLabelByValue.get(selectedDocumentType) ?? selectedDocumentType}.`
-                : "Files will be automatically assigned to the selected document type."}
+              {!selectedDocumentTypeValue
+                ? "Select a document type before uploading."
+                : !selectedRequest
+                  ? selectedTypeRequests.length === 0
+                    ? "The Manager must create a request for this type before you can upload it."
+                    : "Choose the exact matching request from the list before uploading."
+                : `Files will be attached to ${selectedRequest.label}${selectedRequest.client_name ? ` for ${selectedRequest.client_name}` : ""} (${typeLabelByValue.get(selectedRequest.document_type) ?? selectedRequest.document_type}).`}
             </span>
-            {selectedRequest && (
-              <button className="accountant-upload-clear-link" onClick={() => setSelectedRequestId(null)} type="button">
+            {(selectedRequest || selectedDocumentType) && (
+              <button
+                className="accountant-upload-clear-link"
+                onClick={() => {
+                  setSelectionTouched(true);
+                  setSelectedRequestId(null);
+                  setSelectedDocumentType(null);
+                }}
+                type="button"
+              >
                 Clear
               </button>
             )}
@@ -634,7 +681,7 @@ export default function AccountantDocumentsView({
 
           <button
             className="accountant-upload-submit-btn"
-            disabled={requestedTypes.length === 0 || submitting || queuedFiles.length === 0}
+            disabled={readOnlyPreview || !selectedRequest || submitting || queuedFiles.length === 0}
             onClick={() => void handleSubmitDocuments()}
             type="button"
           >
@@ -648,7 +695,7 @@ export default function AccountantDocumentsView({
       </div>
       {selectedDeadlineRequest && (
         <AccountantDeadlineTracker
-          onClose={() => setSelectedDeadlineRequest(null)}
+          onClose={() => setSelectedDeadlineRequestId(null)}
           request={selectedDeadlineRequest}
         />
       )}

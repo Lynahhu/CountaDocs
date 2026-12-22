@@ -1,4 +1,5 @@
 import { getRequestAuthContext } from "@/lib/manager-auth-server";
+import { syncClientDeadlineToExistingRequests } from "@/lib/client-accountant-sync";
 import {
   formatDeadlineDateAndTime24,
   normalizeDeadlineTimeZone,
@@ -69,7 +70,7 @@ export async function PATCH(request: Request) {
   const { adminClient, user } = authResult.context;
   const { data: current, error: currentError } = await adminClient
     .from("clients")
-    .select("id, deadline_at, deadline_notification_status, deadline_notification_last_error")
+    .select("id, email, document_set, deadline_at, deadline_notification_status, deadline_notification_last_error")
     .eq("id", clientId)
     .eq("manager_id", user.id)
     .maybeSingle();
@@ -153,6 +154,14 @@ export async function PATCH(request: Request) {
       { status: 409 },
     );
   }
+
+  await syncClientDeadlineToExistingRequests(adminClient, {
+    managerId: user.id,
+    clientId: Number(data.id),
+    clientEmail: typeof current.email === "string" ? current.email : null,
+    documentSet: typeof current.document_set === "string" ? current.document_set : null,
+    deadlineAt: data.deadline_at as string | null,
+  });
 
   let notificationResult: {
     status: "sent" | "skipped" | "failed";

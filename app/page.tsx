@@ -9,6 +9,7 @@ import { createPortal } from "react-dom";
 import { getCountries, getCountryCallingCode, parsePhoneNumberFromString, type CountryCode } from "libphonenumber-js";
 import type { Session, User } from "@supabase/supabase-js";
 import DeadlineTimerPreview from "@/components/DeadlineTimerPreview";
+import ManagerAccountantRequests from "@/components/ManagerAccountantRequests";
 import WorkspaceTeam from "@/components/WorkspaceTeam";
 import {
   getServerManagedAccessToken,
@@ -90,8 +91,7 @@ function getAccountantPostAuthPath(workspaces: AuthWorkspace[], invite: string, 
   } catch (error: unknown) {
     console.warn("Could not restore the previous accountant workspace selection.", error);
   }
-  if (!hasActiveWorkspace) return "/accountant?join=1";
-  if (accountantWorkspaceIds.includes(activeWorkspaceId)) {
+  if (hasActiveWorkspace && accountantWorkspaceIds.includes(activeWorkspaceId)) {
     return `/accountant?workspaceId=${encodeURIComponent(activeWorkspaceId)}`;
   }
   if (accountantWorkspaceIds.length > 1) return "/accountant?switcher=1";
@@ -843,7 +843,7 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
     "Persistent pin notifications require Supabase migration 20261212000000_pinned_message_system_events.sql.": "Les notifications d’épinglage persistantes nécessitent la migration Supabase 20261212000000_pinned_message_system_events.sql.",
     "Delete this message?": "Supprimer ce message ?", "Confirm delete?": "Confirmer la suppression ?", "Confirm delete message": "Confirmer la suppression du message",
     "Message actions": "Actions du message", "Reply, forward, and pin require the latest Supabase Messages migration.": "Répondre, transférer et épingler nécessitent la dernière migration Supabase des messages.", "Message info": "Infos du message", Reply: "Répondre", Copy: "Copier", Forward: "Transférer", Pin: "Épingler", Unpin: "Désépingler", Pinned: "Épinglé", "Forwarded message": "Message transféré", "Replying to": "En réponse à", Read: "Lu", "Not read": "Non lu", "Read by client": "Lu par le client", "Read by you": "Lu par vous", "Not read yet": "Pas encore lu", "Forward to": "Transférer à", "Choose a client": "Choisir un client", Copied: "Copié", Forwarded: "Transféré", "Sent at": "Envoyé le", "Read at": "Lu le", "Original message unavailable": "Message d’origine indisponible",
-    "Edit message": "Modifier le message", "Delete message": "Supprimer le message",
+    "Edit message": "Modifier le message", "Editing message": "Modification du message", "Cancel editing": "Annuler la modification", "(edited)": "(modifié)", "Delete message": "Supprimer le message",
     Edit: "Modifier", Save: "Enregistrer", "Saving…": "Enregistrement…", "Deleting…": "Suppression…",
     "Messages must be 4,000 characters or fewer.": "Les messages ne peuvent pas dépasser 4 000 caractères.",
     All: "Tout", "All Clients": "Tous les clients", "Bank Statements": "Relevés bancaires",
@@ -851,7 +851,7 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
     "Search documents...": "Rechercher des documents...", "Upload document": "Téléverser un document",
     "New document type...": "Nouveau type de document...",
     Add: "Ajouter", "This document type already exists.": "Ce type de document existe déjà.",
-    "Document types": "Types de documents", "Document Types": "Types de documents", "Added document types": "Types ajoutés", "Manage Accountants": "Gérer les comptables",
+    "Document types": "Types de documents", "Document Types": "Types de documents", "Added document types": "Types ajoutés", "Assign to Accountant": "Attribuer au comptable", "Match by client email automatically": "Associer automatiquement par e-mail", "Manage Accountants": "Gérer les comptables",
     "Add type": "Ajouter un type", "Add document type": "Ajouter un type de document",
     "Delete document type": "Supprimer le type de document", "Delete type": "Supprimer le type",
     "Use type": "Utiliser ce type", document: "document", "Type name": "Nom du type",
@@ -989,6 +989,7 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
     "Access your workspace": "Accédez à votre espace",
     "Enter your email and we’ll send you a 6-digit verification code.": "Saisissez votre e-mail et nous vous enverrons un code de vérification à 6 chiffres.",
     "A six-digit code has been requested. Check your inbox and spam folder.": "Un code à six chiffres a été demandé. Vérifiez votre boîte de réception et vos courriers indésirables.",
+    "Existing account found. A sign-in code was sent to your email.": "Un compte existe déjà. Un code de connexion a été envoyé à votre adresse e-mail.",
     "This email is not authorized for manager access. Contact your administrator.": "Cette adresse e-mail n’est pas autorisée à accéder à l’espace manager. Contactez votre administrateur.",
     "Could not verify manager access. Please try again.": "Impossible de vérifier l’accès manager. Réessayez.",
     "Could not send the verification code. Please try again later.": "Impossible d’envoyer le code de vérification. Réessayez plus tard.",
@@ -1175,10 +1176,7 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
     "You will review and authorize the payment on the secure gateway.": "Vous vérifierez et validerez le paiement sur la passerelle sécurisée.",
     "After payment, a sign-in code sent to this email confirms it belongs to you and links your plan.": "Après le paiement, un code envoyé à cette adresse confirme qu’elle vous appartient et relie votre offre à votre compte.",
     "Your plan activates after Chargily verifies payment.": "Votre offre sera activée après vérification du paiement par Chargily.",
-    "Loading plan…": "Chargement de l’offre…",
     "Verifying payment…": "Vérification du paiement…",
-    "Plan unavailable": "Offre indisponible",
-    "Could not load your plan. Please refresh or contact support.": "Impossible de charger votre offre. Actualisez la page ou contactez l’assistance.",
     "Chargily Pay": "Chargily Pay",
     "Secure payment gateway in Algeria": "Passerelle de paiement sécurisée en Algérie",
     "Supports Carte EDAHABIA (Algérie Poste) and CIB bank cards": "Cartes EDAHABIA (Algérie Poste) et CIB acceptées",
@@ -1209,7 +1207,7 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
     "Persistent pin notifications require Supabase migration 20261212000000_pinned_message_system_events.sql.": "تتطلب إشعارات التثبيت الدائمة ترحيل Supabase 20261212000000_pinned_message_system_events.sql.",
     "Delete this message?": "هل تريد حذف هذه الرسالة؟", "Confirm delete?": "تأكيد الحذف؟", "Confirm delete message": "تأكيد حذف الرسالة",
     "Message actions": "إجراءات الرسالة", "Reply, forward, and pin require the latest Supabase Messages migration.": "تتطلب ميزات الرد وإعادة التوجيه والتثبيت أحدث ترحيل لرسائل Supabase.", "Message info": "معلومات الرسالة", Reply: "رد", Copy: "نسخ", Forward: "إعادة توجيه", Pin: "تثبيت", Unpin: "إلغاء التثبيت", Pinned: "مثبتة", "Forwarded message": "رسالة معاد توجيهها", "Replying to": "رد على", Read: "مقروء", "Not read": "غير مقروء", "Read by client": "قرأها العميل", "Read by you": "قرأتها", "Not read yet": "لم تُقرأ بعد", "Forward to": "إعادة التوجيه إلى", "Choose a client": "اختر عميلاً", Copied: "تم النسخ", Forwarded: "تمت إعادة التوجيه", "Sent at": "أُرسلت في", "Read at": "قُرئت في", "Original message unavailable": "الرسالة الأصلية غير متاحة",
-    "Edit message": "تعديل الرسالة", "Delete message": "حذف الرسالة",
+    "Edit message": "تعديل الرسالة", "Editing message": "تعديل الرسالة", "Cancel editing": "إلغاء التعديل", "(edited)": "(تم التعديل)", "Delete message": "حذف الرسالة",
     Edit: "تعديل", Save: "حفظ", "Saving…": "جارٍ الحفظ…", "Deleting…": "جارٍ الحذف…",
     "Messages must be 4,000 characters or fewer.": "يجب ألا تتجاوز الرسائل 4000 حرف.",
     All: "الكل", "All Clients": "كل العملاء", "Bank Statements": "كشوف الحسابات",
@@ -1217,7 +1215,7 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
     "Search documents...": "ابحث عن المستندات...", "Upload document": "رفع مستند",
     "New document type...": "نوع مستند جديد...",
     Add: "إضافة", "This document type already exists.": "نوع المستند هذا موجود بالفعل.",
-    "Document types": "أنواع المستندات", "Document Types": "أنواع المستندات", "Added document types": "الأنواع المضافة", "Manage Accountants": "إدارة المحاسبين",
+    "Document types": "أنواع المستندات", "Document Types": "أنواع المستندات", "Added document types": "الأنواع المضافة", "Assign to Accountant": "تعيين لمحاسب", "Match by client email automatically": "الربط تلقائياً عبر البريد الإلكتروني", "Manage Accountants": "إدارة المحاسبين",
     "Add type": "إضافة نوع", "Add document type": "إضافة نوع مستند",
     "Delete document type": "حذف نوع المستند", "Delete type": "حذف النوع",
     "Use type": "استخدام النوع", document: "مستند", "Type name": "اسم النوع",
@@ -1355,6 +1353,7 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
     "Access your workspace": "الدخول إلى مساحة عملك",
     "Enter your email and we’ll send you a 6-digit verification code.": "أدخل بريدك الإلكتروني وسنرسل لك رمز تحقق مكوناً من 6 أرقام.",
     "A six-digit code has been requested. Check your inbox and spam folder.": "تم طلب رمز مكون من 6 أرقام. تحقق من صندوق الوارد والبريد غير المرغوب فيه.",
+    "Existing account found. A sign-in code was sent to your email.": "هذا الحساب موجود بالفعل. تم إرسال رمز تسجيل الدخول إلى بريدك الإلكتروني.",
     "This email is not authorized for manager access. Contact your administrator.": "هذا البريد الإلكتروني غير مصرح له بالوصول كمدير. تواصل مع المسؤول.",
     "Could not verify manager access. Please try again.": "تعذر التحقق من صلاحية وصول المدير. حاول مرة أخرى.",
     "Could not send the verification code. Please try again later.": "تعذر إرسال رمز التحقق. حاول مرة أخرى لاحقاً.",
@@ -1541,10 +1540,7 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
     "You will review and authorize the payment on the secure gateway.": "ستراجع وتؤكد عملية الدفع في بوابة الدفع الآمنة.",
     "After payment, a sign-in code sent to this email confirms it belongs to you and links your plan.": "بعد الدفع، يؤكد رمز تسجيل الدخول المرسل إلى هذا البريد أنه يخصك ويربط خطتك بحسابك.",
     "Your plan activates after Chargily verifies payment.": "سيتم تفعيل خطتك بعد أن تتحقق Chargily من الدفع.",
-    "Loading plan…": "جارٍ تحميل الخطة…",
     "Verifying payment…": "جارٍ التحقق من الدفع…",
-    "Plan unavailable": "الخطة غير متاحة",
-    "Could not load your plan. Please refresh or contact support.": "تعذر تحميل خطتك. حدّث الصفحة أو تواصل مع الدعم.",
     "Chargily Pay": "شارجيلي باي (Chargily Pay)",
     "Secure payment gateway in Algeria": "بوابة دفع إلكتروني آمنة في الجزائر",
     "Supports Carte EDAHABIA (Algérie Poste) and CIB bank cards": "دعم بطاقة الذهبية (بريد الجزائر) والبطاقات البنكية CIB",
@@ -1758,14 +1754,12 @@ export default function Home() {
   const verifiedAccessTokenRef = useRef<string | null>(null);
   const [authUser, setAuthUser] = useState<User | null>(null);
   const [workspacePlan, setWorkspacePlan] = useState<PlanId | "free">("free");
+  const [workspacePlanReady, setWorkspacePlanReady] = useState(false);
   const [demoPlanPreview, setDemoPlanPreview] = useState<DemoPlanPreview | null>(null);
-  const [demoTrialExpired, setDemoTrialExpired] = useState(false);
   const [workspacePlanExpiresAt, setWorkspacePlanExpiresAt] = useState<string | null>(null);
   const [workspacePlanIsTrial, setWorkspacePlanIsTrial] = useState(false);
   const [workspaceTrialExpired, setWorkspaceTrialExpired] = useState(false);
   const [workspaceTrialClock, setWorkspaceTrialClock] = useState<number | null>(null);
-  const [workspacePlanLoading, setWorkspacePlanLoading] = useState(false);
-  const [workspacePlanUnavailable, setWorkspacePlanUnavailable] = useState(false);
   const [awaitingPlanVerification, setAwaitingPlanVerification] = useState(false);
   const [planRefreshVersion, setPlanRefreshVersion] = useState(0);
   const authUserIdRef = useRef<string | null>(null);
@@ -1812,8 +1806,9 @@ export default function Home() {
   const [messageDraft, setMessageDraft] = useState("");
   const [sendingMessage, setSendingMessage] = useState(false);
   const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
-  const [editMessageDraft, setEditMessageDraft] = useState("");
   const [savingMessageEdit, setSavingMessageEdit] = useState(false);
+  const [editedMessageIds, setEditedMessageIds] = useState<Set<string>>(() => new Set());
+  const messageComposerRef = useRef<HTMLTextAreaElement>(null);
   const [deletingMessageId, setDeletingMessageId] = useState<string | null>(null);
   const [confirmingDeleteMessageId, setConfirmingDeleteMessageId] = useState<string | null>(null);
   const [openMessageActionsId, setOpenMessageActionsId] = useState<string | null>(null);
@@ -1959,6 +1954,14 @@ export default function Home() {
   const [publicWorkspaceId, setPublicWorkspaceId] = useState("WS-00001");
   const [showConnectClientsModal, setShowConnectClientsModal] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
+  const [managerAccessToken, setManagerAccessToken] = useState("");
+  const [connectedAccountants, setConnectedAccountants] = useState<Array<{ id: string; name: string; email: string }>>([]);
+  const [selectedRequestAccountantId, setSelectedRequestAccountantId] = useState("");
+  const [accountantRequestsRefreshSignal, setAccountantRequestsRefreshSignal] = useState(0);
+  const managerRequestHeaders = useMemo(
+    () => (managerAccessToken ? { Authorization: `Bearer ${managerAccessToken}` } : {}),
+    [managerAccessToken],
+  );
 
   useLayoutEffect(() => {
     const savedScreen = readPersistedScreen() ?? (restoredWorkspaceUiState ? "app" : null);
@@ -2352,11 +2355,10 @@ export default function Home() {
       authUserIdRef.current = nextUserId;
       if (userChanged) {
         setWorkspacePlan("free");
+        setWorkspacePlanReady(false);
         setWorkspacePlanExpiresAt(null);
         setWorkspacePlanIsTrial(false);
         setWorkspaceTrialExpired(false);
-        setWorkspacePlanLoading(Boolean(nextUser));
-        setWorkspacePlanUnavailable(false);
         setWorkspaceNotifications([]);
         setWorkspaceNotificationError("");
         setWorkspaceRealtimeError("");
@@ -2432,11 +2434,14 @@ export default function Home() {
           || "";
         const inviteQuery = invite ? `&invite=${encodeURIComponent(invite)}` : "";
         if (authRole === "accountant" || (accessResult.role === "accountant" && !hasManagerWorkspace)) {
-          const requireJoin = event !== "INITIAL_SESSION";
+          const hasAccountantWorkspace = workspaces.some((workspace) => workspace.role === "accountant");
+          const requireJoin = !invite && !hasAccountantWorkspace;
           if (requireJoin) clearStoredAccountantWorkspace();
           const accountantPath = getAccountantPostAuthPath(workspaces, invite, requireJoin);
           if (accountantPath.startsWith("/accountant?join=1")) {
             window.sessionStorage.setItem(accountantAuthHandoffKey, "1");
+          } else {
+            window.sessionStorage.removeItem(accountantAuthHandoffKey);
           }
           window.location.assign(accountantPath);
           return;
@@ -2861,139 +2866,135 @@ export default function Home() {
       if (attempts < 12) {
         attempts += 1;
         retryTimer = setTimeout(() => void loadPlan(), 5000);
-        return true;
+        return;
       }
 
-      setWorkspacePlanUnavailable(true);
-      setWorkspacePlanLoading(false);
-      return false;
+      console.error("Could not verify the paid-plan claim after 12 attempts.");
     }
 
     async function loadPlan() {
       if (!authUser) return;
 
-      const supabase = getSupabaseClient();
-      if (!supabase) {
-        setWorkspacePlanUnavailable(true);
-        setWorkspacePlanLoading(false);
-        return;
-      }
+      try {
+        const supabase = getSupabaseClient();
+        if (!supabase) throw new Error("Supabase is not configured.");
 
-      setWorkspacePlanLoading(true);
-      setWorkspacePlanUnavailable(false);
+        let tokenTimeout: number | null = null;
+        const accessToken = await Promise.race([
+          getServerManagedAccessToken(supabase),
+          new Promise<never>((_, reject) => {
+            tokenTimeout = window.setTimeout(
+              () => reject(new Error("Timed out while restoring the workspace session.")),
+              15_000,
+            );
+          }),
+        ]).finally(() => {
+          if (tokenTimeout !== null) window.clearTimeout(tokenTimeout);
+        });
+        if (disposed) return;
+        if (!accessToken) throw new Error("No authenticated workspace session is available.");
 
-      const accessToken = await getServerManagedAccessToken(supabase);
-      if (disposed) return;
-      if (!accessToken) {
-        setWorkspacePlanUnavailable(true);
-        setWorkspacePlanLoading(false);
-        return;
-      }
+        if (awaitingPlanVerification) {
+          let claimResponse: Response;
+          try {
+            claimResponse = await fetch("/api/subscription/claim", {
+              method: "POST",
+              headers: { Authorization: `Bearer ${accessToken}` },
+              signal: AbortSignal.timeout(15_000),
+            });
+          } catch (error: unknown) {
+            console.warn("Could not reach the paid-plan claim endpoint:", error);
+            retryPlanVerification();
+            return;
+          }
+          const claimData: { plan?: unknown; expiresAt?: unknown; isTrial?: unknown; error?: unknown } | null =
+            await claimResponse.json().catch(() => null);
+          if (disposed) return;
 
-      if (awaitingPlanVerification) {
-        let claimResponse: Response;
-        try {
-          claimResponse = await fetch("/api/subscription/claim", {
-            method: "POST",
-            headers: { Authorization: `Bearer ${accessToken}` },
-          });
-        } catch (error: unknown) {
-          console.warn("Could not reach the paid-plan claim endpoint:", error);
-          retryPlanVerification();
-          return;
+          if (claimResponse.status === 202) {
+            retryPlanVerification();
+            return;
+          }
+
+          if (claimResponse.ok && (claimData?.plan === "starter" || claimData?.plan === "pro")) {
+            if (claimData.plan !== "pro") {
+              setWorkspaceNotifications([]);
+              setWorkspaceNotificationError("");
+              setWorkspaceRealtimeError("");
+            }
+            setWorkspacePlan(claimData.plan);
+            setWorkspacePlanReady(true);
+            setWorkspacePlanExpiresAt(typeof claimData.expiresAt === "string" ? claimData.expiresAt : null);
+            setWorkspacePlanIsTrial(claimData.isTrial === true);
+            setWorkspaceTrialExpired(false);
+            scheduleExpiryRefresh(claimData.expiresAt);
+            setAwaitingPlanVerification(false);
+            return;
+          }
+
+          if (claimResponse.status !== 404) {
+            console.warn("Could not link the paid checkout to this account:", claimData?.error ?? claimResponse.status);
+            return;
+          }
         }
-        const claimData: { plan?: unknown; expiresAt?: unknown; isTrial?: unknown; error?: unknown } | null =
-          await claimResponse.json().catch(() => null);
+
+        const planResponse = await fetch("/api/subscription/plan", {
+          cache: "no-store",
+          headers: { Authorization: `Bearer ${accessToken}` },
+          signal: AbortSignal.timeout(15_000),
+        });
+        const planData: {
+          plan?: unknown;
+          expiresAt?: unknown;
+          isTrial?: unknown;
+          trialExpired?: unknown;
+          error?: unknown;
+        } | null = await planResponse.json().catch(() => null);
         if (disposed) return;
 
-        if (claimResponse.status === 202) {
-          retryPlanVerification();
-          return;
+        if (!planResponse.ok) {
+          throw new Error(typeof planData?.error === "string"
+            ? planData.error
+            : `Plan request failed with status ${planResponse.status}.`);
+        }
+        if (planData?.plan !== "free" && planData?.plan !== "starter" && planData?.plan !== "pro") {
+          throw new Error("The subscription response did not contain a valid plan.");
         }
 
-        if (claimResponse.ok && (claimData?.plan === "starter" || claimData?.plan === "pro")) {
-          if (claimData.plan !== "pro") {
+        if (planData.plan === "starter" || planData.plan === "pro") {
+          if (planData.plan !== "pro") {
             setWorkspaceNotifications([]);
             setWorkspaceNotificationError("");
             setWorkspaceRealtimeError("");
           }
-          setWorkspacePlan(claimData.plan);
-          setWorkspacePlanExpiresAt(typeof claimData.expiresAt === "string" ? claimData.expiresAt : null);
-          setWorkspacePlanIsTrial(claimData.isTrial === true);
+          setWorkspacePlan(planData.plan);
+          setWorkspacePlanReady(true);
+          setWorkspacePlanExpiresAt(typeof planData.expiresAt === "string" ? planData.expiresAt : null);
+          setWorkspacePlanIsTrial(planData.isTrial === true);
           setWorkspaceTrialExpired(false);
-          scheduleExpiryRefresh(claimData.expiresAt);
-          setWorkspacePlanUnavailable(false);
-          setWorkspacePlanLoading(false);
+          scheduleExpiryRefresh(planData.expiresAt);
           setAwaitingPlanVerification(false);
           return;
         }
 
-        if (claimResponse.status !== 404) {
-          console.warn("Could not link the paid checkout to this account:", claimData?.error ?? claimResponse.status);
-          setWorkspacePlanUnavailable(true);
-          setWorkspacePlanLoading(false);
+        if (awaitingPlanVerification) {
+          retryPlanVerification();
           return;
         }
-      }
 
-      let planResponse: Response;
-      try {
-        planResponse = await fetch("/api/subscription/plan", {
-          cache: "no-store",
-          headers: { Authorization: `Bearer ${accessToken}` },
-        });
-      } catch (error: unknown) {
-        console.warn("Could not retrieve the authenticated workspace plan:", error);
-        setWorkspacePlanUnavailable(true);
-        setWorkspacePlanLoading(false);
-        return;
-      }
-      const planData: {
-        plan?: unknown;
-        expiresAt?: unknown;
-        isTrial?: unknown;
-        trialExpired?: unknown;
-        error?: unknown;
-      } | null = await planResponse.json().catch(() => null);
-      if (disposed) return;
-
-      if (!planResponse.ok) {
-        console.warn("Could not load the verified workspace plan:", planData?.error ?? planResponse.status);
-        setWorkspacePlanUnavailable(true);
-        setWorkspacePlanLoading(false);
-        return;
-      }
-
-      if (planData?.plan === "starter" || planData?.plan === "pro") {
-        if (planData.plan !== "pro") {
-          setWorkspaceNotifications([]);
-          setWorkspaceNotificationError("");
-          setWorkspaceRealtimeError("");
-        }
-        setWorkspacePlan(planData.plan);
-        setWorkspacePlanExpiresAt(typeof planData.expiresAt === "string" ? planData.expiresAt : null);
-        setWorkspacePlanIsTrial(planData.isTrial === true);
-        setWorkspaceTrialExpired(false);
-        scheduleExpiryRefresh(planData.expiresAt);
-        setWorkspacePlanLoading(false);
+        setWorkspacePlan("free");
+        setWorkspacePlanReady(true);
+        setWorkspacePlanExpiresAt(null);
+        setWorkspacePlanIsTrial(false);
+        setWorkspaceTrialExpired(planData.trialExpired === true);
+        setWorkspaceNotifications([]);
+        setWorkspaceNotificationError("");
+        setWorkspaceRealtimeError("");
         setAwaitingPlanVerification(false);
-        return;
+      } catch (error: unknown) {
+        if (disposed) return;
+        console.error("Could not verify the authenticated workspace subscription:", error);
       }
-
-      if (awaitingPlanVerification) {
-        retryPlanVerification();
-        return;
-      }
-
-      setWorkspacePlan("free");
-      setWorkspacePlanExpiresAt(null);
-      setWorkspacePlanIsTrial(false);
-      setWorkspaceTrialExpired(planData?.trialExpired === true);
-      setWorkspaceNotifications([]);
-      setWorkspaceNotificationError("");
-      setWorkspaceRealtimeError("");
-      setWorkspacePlanLoading(false);
-      setAwaitingPlanVerification(false);
     }
 
     void loadPlan();
@@ -3031,7 +3032,6 @@ export default function Home() {
       setDemoPlanPreview((current) =>
         current?.expiresAt === demoPlanPreview.expiresAt ? null : current
       );
-      setDemoTrialExpired(true);
     }, Math.max(0, expiresAt - Date.now()));
     return () => window.clearTimeout(timer);
   }, [demoPlanPreview?.expiresAt]);
@@ -3052,6 +3052,21 @@ export default function Home() {
       const accessToken = await getServerManagedAccessToken(activeSupabase);
       if (disposed) return;
       if (accessToken) {
+        setManagerAccessToken(accessToken);
+        void fetch("/api/team/accountant-requests", {
+          cache: "no-store",
+          headers: { Authorization: `Bearer ${accessToken}` },
+        })
+          .then(async (res) => {
+            if (!res.ok) return;
+            const json = await res.json() as {
+              data?: { accountants?: Array<{ id: string; name: string; email: string }> };
+            };
+            if (!disposed && Array.isArray(json.data?.accountants)) {
+              setConnectedAccountants(json.data.accountants);
+            }
+          })
+          .catch(() => {});
         try {
           const headers = { Authorization: `Bearer ${accessToken}` };
           const response = await fetch("/api/workspace/document-types", { cache: "no-store", headers });
@@ -3231,6 +3246,34 @@ export default function Home() {
         } finally {
           if (!disposed) setDocumentsLoading(false);
         }
+        const emptyClientsChannel = activeSupabase
+          .channel(`manager-accountant-sync-${activeUser.id}`)
+          .on("postgres_changes", {
+            event: "*",
+            schema: "public",
+            table: "clients",
+            filter: `manager_id=eq.${activeUser.id}`,
+          }, () => {
+            void loadWorkspaceRecords();
+          })
+          .on("postgres_changes", {
+            event: "*",
+            schema: "public",
+            table: "accountant_private_documents",
+            filter: `manager_id=eq.${activeUser.id}`,
+          }, () => {
+            void loadWorkspaceRecords();
+          })
+          .on("postgres_changes", {
+            event: "*",
+            schema: "public",
+            table: "accountant_document_requests",
+            filter: `manager_id=eq.${activeUser.id}`,
+          }, () => {
+            setAccountantRequestsRefreshSignal((signal) => signal + 1);
+          })
+          .subscribe();
+        channel = emptyClientsChannel;
         return;
       }
 
@@ -3431,6 +3474,14 @@ export default function Home() {
         .on("postgres_changes", {
           event: "*",
           schema: "public",
+          table: "accountant_document_requests",
+          filter: `manager_id=eq.${activeUser.id}`,
+        }, () => {
+          setAccountantRequestsRefreshSignal((signal) => signal + 1);
+        })
+        .on("postgres_changes", {
+          event: "*",
+          schema: "public",
           table: "accountant_private_documents",
           filter: `manager_id=eq.${activeUser.id}`,
         }, () => {
@@ -3570,7 +3621,6 @@ export default function Home() {
     setTrialRegistration(false);
     if (authUser) {
       setDemoPlanPreview(createDemoPlanPreview(selectedPlan));
-      setDemoTrialExpired(false);
       setScreen("app");
       void fetchWorkspaceCode(false);
       return;
@@ -3593,6 +3643,8 @@ export default function Home() {
     }
     const requestSequence = ++otpRequestSequenceRef.current;
     const wasAlreadySent = otpSent;
+    let requestIntent = authIntent;
+    let existingAccountSignIn = false;
     setOtpRequestPending(true);
     if (!wasAlreadySent) {
       setOtpCooldown(0);
@@ -3605,20 +3657,27 @@ export default function Home() {
           body: JSON.stringify({ email }),
           signal: AbortSignal.timeout(30_000),
         });
-        const trialResult = await trialResponse.json() as { error?: unknown };
+        const trialResult = await trialResponse.json() as { error?: unknown; code?: unknown };
         if (requestSequence !== otpRequestSequenceRef.current) return;
         if (!trialResponse.ok) {
-          setAuthNotice(typeof trialResult.error === "string"
-            ? trialResult.error
-            : t("Could not start the free trial. Please try again."));
-          return;
+          if (trialResult.code === "ACCOUNT_ALREADY_EXISTS") {
+            requestIntent = "login";
+            existingAccountSignIn = true;
+            setAuthIntent("login");
+            setTrialRegistration(false);
+          } else {
+            setAuthNotice(typeof trialResult.error === "string"
+              ? trialResult.error
+              : t("Could not start the free trial. Please try again."));
+            return;
+          }
         }
       }
 
       const response = await fetch("/api/auth/request-code", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(authIntent === "registration" ? { email, role: authRole } : { email }),
+        body: JSON.stringify(requestIntent === "registration" ? { email, role: authRole } : { email }),
         signal: AbortSignal.timeout(45_000),
       });
       const result = await response.json() as { message?: unknown; error?: unknown };
@@ -3651,7 +3710,9 @@ export default function Home() {
       setOtpCode("");
       setOtpCooldown(otpResendCooldownSeconds);
       savePersistedOtpState(email, true, otpResendCooldownSeconds);
-      setAuthNotice(t("A six-digit code has been requested. Check your inbox and spam folder."));
+      setAuthNotice(t(existingAccountSignIn
+        ? "Existing account found. A sign-in code was sent to your email."
+        : "A six-digit code has been requested. Check your inbox and spam folder."));
     } catch (error: unknown) {
       if (requestSequence !== otpRequestSequenceRef.current) return;
       if (!wasAlreadySent) {
@@ -3720,13 +3781,26 @@ export default function Home() {
         || hasManagerWorkspace;
       if (authRole === "accountant" || (!hasManagerAccess && (verifiedRole === "accountant" || accountantMembership))) {
         clearPersistedOtpState();
-        clearStoredAccountantWorkspace();
-        window.sessionStorage.setItem(accountantAuthHandoffKey, "1");
+        const hasAccountantWorkspace = workspaces.some((workspace) => String(workspace.role) === "accountant");
+        const requireJoin = !invite && !hasAccountantWorkspace;
+        if (requireJoin) {
+          clearStoredAccountantWorkspace();
+        }
+        const accountantPath = getAccountantPostAuthPath(
+          workspaces as AuthWorkspace[],
+          invite,
+          requireJoin,
+        );
+        if (accountantPath.startsWith("/accountant?join=1")) {
+          window.sessionStorage.setItem(accountantAuthHandoffKey, "1");
+        } else {
+          window.sessionStorage.removeItem(accountantAuthHandoffKey);
+        }
         await setServerManagedSession(supabase, result.accessToken);
         setOtpSent(false);
         setOtpCode("");
         setOtpCooldown(0);
-        window.location.replace(getAccountantPostAuthPath(workspaces, invite, true));
+        window.location.replace(accountantPath);
         return;
       }
       if (workspaces.length > 1 && !hasManagerAccess) {
@@ -3814,7 +3888,6 @@ export default function Home() {
       }
       setSettingsNotice("");
       setDemoPlanPreview(null);
-      setDemoTrialExpired(false);
       setWorkspaceCode("");
       setQrDataUrl("");
       setPublicWorkspaceId("WS-00001");
@@ -3929,6 +4002,7 @@ export default function Home() {
   const messagesForSelectedClient = messages
     .filter((message) => message.clientId === selectedMessageClientId)
     .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
+  const messageBeingEdited = messages.find((message) => message.id === editingMessageId) ?? null;
   const systemEventsForSelectedClient = conversationSystemEvents
     .filter((event) => event.clientId === selectedMessageClientId);
   const conversationTimeline: ConversationTimelineEntry[] = [
@@ -4206,7 +4280,7 @@ export default function Home() {
     setMessagesError("");
     setSelectedMessageClientId(clientId);
     setEditingMessageId(null);
-    setEditMessageDraft("");
+    setMessageDraft("");
     setReplyingToMessageId(null);
     setMessageInfoId(null);
     setForwardingMessageId(null);
@@ -4445,14 +4519,22 @@ export default function Home() {
 
   function editMessage(message: ClientMessage) {
     setEditingMessageId(message.id);
-    setEditMessageDraft(message.body);
+    setMessageDraft(message.body);
     setOpenMessageActionsId(null);
     setConfirmingDeleteMessageId(null);
+    setMessagesError("");
+    setReplyingToMessageId(null);
+    messageComposerRef.current?.focus();
+  }
+
+  function cancelMessageEdit() {
+    setEditingMessageId(null);
+    setMessageDraft("");
     setMessagesError("");
   }
 
   async function saveMessageEdit(message: ClientMessage) {
-    const body = editMessageDraft.trim();
+    const body = messageDraft.trim();
     if (!authUser || !body || savingMessageEdit) return;
     if (body.length > 4000) {
       setMessagesError(t("Messages must be 4,000 characters or fewer."));
@@ -4470,7 +4552,7 @@ export default function Home() {
     try {
       const { data, error } = await supabase
         .from("client_messages")
-        .update({ body })
+        .update({ body, content: body })
         .eq("id", message.id)
         .eq("sender_id", authUser.id)
         .eq("sender_role", "manager")
@@ -4481,7 +4563,8 @@ export default function Home() {
       const updatedMessage = messageFromRecord(data);
       setMessages((current) => current.map((item) => item.id === message.id ? updatedMessage : item));
       setEditingMessageId(null);
-      setEditMessageDraft("");
+      setMessageDraft("");
+      setEditedMessageIds((current) => new Set(current).add(message.id));
     } catch (error: unknown) {
       setMessagesError(error instanceof Error ? error.message : t("Could not update this message."));
     } finally {
@@ -4527,7 +4610,7 @@ export default function Home() {
       }
       if (editingMessageId === message.id) {
         setEditingMessageId(null);
-        setEditMessageDraft("");
+        setMessageDraft("");
       }
     } catch (error: unknown) {
       setMessages((current) => (
@@ -4543,6 +4626,16 @@ export default function Home() {
 
   async function sendMessage(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (editingMessageId) {
+      const message = messages.find((item) => item.id === editingMessageId);
+      if (!message) {
+        cancelMessageEdit();
+        return;
+      }
+      await saveMessageEdit(message);
+      return;
+    }
+
     const messageText = messageDraft.trim();
     const selectedClient = clients.find((client) => client.id === selectedMessageClientId);
     const replyToMessageId = replyingToMessageId;
@@ -4732,6 +4825,7 @@ export default function Home() {
   function closeClientForm() {
     setShowRequestForm(false);
     setEditingClient(null);
+    setSelectedRequestAccountantId("");
     setShowCustomTypesPicker(false);
     setDocumentSetPickerOpen(false);
   }
@@ -4806,6 +4900,7 @@ export default function Home() {
           email: newEmail.trim(),
           phone: phoneNumber,
           document_set: newService,
+          ...(selectedRequestAccountantId ? { accountant_id: selectedRequestAccountantId } : {}),
         });
         setClients((current) => current.map((client) => client.id === editingClient.id
           ? {
@@ -4825,6 +4920,7 @@ export default function Home() {
           email: newEmail.trim(),
           phone: phoneNumber,
           document_set: newService,
+          ...(selectedRequestAccountantId ? { accountant_id: selectedRequestAccountantId } : {}),
         });
         setClients((current) => [
           {
@@ -4857,6 +4953,8 @@ export default function Home() {
     setNewPhone("");
     setPhoneCountry("DZ");
     setNewService("");
+    setSelectedRequestAccountantId("");
+    setAccountantRequestsRefreshSignal((signal) => signal + 1);
     setShowCustomTypesPicker(false);
     setDocumentSetPickerOpen(false);
     setFormError("");
@@ -5011,6 +5109,7 @@ export default function Home() {
       } else {
         setClientNotice(t("Deadline set."));
       }
+      setAccountantRequestsRefreshSignal((signal) => signal + 1);
       setShowDeadlineCountdown(false);
       setDeadlineDraftChanged(false);
       setDeadlineClient(null);
@@ -5274,7 +5373,6 @@ export default function Home() {
       const redirectUrl = data.checkoutUrl ?? data.checkout_url ?? data.url;
       if (response.ok && redirectUrl) {
         setDemoPlanPreview(null);
-        setDemoTrialExpired(false);
         window.location.assign(redirectUrl);
         return;
       }
@@ -5397,6 +5495,11 @@ export default function Home() {
           </nav>
           {!isCheckout ? (
             <>
+            {authUser && workspacePlanReady && workspaceTrialExpired && (
+              <p className="trial-ended-notice" role="status">
+                {t("Your 7-day free trial has ended. Choose a plan to continue.")}
+              </p>
+            )}
               <div className="subscription-heading">
                 <span className="subscription-eyebrow">{t("Plan & payment")}</span>
                 <h1>{t("Choose a plan for your practice")}</h1>
@@ -6199,7 +6302,10 @@ export default function Home() {
 
               {authNotice && (
                 <p
-                  className={`auth-notice${otpSent && authNotice === t("A six-digit code has been requested. Check your inbox and spam folder.") ? " success" : ""}`}
+                  className={`auth-notice${otpSent && (
+                    authNotice === t("A six-digit code has been requested. Check your inbox and spam folder.")
+                    || authNotice === t("Existing account found. A sign-in code was sent to your email.")
+                  ) ? " success" : ""}`}
                   role="status"
                 >
                   {authNotice}
@@ -6303,24 +6409,14 @@ export default function Home() {
               <strong>
                 {demoPlanPreview
                   ? t(demoPlanPreview.plan === "pro" ? "Pro Plan" : "Starter Plan")
-                  : workspacePlanLoading
-                    ? t(awaitingPlanVerification ? "Verifying payment…" : "Loading plan…")
-                    : workspacePlanUnavailable
-                      ? t("Plan unavailable")
-                      : t(workspacePlan === "pro" ? "Pro Plan" : workspacePlan === "starter" ? "Starter Plan" : "Free Plan")}
+                  : t(workspacePlan === "pro" ? "Pro Plan" : workspacePlan === "starter" ? "Starter Plan" : "Free Plan")}
               </strong>
             </div>
-            {demoPlanPreview && (
-              <span role="status">{t("Demo preview — no payment or paid access")}</span>
-            )}
             {demoPlanPreview?.plan === "starter" && demoPlanPreview.expiresAt && workspaceTrialClock !== null && Number.isFinite(Date.parse(demoPlanPreview.expiresAt)) && (
               <span role="status">
                 {t("Demo trial")}: {Math.max(0, Math.ceil((Date.parse(demoPlanPreview.expiresAt) - workspaceTrialClock) / 86_400_000))}{" "}
                 {t(Math.ceil((Date.parse(demoPlanPreview.expiresAt) - workspaceTrialClock) / 86_400_000) === 1 ? "day left" : "days left")}
               </span>
-            )}
-            {!demoPlanPreview && workspacePlanUnavailable && (
-              <span role="status">{t("Could not load your plan. Please refresh or contact support.")}</span>
             )}
             {!demoPlanPreview && workspacePlanIsTrial && workspacePlanExpiresAt && workspaceTrialClock !== null && Number.isFinite(Date.parse(workspacePlanExpiresAt)) && (
               <span role="status">
@@ -6328,14 +6424,6 @@ export default function Home() {
                 {t(Math.ceil((Date.parse(workspacePlanExpiresAt) - workspaceTrialClock) / 86_400_000) === 1 ? "day left" : "days left")}
               </span>
             )}
-            {demoTrialExpired && !demoPlanPreview && workspacePlan === "free" && (
-              <span role="status">{t("Demo trial ended. Choose a plan to continue.")}</span>
-            )}
-            {workspaceTrialExpired && (
-              <span role="status">{t("Your 7-day free trial has ended. Choose a plan to continue.")}</span>
-            )}
-            <span>{clients.length} / 10 {t("client spaces used")}</span>
-            <div className="plan-track"><span style={{ width: `${Math.min(clients.length / 10 * 100, 100)}%` }} /></div>
             <button type="button" onClick={() => setScreen("plans")}>{t("Manage plan")} <Icon name="chevron" size={14} /></button>
           </div>
           <div className="sidebar-profile">
@@ -6488,6 +6576,14 @@ export default function Home() {
         </header>
 
         <div className="page-content">
+          {workspacePlanReady && workspaceTrialExpired && (
+            <div className="trial-ended-app-notice" role="status">
+              <span>{t("Your 7-day free trial has ended. Choose a plan to continue.")}</span>
+              <button onClick={() => setScreen("plans")} type="button">
+                {t("Manage plan")} <Icon name="chevron" size={14} />
+              </button>
+            </div>
+          )}
           {view === "Dashboard" && (
             <>
               <div className="page-title-row home-page-title-row">
@@ -6528,6 +6624,18 @@ export default function Home() {
                   )) : <div className="empty-state">{search.trim() ? `${t("No requests match")} “${search}”.` : t("No active client requests yet.")}</div>}
                 </div>
               </section>
+
+              {authUser && managerAccessToken && (
+                <div style={{ marginTop: "14px" }}>
+                  <ManagerAccountantRequests
+                    accessToken={managerAccessToken}
+                    headers={{ Authorization: `Bearer ${managerAccessToken}` }}
+                    managerId={authUser.id}
+                    onRequestsChanged={() => setWorkspaceLoadAttempt((attempt) => attempt + 1)}
+                    refreshSignal={accountantRequestsRefreshSignal}
+                  />
+                </div>
+              )}
 
               <div className="bottom-grid">
                 <section className="content-card activity-card"><div className="card-heading"><div><h2>{t("Recent activity")}</h2><p>{t("The latest updates from your workspace.")}</p></div><button className="icon-button subtle-icon" aria-label={t("More activity options")} onClick={() => setView("Documents")} type="button"><Icon name="more" /></button></div>
@@ -6714,10 +6822,10 @@ export default function Home() {
                           const messageReadAt = isManagerMessage ? message.clientReadAt : message.managerReadAt;
                           const isEditingMessage = editingMessageId === message.id;
                           return (
-                            <article className={`message-row group${isManagerMessage ? " sent" : " received"}${message.pinnedAt ? " pinned" : ""}${highlightedPinnedMessageId === message.id ? " message-pin-highlighted" : ""}`} id={`message-${message.id}`} key={message.id}>
+                            <article className={`message-row group${isManagerMessage ? " sent" : " received"}${message.pinnedAt ? " pinned" : ""}${highlightedPinnedMessageId === message.id ? " message-pin-highlighted" : ""}${isEditingMessage ? " message-editing" : ""}`} id={`message-${message.id}`} key={message.id}>
                               <div className={`message-bubble-wrap${isManagerMessage ? " sent" : ""}${openMessageActionsId === message.id ? " menu-open" : ""}`} data-message-action-container={message.id}>
                                 <div
-                                  className={`message-bubble${isManagerMessage ? " sent" : " received"}${isEditingMessage ? " editing" : ""}${message.pinnedAt ? " pinned" : ""}${touchRevealedMessageActionsId === message.id || openMessageActionsId === message.id ? " actions-visible" : ""}`}
+                                  className={`message-bubble${isManagerMessage ? " sent" : " received"}${message.pinnedAt ? " pinned" : ""}${touchRevealedMessageActionsId === message.id || openMessageActionsId === message.id ? " actions-visible" : ""}`}
                                   onPointerDown={(event) => {
                                     if (event.pointerType === "mouse") return;
                                     setTouchRevealedMessageActionsId(message.id);
@@ -6760,38 +6868,7 @@ export default function Home() {
                                       </div>
                                     )}
                                     {message.forwardedFromMessageId && <span className="message-forwarded-label"><Icon name="forward" size={12} />{t("Forwarded message")}</span>}
-                                    {isEditingMessage ? (
-                                      <div className="message-edit-form">
-                                        <textarea
-                                          aria-label={t("Edit message")}
-                                          autoFocus
-                                          maxLength={4000}
-                                          onChange={(event) => setEditMessageDraft(event.target.value)}
-                                          value={editMessageDraft}
-                                        />
-                                        <div className="message-edit-actions">
-                                          <button
-                                            disabled={savingMessageEdit || !editMessageDraft.trim()}
-                                            onClick={() => void saveMessageEdit(message)}
-                                            type="button"
-                                          >
-                                            {savingMessageEdit ? t("Saving…") : t("Save")}
-                                          </button>
-                                          <button
-                                            disabled={savingMessageEdit}
-                                            onClick={() => {
-                                              setEditingMessageId(null);
-                                              setEditMessageDraft("");
-                                            }}
-                                            type="button"
-                                          >
-                                            {t("Cancel")}
-                                          </button>
-                                        </div>
-                                      </div>
-                                    ) : (
-                                      <p>{message.body}</p>
-                                    )}
+                                    <p>{message.body}</p>
                                   </div>
                                   <span className="message-bubble-footer">
                                     {message.pinnedAt && (
@@ -6800,6 +6877,7 @@ export default function Home() {
                                       </span>
                                     )}
                                     <time dateTime={message.createdAt}>{messageTimeLabel}</time>
+                                    {editedMessageIds.has(message.id) && <span className="message-edited-label">{t("(edited)")}</span>}
                                     {isManagerMessage && (
                                       <>
                                         <span className="message-read-status">
@@ -6940,27 +7018,45 @@ export default function Home() {
                           <button aria-label={t("Close")} onClick={() => setReplyingToMessageId(null)} type="button"><Icon name="close" size={15} /></button>
                         </div>
                       )}
+                      {messageBeingEdited && (
+                        <div className="message-editing-bar" role="status">
+                          <Icon name="pencil" size={15} />
+                          <strong>{t("Editing message")}</strong>
+                          <span>{messageBeingEdited.body}</span>
+                          <button aria-label={t("Cancel editing")} onClick={cancelMessageEdit} type="button">
+                            <Icon name="close" size={15} />
+                          </button>
+                        </div>
+                      )}
                       <form className="messages-composer" onSubmit={sendMessage}>
                         <textarea
-                          aria-label={t("Write a message...")}
+                          aria-label={t(editingMessageId ? "Edit message" : "Write a message...")}
                           disabled={clientsLoading || !selectedMessageClient?.id}
                           maxLength={4000}
+                          ref={messageComposerRef}
                           onChange={(event) => {
                             setMessageDraft(event.target.value);
                             setMessagesError("");
                           }}
                           onKeyDown={(event) => {
+                            if (event.key === "Escape" && editingMessageId) {
+                              event.preventDefault();
+                              cancelMessageEdit();
+                              return;
+                            }
                             if (event.key === "Enter" && !event.shiftKey) {
                               event.preventDefault();
                               event.currentTarget.form?.requestSubmit();
                             }
                           }}
-                          placeholder={t("Write a message...")}
+                          placeholder={t(editingMessageId ? "Edit message" : "Write a message...")}
                           rows={1}
                           value={messageDraft}
                         />
-                        <button disabled={clientsLoading || !selectedMessageClient?.id || sendingMessage || !messageDraft.trim()} type="submit">
-                          {sendingMessage ? t("Please wait…") : t("Send")} <Icon name="chevron" size={15} />
+                        <button disabled={clientsLoading || !selectedMessageClient?.id || (editingMessageId ? savingMessageEdit : sendingMessage) || !messageDraft.trim()} type="submit">
+                          {editingMessageId
+                            ? savingMessageEdit ? t("Saving…") : t("Save")
+                            : sendingMessage ? t("Please wait…") : <>{t("Send")} <Icon name="chevron" size={15} /></>}
                         </button>
                       </form>
                     </>
@@ -7747,6 +7843,22 @@ export default function Home() {
                   </div>
                 )}
               </div>
+              {connectedAccountants.length > 0 && (
+                <label className="form-label">
+                  {t("Assign to Accountant")} ({t("Optional")})
+                  <select
+                    onChange={(event) => setSelectedRequestAccountantId(event.target.value)}
+                    value={selectedRequestAccountantId}
+                  >
+                    <option value="">{t("Match by client email automatically")}</option>
+                    {connectedAccountants.map((accountant) => (
+                      <option key={accountant.id} value={accountant.id}>
+                        {accountant.name}{accountant.email ? ` · ${accountant.email}` : ""}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
               {formError && <p className="form-error" role="alert">{formError}</p>}
               <div className="modal-actions"><button className="cancel-button" onClick={closeClientForm} type="button">{t("Cancel")}</button><button className="primary-button" disabled={savingClient} type="submit"><Icon name={editingClient ? "check" : "plus"} size={16} /> {savingClient ? t("Please wait…") : t(editingClient ? "Save client details" : "Register client & create request")}</button></div>
               <p className="demo-disclaimer">{t("Client records are saved to your workspace account.")}</p>

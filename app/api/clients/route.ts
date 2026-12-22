@@ -1,4 +1,5 @@
 import { getRequestAuthContext, isValidEmail } from "@/lib/manager-auth-server";
+import { syncClientRequestToAccountant } from "@/lib/client-accountant-sync";
 
 type ClientInput = {
   id?: string;
@@ -7,6 +8,8 @@ type ClientInput = {
   email: string;
   phone: string;
   documentSet: string;
+  accountantId?: string;
+  accountantEmail?: string;
 };
 
 const clientUuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -54,6 +57,12 @@ function parseClientInput(payload: Record<string, unknown>): ClientInput | null 
   const phone = typeof payload.phone === "string" ? payload.phone.trim() : "";
   const documentSet = typeof payload.document_set === "string" ? payload.document_set.trim() : "";
   const id = typeof payload.id === "string" ? payload.id.trim() : undefined;
+  const accountantId = typeof payload.accountant_id === "string" && payload.accountant_id.trim()
+    ? payload.accountant_id.trim()
+    : undefined;
+  const accountantEmail = typeof payload.accountant_email === "string" && payload.accountant_email.trim()
+    ? payload.accountant_email.trim()
+    : undefined;
 
   if (
     !name
@@ -62,11 +71,12 @@ function parseClientInput(payload: Record<string, unknown>): ClientInput | null 
     || !/^\+[1-9]\d{6,14}$/.test(phone)
     || !documentSet
     || (payload.id !== undefined && !isValidClientId(id ?? ""))
+    || (accountantId !== undefined && !clientUuidPattern.test(accountantId))
   ) {
     return null;
   }
 
-  return { id, name, companyName, email, phone, documentSet };
+  return { id, name, companyName, email, phone, documentSet, accountantId, accountantEmail };
 }
 
 function databaseErrorResponse(operation: string, error: { code?: string; message: string }) {
@@ -120,7 +130,7 @@ export async function GET(request: Request) {
     .eq("manager_id", user.id)
     .order("created_at", { ascending: false })
     .limit(50)
-    .abortSignal(AbortSignal.timeout(8_000));
+    .abortSignal(AbortSignal.timeout(30_000));
 
   if (error && isMissingDeadlineSchema(error)) {
     const fallback = await adminClient
@@ -129,7 +139,7 @@ export async function GET(request: Request) {
       .eq("manager_id", user.id)
       .order("created_at", { ascending: false })
       .limit(50)
-      .abortSignal(AbortSignal.timeout(8_000));
+      .abortSignal(AbortSignal.timeout(30_000));
 
     if (fallback.error) return databaseErrorResponse("load", fallback.error);
     return Response.json({
@@ -176,13 +186,22 @@ export async function POST(request: Request) {
       requests: 1,
     })
     .select("id")
-    .abortSignal(AbortSignal.timeout(8_000))
+    .abortSignal(AbortSignal.timeout(30_000))
     .single();
 
   if (error) return databaseErrorResponse("save", error);
   if (!data || data.id === null || data.id === undefined) {
     return Response.json({ error: "The database returned no saved client ID." }, { status: 502 });
   }
+  await syncClientRequestToAccountant(adminClient, {
+    managerId: user.id,
+    clientId: Number(data.id),
+    clientEmail: input.email,
+    documentSet: input.documentSet,
+    deadlineAt: null,
+    accountantId: input.accountantId,
+    accountantEmail: input.accountantEmail,
+  });
   return Response.json({ data: { id: String(data.id) }, error: null }, { status: 201 });
 }
 
@@ -209,12 +228,21 @@ export async function PATCH(request: Request) {
     })
     .eq("id", input.id)
     .eq("manager_id", user.id)
-    .select("id")
-    .abortSignal(AbortSignal.timeout(8_000))
+    .select("id, deadline_at")
+    .abortSignal(AbortSignal.timeout(30_000))
     .maybeSingle();
 
   if (error) return databaseErrorResponse("update", error);
   if (!data) return Response.json({ error: "That client record was not found in your workspace." }, { status: 404 });
+  await syncClientRequestToAccountant(adminClient, {
+    managerId: user.id,
+    clientId: Number(data.id),
+    clientEmail: input.email,
+    documentSet: input.documentSet,
+    deadlineAt: typeof data.deadline_at === "string" ? data.deadline_at : null,
+    accountantId: input.accountantId,
+    accountantEmail: input.accountantEmail,
+  });
   return Response.json({ data: { id: String(data.id) }, error: null });
 }
 
@@ -236,7 +264,7 @@ export async function DELETE(request: Request) {
     .eq("id", id)
     .eq("manager_id", user.id)
     .select("id")
-    .abortSignal(AbortSignal.timeout(8_000))
+    .abortSignal(AbortSignal.timeout(30_000))
     .maybeSingle();
 
   if (error) return databaseErrorResponse("delete", error);

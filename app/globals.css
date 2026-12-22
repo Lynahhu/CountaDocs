@@ -73,7 +73,6 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .sidebar.collapsed .sidebar-plan-card,
 .sidebar.collapsed .plan-card > strong,
 .sidebar.collapsed .plan-card > span,
-.sidebar.collapsed .plan-track,
 .sidebar.collapsed .plan-card > button,
 .sidebar.collapsed .sidebar-plan-heading {
   display: none;
@@ -221,8 +220,6 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .plan-card > strong, .plan-card > span { display: block; }
 .plan-card > strong { font-size: 12px; font-weight: 650; }
 .plan-card > span { margin-top: 5px; color: var(--muted); font-size: 12px; }
-.plan-track { height: 4px; margin-top: 12px; overflow: hidden; border-radius: 8px; background: #e6edeb; }
-.plan-track span { display: block; width: 40%; height: 100%; border-radius: inherit; background: var(--green); }
 .plan-card > button { display: flex; align-items: center; justify-content: center; gap: 2px; margin: 12px 0 0; padding: 0; border: 0; color: var(--teal); background: transparent; cursor: pointer; font-size: 13px; font-weight: 600; }
 .sidebar-profile { display: flex; align-items: center; gap: 8px; margin-top: 16px; padding: 14px 4px 0; border-top: 1px solid var(--line); }
 .avatar { display: grid; width: 40px; height: 40px; flex: 0 0 auto; align-self: center; place-items: center; border-radius: 50%; font-size: 12px; font-weight: 700; line-height: 1; }
@@ -542,9 +539,10 @@ h1, h2, h3, p { margin-top: 0; }
 .messages-pinned-pin { display: grid; width: 34px; height: 34px; flex: 0 0 34px; place-items: center; border-radius: 8px; color: #64736a; background: #e8eeea; }
 .messages-pinned-preview-text { display: block; min-width: 0; flex: 1; overflow: hidden; color: #52635a; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 .messages-pinned-arrow { display: flex; flex: 0 0 auto; align-items: center; justify-content: center; margin-left: auto; color: #54856a; }
-.messages-chat-history { display: flex; min-height: 120px; flex: 1; flex-direction: column; gap: 7px; overflow-y: auto; padding: 12px 14px; }
+.messages-chat-history { display: flex; min-height: 0; flex: 1 1 0%; flex-direction: column; gap: 7px; overflow-y: auto; padding: 12px 14px; }
 .conversation-system-event { align-self: center; max-width: min(85%, 420px); padding: 6px 12px; border-radius: 12px; color: #536159; background: #e8eeea; box-shadow: 0 1px 2px #203a2e0a; font-size: 12px; line-height: 1.35; text-align: center; }
 .message-row.message-pin-highlighted .message-bubble { outline: 2px solid #48a879; outline-offset: 3px; }
+.message-row.message-editing .message-bubble { outline: 2px solid #76b991; outline-offset: 2px; box-shadow: 0 0 0 4px #76b9911c; }
 .message-row { display: flex; width: 100%; max-width: 100%; align-items: flex-end; gap: 8px; }
 .message-row.sent { flex-direction: row-reverse; justify-content: flex-start; }
 .message-row.received { justify-content: flex-start; }
@@ -554,8 +552,8 @@ h1, h2, h3, p { margin-top: 0; }
 .message-row.sent .message-bubble { min-width: 120px; border-color: #059669; color: #fff; border-radius: 10px; background: #059669; }
 .message-bubble p { display: block; margin: 0; overflow-wrap: anywhere; font-size: 13px; line-height: 1.35; white-space: pre-wrap; }
 .message-bubble-footer { position: static; display: flex; align-items: center; align-self: flex-end; flex-wrap: nowrap; gap: 4px; margin-top: 2px; line-height: 1; white-space: nowrap; }
-.message-bubble.editing .message-bubble-footer { margin-top: 6px; justify-content: flex-end; }
 .message-bubble time { color: currentColor; font-size: 12px; line-height: 1; opacity: .72; }
+.message-edited-label { color: currentColor; font-size: 10px; line-height: 1; opacity: .7; }
 .message-read-status { color: currentColor; font-size: 10px; line-height: 1; opacity: .78; }
 .message-actions-trigger { position: absolute; z-index: 2; top: 3px; right: 3px; display: grid; width: 22px; height: 22px; place-items: center; margin: 0; padding: 0; border: 0; border-radius: 50%; color: #7a8580; background: transparent; cursor: pointer; opacity: 0; pointer-events: none; transition: background-color .16s ease, opacity .16s ease, transform .16s ease; }
 .message-bubble.received .message-actions-trigger { right: auto; left: 3px; }
@@ -591,14 +589,11 @@ h1, h2, h3, p { margin-top: 0; }
 .message-forward-picker .messages-avatar { width: 28px; height: 28px; font-size: 9px; }
 .message-delete-confirm { display: grid; gap: 4px; padding: 4px; }
 .message-delete-confirm > span { padding: 3px 6px 5px; color: #68776f; font-size: 12px; font-weight: 400; }
-.message-edit-actions { display: flex; align-items: center; gap: 8px; }
-.message-edit-actions button { display: inline-flex; align-items: center; gap: 4px; padding: 3px 4px; border: 0; border-radius: 4px; color: #68776f; background: transparent; cursor: pointer; font-size: 13px; font-weight: 600; transition: color .14s, background-color .14s; }
-.message-edit-actions button:hover { color: #147852; background: #e5f1e9; }
-.message-edit-actions button:disabled { cursor: not-allowed; opacity: .5; }
-.message-edit-form { display: grid; gap: 7px; }
-.message-edit-form textarea { width: min(60vw, 430px); min-height: 55px; resize: vertical; padding: 7px; border: 1px solid #cbd9d0; border-radius: 6px; color: #293731; background: #fff; font: inherit; font-size: 13px; line-height: 1.5; }
-.message-edit-actions { justify-content: flex-end; }
-.message-edit-actions button:first-child { color: #176f4c; font-weight: 600; }
+.message-editing-bar { display: flex; min-width: 0; min-height: 38px; flex: 0 0 auto; align-items: center; gap: 8px; padding: 5px 12px; border-top: 1px solid #e4eee8; border-bottom: 1px solid #e9efec; color: #27744f; background: #f4f8f5; font-size: 12px; }
+.message-editing-bar > strong { flex: 0 0 auto; font-weight: 650; }
+.message-editing-bar > span { min-width: 0; flex: 1; overflow: hidden; color: #65756c; text-overflow: ellipsis; white-space: nowrap; }
+.message-editing-bar > button { display: grid; width: 27px; height: 27px; flex: 0 0 27px; place-items: center; padding: 0; border: 0; border-radius: 50%; color: #64736a; background: transparent; cursor: pointer; }
+.message-editing-bar > button:hover { color: #1e6543; background: #e4eee7; }
 .message-reply-preview { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 12px; border-top: 1px solid #e9efec; color: #5f6e65; background: #f4f8f5; }
 .message-reply-preview > span { display: grid; min-width: 0; gap: 2px; }
 .message-reply-preview strong { color: #27744f; font-size: 12px; }
@@ -612,7 +607,7 @@ h1, h2, h3, p { margin-top: 0; }
 .messages-chat-empty, .messages-no-selection { display: grid; flex: 1; align-content: center; justify-items: center; gap: 9px; padding: 18px; color: #87938d; text-align: center; }
 .messages-chat-empty strong, .messages-no-selection strong { color: #57665e; font-size: 12px; font-weight: 600; }
 .messages-empty-icon { display: grid; width: 46px; height: 46px; place-items: center; border-radius: 50%; color: #588e6a; background: #eaf4ec; }
-.messages-composer { display: flex; align-items: flex-end; gap: 8px; padding: 8px 12px; border-top: 1px solid #e9efec; background: #fff; }
+.messages-composer { display: flex; flex: 0 0 auto; align-items: flex-end; gap: 8px; padding: 8px 12px; border-top: 1px solid #e9efec; background: #fff; }
 .messages-composer textarea { min-height: 37px; max-height: 120px; flex: 1; resize: vertical; padding: 10px 11px; border: 1px solid #e3eae6; border-radius: 7px; color: #293731; background: #fbfcfb; font-size: 13px; line-height: 1.4; }
 .messages-composer textarea::placeholder { color: #9aa49f; }
 .messages-composer button { display: inline-flex; min-height: 37px; align-items: center; gap: 6px; padding: 0 12px; border: 0; border-radius: 6px; color: #fff; background: #247b53; cursor: pointer; font-size: 13px; font-weight: 600; }
@@ -668,7 +663,7 @@ h1, h2, h3, p { margin-top: 0; }
 .client-messages-button { display: inline-flex; min-height: 32px; flex: 0 0 auto; align-items: center; gap: 6px; padding: 0 9px; border: 1px solid #b8cafa; border-radius: 6px; color: #315d9c; background: rgba(49, 93, 156, .12); cursor: pointer; font-size: 13px; font-weight: 600; }
 .client-messages-button:hover { border-color: #94b0ed; background: rgba(49, 93, 156, .18); }
 .client-messages-button:disabled { cursor: not-allowed; opacity: .5; }
-.client-deadline-button { display: inline-flex; min-height: 32px; flex: 0 0 auto; align-items: center; justify-content: center; gap: 6px; padding: 0 9px; border: 1px solid #f2d1cd; border-radius: 6px; color: #b42318; background: rgba(180, 35, 24, .12); cursor: pointer; font-size: 13px; font-weight: 600; transition: background .15s, border-color .15s; }
+.client-deadline-button { display: inline-flex; min-height: 32px; flex: 0 0 auto; align-items: center; justify-content: center; gap: 6px; padding: 0 9px; border: 1px solid #f2d1cd; border-radius: 6px; color: #b42318; background: rgba(180, 35, 24, .12); cursor: pointer; font-size: 13px; font-weight: 600; white-space: nowrap; transition: background .15s, border-color .15s; }
 .client-deadline-button:hover { border-color: #f1b5b0; background: rgba(180, 35, 24, .18); }
 .client-deadline-button:disabled { cursor: not-allowed; opacity: .5; }
 .edit-client-button { position: absolute; top: 9px; right: 30px; display: grid; width: 27px; height: 27px; flex: 0 0 auto; place-items: center; border: 1px solid transparent; border-radius: 50%; color: #638174; background: transparent; cursor: pointer; font-size: 13px; font-weight: 600; }
@@ -738,7 +733,6 @@ h1, h2, h3, p { margin-top: 0; }
 .deadline-timer-ring strong { font-size: 13px; font-weight: 700; }
 .deadline-timer-clock { display: grid; width: 100%; min-width: 0; grid-column: 1 / -1; grid-row: 3; place-items: center; margin-top: 0; }
 .deadline-timer-number { position: relative; width: max-content; font-size: clamp(18px, 2.4vw, 26px); font-weight: 750; line-height: 1.1; letter-spacing: .01em; text-align: center; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.deadline-timer-number.overdue::before { position: absolute; top: 0; right: calc(100% + .08em); content: "+"; }
 .deadline-timer-days { grid-column: 1 / -1; grid-row: 4; margin: 0; color: #68766f; font-size: var(--deadline-timer-label-font-size); font-weight: 600; line-height: 1.2; text-align: center; }
 .deadline-timer-days strong { color: #07805f; font-variant-numeric: tabular-nums; font-weight: 700; }
 .deadline-timer-digits { display: block; color: #07805f; }
@@ -992,7 +986,7 @@ h1, h2, h3, p { margin-top: 0; }
   .directory-requests { display: none; }
   .uploads-button, .client-deadline-button, .nudge-button { min-height: 30px; }
   .messages-workspace { min-height: 460px; grid-template-rows: auto minmax(320px, calc(100dvh - 340px)); }
-  .messages-chat-history { min-height: 200px; padding: 12px; }
+  .messages-chat-history { min-height: 0; padding: 12px; }
   .message-bubble-wrap { max-width: min(85%, 540px); }
   .messages-composer { padding: 9px; }
   .client-messages-button, .uploads-button, .client-deadline-button, .nudge-button { padding-right: 7px; padding-left: 7px; }
@@ -1043,7 +1037,6 @@ h1, h2, h3, p { margin-top: 0; }
   .topbar .breadcrumbs strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .topbar-actions { flex-wrap: nowrap; }
   .top-profile { display: none; }
-  .message-edit-form textarea { width: 100%; }
   .directory-row { align-items: flex-start; }
   .directory-row .nudge-button,
   .directory-row .uploads-button,
@@ -1393,6 +1386,10 @@ h1, h2, h3, p { margin-top: 0; }
 .subscription-steps span::before { display: grid; width: 21px; height: 21px; place-items: center; border: 1px solid #dfe8de; border-radius: 50%; color: #8a998c; background: #fff; content: ""; }
 .subscription-steps .step-active { color: #34784e; font-weight: 650; }
 .subscription-steps .step-active::before { border-color: #b9d5bc; color: #fff; background: #43865a; content: "✓"; font-size: 10px; }
+.trial-ended-app-notice { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0 0 18px; padding: 11px 14px; border: 1px solid #efdfb5; border-radius: 7px; color: #775d20; background: #fffaf0; font-size: 12px; line-height: 1.45; }
+.trial-ended-app-notice button { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 3px; padding: 4px 0; border: 0; color: #775d20; background: transparent; cursor: pointer; font: inherit; font-weight: 650; }
+.trial-ended-app-notice button:hover { color: #533f12; }
+.trial-ended-notice { margin: 0 0 17px; padding: 11px 14px; border: 1px solid #efdfb5; border-radius: 7px; color: #775d20; background: #fffaf0; font-size: 12px; line-height: 1.45; text-align: center; }
 .subscription-heading { display: grid; justify-items: center; margin-bottom: 25px; text-align: center; }
 .subscription-eyebrow { margin-bottom: 8px; color: #538162; font-size: 8px; font-weight: 750; letter-spacing: 1.1px; text-transform: uppercase; }
 .subscription-heading h1 { margin: 0; color: #23382a; font-size: clamp(23px, 3vw, 31px); font-weight: 650; letter-spacing: -.9px; }
@@ -1913,11 +1910,57 @@ h1, h2, h3, p { margin-top: 0; }
 .team-message-list { display: grid; max-height: 360px; gap: 10px; overflow-y: auto; padding: 4px 2px 12px; }
 .team-message { width: min(85%, 640px); padding: 10px 12px; border: 1px solid #e1ebe4; border-radius: 9px 9px 9px 2px; background: #fff; }
 .team-message.own { justify-self: end; border-color: #cbe4d3; border-radius: 9px 9px 2px 9px; background: #eaf6f0; }
+.team-message.message-editing { outline: 2px solid #76b991; outline-offset: 2px; }
 .team-message-meta { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 5px; }
 .team-message-meta strong { color: #315343; font-size: 10px; }
 .team-message-meta time, .team-read-status { color: #87918d; font-size: 8px; }
+.team-message-edit-button { float: right; margin: 0 0 4px 8px; padding: 2px 5px; border: 0; border-radius: 4px; color: #247b53; background: transparent; cursor: pointer; font: inherit; font-size: 9px; font-weight: 650; }
+.team-message-edit-button:hover { background: #dcefe3; }
 .team-message p { margin: 0; color: #35413c; font-size: 12px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
 .team-read-status { display: block; margin-top: 6px; text-align: right; }
+.manager-accountant-requests { display: grid; gap: 12px; }
+.manager-accountant-groups { display: grid; gap: 8px; }
+.manager-accountant-group { overflow: hidden; border: 1px solid #dfece4; border-radius: 8px; background: #fff; }
+.manager-accountant-group > summary { display: flex; min-height: 58px; align-items: center; gap: 12px; padding: 10px 13px; cursor: pointer; list-style: none; }
+.manager-accountant-group > summary::-webkit-details-marker { display: none; }
+.manager-accountant-group > summary::after { margin-left: auto; color: #286843; content: "\25B8"; font-size: 20px; transition: transform .16s ease; }
+.manager-accountant-group[open] > summary::after { transform: rotate(90deg); }
+.manager-accountant-identity { display: grid; min-width: 0; gap: 3px; }
+.manager-accountant-identity strong { color: #263b30; font-size: 12px; }
+.manager-accountant-identity small, .manager-accountant-count { color: #7c8982; font-size: 10px; overflow-wrap: anywhere; }
+.manager-accountant-group-content { display: grid; gap: 12px; padding: 0 12px 12px; }
+.manager-accountant-request-list { display: grid; gap: 8px; }
+.manager-accountant-request { display: grid; gap: 8px; padding: 11px; border: 1px solid #e3eee7; border-radius: 7px; background: #fbfdfb; }
+.manager-accountant-request-main { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.manager-accountant-request-main > div { display: grid; min-width: 0; gap: 4px; }
+.manager-accountant-request-main strong { color: #35413c; font-size: 11px; }
+.manager-accountant-request-main small, .manager-request-submitted-at { color: #7c8982; font-size: 9px; }
+.manager-request-status { flex: 0 0 auto; padding: 4px 8px; border-radius: 999px; font-size: 9px; font-weight: 700; }
+.manager-request-status-pending { color: #9a5c08; background: #fff4d8; }
+.manager-request-status-overdue { color: #a12c2c; background: #fde8e8; }
+.manager-request-status-submitted { color: #167347; background: #e2f4e9; }
+.manager-request-status-cancelled { color: #66716b; background: #edf0ee; }
+.manager-request-deadline { display: flex; justify-content: space-between; gap: 8px; color: #66716b; font-size: 9px; }
+.manager-request-deadline strong { color: #52635a; font-size: 9px; }
+.manager-request-overdue .manager-request-deadline strong { color: #a12c2c; }
+.manager-request-actions { display: flex; align-items: end; gap: 7px; flex-wrap: wrap; }
+.manager-request-actions label, .manager-add-request label { display: grid; min-width: 0; flex: 1; gap: 4px; color: #52635a; font-size: 9px; font-weight: 650; }
+.manager-request-actions input, .manager-add-request input, .manager-add-request select { width: 100%; min-width: 0; min-height: 36px; padding: 0 8px; border: 1px solid #dce8df; border-radius: 6px; color: #35413c; background: #fff; font: inherit; font-size: 10px; }
+.manager-request-actions .secondary-button { min-height: 36px; }
+.manager-request-files { display: grid; gap: 5px; }
+.manager-request-files a { display: flex; min-width: 0; justify-content: space-between; gap: 8px; padding: 7px 8px; border-radius: 6px; color: #286843; background: #f0f8f3; font-size: 10px; text-decoration: none; }
+.manager-request-files a span { overflow-wrap: anywhere; }
+.manager-request-files a small { color: #7c8982; text-align: right; white-space: nowrap; }
+.manager-add-request { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)) auto; align-items: end; gap: 8px; padding-top: 10px; border-top: 1px solid #e3eee7; }
+.manager-add-request .primary-button { min-height: 36px; }
+.manager-accountant-connect { display: grid; gap: 7px; margin-top: 14px; padding-top: 14px; border-top: 1px solid #e3eee7; }
+.manager-accountant-connect h3 { margin: 0; color: #35413c; font-size: 12px; }
+.manager-accountant-connect > p { margin: 0 0 3px; color: #7c8982; font-size: 10px; line-height: 1.5; }
+.manager-accountant-connect form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: end; gap: 7px; }
+.manager-accountant-connect form > label:not(.team-file-picker) { color: #596661; font-size: 10px; font-weight: 600; }
+.manager-accountant-connect form > input { min-width: 0; height: 38px; padding: 0 10px; border: 1px solid #dce8df; border-radius: 7px; color: #35413c; background: #fff; font: inherit; font-size: 11px; }
+.manager-accountant-connect .team-action-row { grid-column: 1 / -1; }
+.team-success { margin: 0; color: #167347; font-size: 11px; }
 .team-compose, .team-nudge-form { display: grid; justify-items: end; gap: 9px; }
 .team-compose textarea, .team-nudge-form textarea { width: 100%; min-height: 64px; padding: 10px 11px; border: 1px solid #dce8df; border-radius: 7px; color: #35413c; background: #fff; font: inherit; font-size: 11px; resize: vertical; }
 .team-nudge-controls { display: grid; width: 100%; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
@@ -2009,6 +2052,15 @@ h1, h2, h3, p { margin-top: 0; }
   .team-accountant-join { width: 100%; gap: 14px; }
   .team-accountant-join .team-join-card { padding: 14px; }
   .team-join-heading h1 { font-size: 23px; }
+  .manager-accountant-group > summary { align-items: flex-start; flex-wrap: wrap; }
+  .manager-accountant-count { width: calc(100% - 24px); }
+  .manager-add-request { grid-template-columns: minmax(0, 1fr); }
+  .manager-request-actions { align-items: stretch; flex-direction: column; }
+  .manager-request-deadline { align-items: flex-start; flex-direction: column; }
+  .manager-request-files a { align-items: flex-start; flex-direction: column; }
+  .manager-request-files a small { text-align: left; }
+  .manager-accountant-connect form { grid-template-columns: minmax(0, 1fr); }
+  .manager-accountant-connect .team-action-row { grid-column: 1; }
 }
 .accountant-app-shell { min-height: 100vh; color: #26332e; background: #f7faf8; }
 .accountant-topbar { display: flex; height: 72px; align-items: center; justify-content: space-between; padding: 0 max(24px, calc((100% - 1100px) / 2)); border-bottom: 1px solid #e4ece7; background: #fff; }
@@ -2122,7 +2174,8 @@ h1, h2, h3, p { margin-top: 0; }
   background: #ffffff;
   box-shadow: 0 4px 16px rgba(24, 53, 42, 0.04);
 }
-.accountant-upload-header { margin-bottom: 20px; }
+.accountant-upload-header { display: grid; grid-template-columns: minmax(0, 1fr) 140px; align-items: start; column-gap: 16px; margin-bottom: 14px; }
+.accountant-upload-heading-copy { min-width: 0; }
 .accountant-upload-header h2 { margin: 0 0 5px; color: #17211d; font-size: 18px !important; font-weight: 600; letter-spacing: 0; }
 .accountant-upload-header p { margin: 0; color: #68716e; font-size: 13px; line-height: 1.45; }
 .accountant-upload-grid {
@@ -2138,14 +2191,20 @@ h1, h2, h3, p { margin-top: 0; }
   border-radius: 10px;
   background: #F2F8F4;
 }
-.accountant-requested-card > h3 {
+.accountant-requested-card-header {
+  display: flex;
+  min-height: 56px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
   margin: 0;
-  padding: 13px 16px;
+  padding: 10px 12px 10px 16px;
   border-bottom: 1px solid #b9d8c3;
   color: #17211d;
   background: #cfe8d6;
   font-size: 18px !important;
   font-weight: 600;
+  letter-spacing: 0;
 }
 .accountant-requested-list { display: grid; }
 .accountant-requested-item { border-bottom: 1px solid #eef2ef; transition: background-color 0.14s ease; }
@@ -2183,13 +2242,17 @@ h1, h2, h3, p { margin-top: 0; }
   gap: 2px;
 }
 .accountant-requested-copy strong {
+  display: -webkit-box;
+  min-width: 0;
   overflow: hidden;
   color: #1f2d27;
   font-size: 13px;
   font-weight: 650;
   line-height: 1.25;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  word-break: break-word;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
 }
 .accountant-requested-copy small {
   overflow: hidden;
@@ -2303,6 +2366,7 @@ h1, h2, h3, p { margin-top: 0; }
 .accountant-requested-status {
   display: inline-flex;
   flex: 0 0 auto;
+  flex-shrink: 0;
   align-items: center;
   gap: 4px;
   padding: 4px 10px;
@@ -2313,6 +2377,7 @@ h1, h2, h3, p { margin-top: 0; }
 }
 .accountant-requested-status.uploaded { color: #15803d; background: #dcfce7; }
 .accountant-requested-status.pending { color: #b45309; background: #fef3c7; }
+.accountant-requested-status.overdue { color: #a12c2c; background: #fde8e8; }
 .accountant-requested-files {
   display: grid;
   gap: 6px;
@@ -2381,6 +2446,7 @@ a.accountant-uploaded-chip-name:hover { text-decoration: underline; }
   text-align: center;
 }
 .accountant-requested-empty strong { color: #2b3733; font-size: 13px; }
+.accountant-requested-workspace-link { color: #167c65; font-weight: 700; text-decoration: underline; }
 .accountant-other-uploads {
   border-top: 1px solid #edf2ef;
   padding-top: 10px;
@@ -2520,7 +2586,8 @@ a.accountant-uploaded-chip-name:hover { text-decoration: underline; }
   .accountant-upload-shell { padding: 16px; }
   .accountant-upload-grid { grid-template-columns: minmax(0, 1fr); gap: 16px; }
 }
-.accountant-deadline-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: -4px 0 18px; }
+.accountant-deadline-actions { display: flex; max-width: 100%; flex-wrap: nowrap; align-self: center; justify-self: end; gap: 8px; overflow-x: auto; margin: 0; }
+.accountant-deadline-actions .client-deadline-button { flex: 0 0 auto; white-space: nowrap; }
 .accountant-deadline-dialog { display: grid; width: min(100%, 548px); max-height: min(90dvh, 760px); align-content: start; gap: 18px; overflow-y: auto; padding: 26px 24px 20px; border: 1px solid #e8eeeb; border-radius: 20px; color: #1d2939; background: #fff; box-shadow: 0 24px 70px #15292330; }
 .deadline-timer-preview-accountant-modal { --deadline-timer-card-padding-block: 16px; --deadline-timer-card-padding-inline: 16px; --deadline-timer-badge-padding-block: 5px; --deadline-timer-badge-padding-inline: 14px; --deadline-timer-badge-font-size: 12px; --deadline-timer-label-font-size: 14px; --deadline-timer-column-gap: 16px; --deadline-timer-row-gap: 5px; --deadline-timer-ring-size: 80px; width: 100%; max-width: none; min-height: 0; max-height: none; flex: none; gap: 12px; overflow: visible; padding: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; }
 .deadline-timer-preview-accountant-modal .deadline-timer-preview-heading { min-height: 42px; }
@@ -2544,4 +2611,94 @@ a.accountant-uploaded-chip-name:hover { text-decoration: underline; }
   .deadline-timer-preview-accountant-modal { --deadline-timer-column-gap: 10px; --deadline-timer-ring-size: 68px; }
   .deadline-timer-preview-accountant-modal .deadline-timer-preview-heading h3 { font-size: 24px; }
   .deadline-timer-preview-accountant-modal .deadline-timer-number { font-size: clamp(26px, 8vw, 34px); }
+}
+.deadline-timer-preview.submitted .deadline-timer-card { background: #eefbf5; }
+.deadline-timer-preview.submitted .deadline-timer-status { color: #0b6b4d; background: #c5f0dc; }
+.deadline-timer-preview.submitted .deadline-timer-digits { color: #0b6b4d; }
+.deadline-timer-preview.submitted .deadline-timer-ring-progress { stroke: #0b6b4d; }
+.deadline-timer-preview.submitted .deadline-timer-ring-knob,
+.deadline-timer-preview.submitted .deadline-timer-progress-bar span,
+.deadline-timer-preview.submitted .deadline-timer-progress-knob { background: #0b6b4d; fill: #0b6b4d; }
+
+.accountant-requested-row-bar { display: flex; width: 100%; min-width: 0; align-items: center; gap: 10px; padding-right: 12px; }
+.accountant-requested-row-bar .accountant-requested-row { flex: 1 1 auto; width: auto; min-width: 0; }
+.accountant-requested-row-bar > .accountant-requested-status { margin-left: auto; }
+.accountant-requested-row-controls { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 8px; }
+.accountant-requested-row-actions { display: flex; justify-content: flex-end; gap: 8px; padding: 0 12px 10px; }
+.accountant-requested-status.overdue { color: #be123c; background: #fee2e2; }
+.accountant-requested-deadline { display: block; margin-top: 2px; font-weight: 600; color: #0f766e; }
+.accountant-requested-deadline.overdue { color: #be123c; }
+.accountant-requested-deadline.submitted { color: #087454; }
+
+.manager-accountant-connect { display: grid; gap: 10px; margin-top: 16px; padding-top: 16px; border-top: 1px solid #e5ece8; }
+.manager-accountant-connect h3 { margin: 0; font-size: 16px; color: #163826; }
+.manager-accountant-connect p { margin: 0; font-size: 13px; color: #5c6b63; }
+.manager-accountant-connect form { display: grid; gap: 8px; }
+.manager-accountant-connect label { display: block; font-size: 12px; font-weight: 650; color: #2b4436; }
+.manager-accountant-connect input { width: 100%; box-sizing: border-box; padding: 9px 12px; border: 1px solid #d5e1da; border-radius: 10px; font-size: 14px; background: #ffffff; color: #163826; }
+
+.manager-accountant-requests { display: grid; gap: 14px; }
+.manager-accountant-total-badge { display: inline-flex; align-items: center; padding: 5px 11px; border-radius: 999px; background: #eef6f1; color: #1e6543; font-size: 12px; font-weight: 700; white-space: nowrap; }
+.manager-accountant-groups { display: grid; gap: 12px; }
+.manager-accountant-group { border: 1px solid #dde7e1; border-radius: 14px; background: #ffffff; overflow: hidden; transition: border-color .16s ease, box-shadow .16s ease; }
+.manager-accountant-group.expanded { border-color: #9ec8b2; box-shadow: 0 8px 22px rgba(22, 56, 38, .06); }
+.manager-accountant-summary { display: grid; width: 100%; grid-template-columns: auto minmax(0, 1fr) auto auto; align-items: center; gap: 12px; padding: 14px 16px; border: 0; background: #fafcfb; text-align: left; cursor: pointer; transition: background-color .16s ease; }
+.manager-accountant-summary:hover { background: #f2f8f4; }
+.manager-accountant-avatar { display: grid; width: 38px; height: 38px; place-items: center; border-radius: 50%; background: #e3f2ea; color: #163826; font-size: 15px; font-weight: 800; }
+.manager-accountant-identity { display: grid; gap: 2px; min-width: 0; }
+.manager-accountant-title-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.manager-accountant-title-row strong { color: #163826; font-size: 14px; overflow-wrap: anywhere; }
+.manager-accountant-identity small { color: #64746b; font-size: 12px; overflow-wrap: anywhere; }
+.manager-accountant-role-tag { display: inline-flex; align-items: center; padding: 2px 7px; border-radius: 6px; background: #dcfce7; color: #166534; font-size: 10px; font-weight: 800; letter-spacing: .04em; }
+.manager-accountant-summary-badges { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px; }
+.manager-accountant-count { color: #47584f; font-size: 12px; font-weight: 600; white-space: nowrap; }
+.manager-count-pill { display: inline-flex; align-items: center; padding: 3px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; white-space: nowrap; }
+.manager-count-pill.pending { background: #fef3c7; color: #92400e; }
+.manager-count-pill.submitted { background: #dcfce7; color: #166534; }
+.manager-count-pill.overdue { background: #fee2e2; color: #be123c; }
+.manager-accountant-arrow { display: inline-grid; width: 28px; height: 28px; place-items: center; border-radius: 8px; color: #365243; transition: transform .18s ease, background-color .16s ease; }
+.manager-accountant-group.expanded .manager-accountant-arrow { transform: rotate(90deg); background: #e3f2ea; }
+
+.manager-accountant-group-content { display: grid; gap: 14px; padding: 14px 16px 16px; border-top: 1px solid #e4ece7; background: #ffffff; }
+.manager-accountant-request-list { display: grid; gap: 10px; }
+.manager-accountant-request { display: grid; gap: 10px; padding: 12px 14px; border: 1px solid #e3ebe6; border-radius: 12px; background: #fbfdfc; }
+.manager-accountant-request.manager-request-overdue { border-color: #fecdd3; background: #fff8f9; }
+.manager-accountant-request.manager-request-submitted { border-color: #bbf7d0; background: #f6fdf9; }
+.manager-accountant-request-main { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.manager-accountant-request-info { display: grid; gap: 3px; min-width: 0; }
+.manager-accountant-request-title { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.manager-accountant-request-title strong { color: #163826; font-size: 14px; }
+.manager-accountant-request-info small { color: #64746b; font-size: 12px; }
+.manager-request-status { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 750; }
+.manager-request-status-pending { background: #fef3c7; color: #92400e; }
+.manager-request-status-submitted { background: #dcfce7; color: #166534; }
+.manager-request-status-overdue { background: #fee2e2; color: #be123c; }
+.manager-request-status-cancelled { background: #f1f5f9; color: #475569; }
+.manager-request-deadline { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; font-size: 12px; color: #4c5d54; }
+.manager-request-timer { font-size: 12px; font-weight: 750; font-variant-numeric: tabular-nums; }
+.manager-request-timer-pending { color: #0f766e; }
+.manager-request-timer-submitted { color: #166534; }
+.manager-request-timer-overdue { color: #be123c; }
+.manager-request-timer-cancelled { color: #64748b; }
+.manager-request-tracker-btn { padding: 4px 10px; font-size: 12px; }
+.manager-request-actions { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; padding-top: 6px; border-top: 1px dashed #e1eae4; }
+.manager-request-actions label { display: grid; gap: 4px; font-size: 12px; font-weight: 600; color: #365243; }
+.manager-request-actions input { padding: 6px 10px; border: 1px solid #d5e1da; border-radius: 8px; font-size: 13px; background: #ffffff; color: #163826; }
+.manager-request-submitted-at { color: #166534; font-size: 12px; font-weight: 600; }
+.manager-request-files { display: flex; flex-wrap: wrap; gap: 8px; }
+.manager-request-files a { display: inline-flex; flex-direction: column; gap: 2px; padding: 7px 10px; border: 1px solid #cce3d6; border-radius: 9px; background: #ffffff; color: #163826; font-size: 12px; text-decoration: none; }
+.manager-request-files a:hover { border-color: #1e6543; background: #f2f8f4; }
+.manager-request-files a span { font-weight: 650; }
+.manager-request-files a small { color: #64746b; font-size: 11px; }
+.manager-add-request { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)) auto; align-items: end; gap: 10px; padding-top: 12px; border-top: 1px solid #e4ece7; }
+.manager-add-request label { display: grid; gap: 4px; font-size: 12px; font-weight: 600; color: #365243; }
+.manager-add-request select,
+.manager-add-request input { width: 100%; box-sizing: border-box; padding: 8px 10px; border: 1px solid #d5e1da; border-radius: 9px; font-size: 13px; background: #ffffff; color: #163826; }
+
+@media (max-width: 780px) {
+  .manager-add-request { grid-template-columns: minmax(0, 1fr); }
+  .manager-accountant-summary { grid-template-columns: auto minmax(0, 1fr) auto; }
+  .manager-accountant-summary-badges { grid-column: 1 / -1; justify-content: flex-start; }
+  .manager-accountant-arrow { grid-column: 3; grid-row: 1; }
+  .manager-request-deadline { justify-content: flex-start; }
 }

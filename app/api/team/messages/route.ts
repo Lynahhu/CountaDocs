@@ -1,3 +1,4 @@
+import { after } from "next/server";
 import { checkRateLimit } from "@/lib/rate-limit";
 import { getWorkspaceTeamContext } from "@/lib/workspace-team-server";
 import { sendWorkspacePushNotifications } from "@/lib/workspace-push";
@@ -62,32 +63,77 @@ export async function POST(request: Request) {
   if (error) return databaseErrorResponse("send", error);
   if (!data) return Response.json({ error: "The database did not confirm the message." }, { status: 502 });
 
-  const { data: notifications, error: notificationError } = await adminClient
-    .from("workspace_notifications")
-    .select("id, recipient_id, title, message, related_message_id, related_file_id")
-    .eq("manager_id", managerId)
-    .eq("related_message_id", data.id);
-  if (notificationError) {
-    console.error("Could not load recipients for workspace message push notifications:", notificationError);
-  } else {
-    await sendWorkspacePushNotifications(adminClient, managerId, notifications ?? []);
-  }
+  after(async () => {
+    const { data: notifications, error: notificationError } = await adminClient
+      .from("workspace_notifications")
+      .select("id, recipient_id, title, message, related_message_id, related_file_id")
+      .eq("manager_id", managerId)
+      .eq("related_message_id", data.id);
+    if (notificationError) {
+      console.error("Could not load recipients for workspace message push notifications:", notificationError);
+      return;
+    }
+    try {
+      await sendWorkspacePushNotifications(adminClient, managerId, notifications ?? []);
+    } catch (pushError: unknown) {
+      console.error("Could not send workspace message push notifications:", pushError);
+    }
+  });
 
-  const { data: profile, error: profileError } = await adminClient
-    .from("profiles")
-    .select("full_name")
-    .eq("id", user.id)
-    .maybeSingle();
-  if (profileError) return databaseErrorResponse("load sender details for", profileError);
+  const senderName = typeof user.user_metadata?.full_name === "string" && user.user_metadata.full_name.trim()
+    ? user.user_metadata.full_name.trim()
+    : user.email?.split("@")[0] || "Workspace member";
 
   return Response.json({
     data: {
       ...data,
-      sender_name: profile?.full_name || user.email?.split("@")[0] || "Workspace member",
-      read_by: [profile?.full_name || user.email?.split("@")[0] || "Workspace member"],
+      sender_name: senderName,
+      read_by: [senderName],
       read_by_ids: [user.id],
     },
   }, { status: 201, headers: { "Cache-Control": "no-store" } });
+}
+
+export async function PUT(request: Request) {
+  const authResult = await getWorkspaceTeamContext(request);
+  if ("response" in authResult) return authResult.response;
+
+  const { adminClient, managerId, user } = authResult.context;
+  const rate = checkRateLimit("workspace-message-edit", user.id, 30, 60 * 60 * 1000);
+  if (!rate.allowed) {
+    return Response.json(
+      { error: "Too many message edits. Please slow down." },
+      { status: 429, headers: { "Retry-After": String(rate.retryAfterSeconds) } },
+    );
+  }
+
+  let payload: unknown;
+  try {
+    payload = await request.json();
+  } catch {
+    return Response.json({ error: "Request body must be valid JSON." }, { status: 400 });
+  }
+  const messageId = isRecord(payload) && typeof payload.messageId === "string" ? payload.messageId : "";
+  const content = isRecord(payload) && typeof payload.content === "string" ? payload.content.trim() : "";
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(messageId)) {
+    return Response.json({ error: "A valid message ID is required." }, { status: 400 });
+  }
+  if (!content || content.length > 4000) {
+    return Response.json({ error: "Message must contain between 1 and 4,000 characters." }, { status: 400 });
+  }
+
+  const { data, error } = await adminClient
+    .from("workspace_messages")
+    .update({ content })
+    .eq("id", messageId)
+    .eq("manager_id", managerId)
+    .eq("sender_id", user.id)
+    .select("id, content")
+    .maybeSingle();
+  if (error) return databaseErrorResponse("update", error);
+  if (!data) return Response.json({ error: "That message is unavailable or you cannot edit it." }, { status: 404 });
+
+  return Response.json({ data }, { headers: { "Cache-Control": "no-store" } });
 }
 
 export async function PATCH(request: Request) {
