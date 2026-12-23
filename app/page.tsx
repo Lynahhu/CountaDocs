@@ -132,6 +132,7 @@ type DocumentShareDraft = {
   source: "client" | "accountant";
   fileName: string;
   label: string;
+  uploadedByName: string;
   fileType: string;
   url: string;
   linkError: string;
@@ -998,6 +999,8 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
     "Sign in again to share this document.": "Reconnectez-vous pour partager ce document.",
     "Copy secure link": "Copier le lien sécurisé",
     "Copy view-only link to paste into messages or email.": "Copiez le lien en lecture seule pour le coller dans un message ou un e-mail.",
+    "Hello, please review the document": "Bonjour, veuillez consulter le document",
+    "via this secure link:": "via ce lien sécurisé :",
     "Secure links expire in 7 days.": "Les liens sécurisés expirent dans sept jours.",
     "Secure link is still being prepared.": "Le lien sécurisé est en cours de préparation.",
     "Could not copy the secure link.": "Impossible de copier le lien sécurisé.",
@@ -1389,6 +1392,8 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
     "Sign in again to share this document.": "سجل الدخول مجددًا لمشاركة هذا المستند.",
     "Copy secure link": "نسخ الرابط الآمن",
     "Copy view-only link to paste into messages or email.": "انسخ رابط العرض فقط للصقه في الرسائل أو البريد الإلكتروني.",
+    "Hello, please review the document": "مرحبًا، يُرجى مراجعة المستند",
+    "via this secure link:": "عبر هذا الرابط الآمن:",
     "Secure links expire in 7 days.": "تنتهي صلاحية الروابط الآمنة خلال سبعة أيام.",
     "Secure link is still being prepared.": "جارٍ إعداد الرابط الآمن.",
     "Could not copy the secure link.": "تعذر نسخ الرابط الآمن.",
@@ -4948,6 +4953,12 @@ export default function Home() {
       ? fileDocument.id.slice("accountant:".length)
       : fileDocument.id;
     const source = fileDocument.source === "accountant" ? "accountant" : "client";
+    const associatedClient = fileDocument.clientId
+      ? clients.find((client) => client.id === fileDocument.clientId)
+      : undefined;
+    const uploadedByName = fileDocument.uploadedByName?.trim()
+      || (fileDocument.uploadedBy === authUser?.id ? profileName : associatedClient?.name)
+      || profileName;
     if (copiedLinkTimerRef.current !== null) {
       window.clearTimeout(copiedLinkTimerRef.current);
       copiedLinkTimerRef.current = null;
@@ -4957,6 +4968,7 @@ export default function Home() {
       source,
       fileName: fileDocument.fileName,
       label: documentCategoryLabel(fileDocument.category),
+      uploadedByName,
       fileType: documentFileType(fileDocument.fileName, fileDocument.mimeType),
       url: "",
       linkError: "",
@@ -5120,7 +5132,12 @@ export default function Home() {
     setShareWhatsAppError("");
     setShareWhatsAppNotice("");
 
-    const message = `${documentShareDraft.fileName}\n${documentShareDraft.url}`;
+    const documentDescription = [
+      documentShareDraft.label,
+      documentShareDraft.fileName,
+      `${t("Uploaded by")} ${documentShareDraft.uploadedByName}`,
+    ].join(" · ");
+    const message = `${t("Hello, please review the document")} "${documentDescription}" ${t("via this secure link:")}\n${documentShareDraft.url}`;
     window.open(`https://wa.me/${cleanPhone}?text=${encodeURIComponent(message)}`, "_blank", "noopener,noreferrer");
   }
 
