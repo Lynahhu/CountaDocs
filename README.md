@@ -34,7 +34,7 @@ How it works:
 3. The database links the phone account to the client record.
 4. The manager sets a submission deadline on the client's request. The client sees the due date and a live countdown in the phone app. If no document has been uploaded by the deadline, the client receives a push notification using their selected sound.
 5. The client can choose a supported document (PDF, spreadsheet, Word document, or image) in the app and upload it to their linked workspace.
-6. Uploaded files are stored in the private `client-documents` bucket, in one folder per client, and recorded in the `client_documents` table. Managers can browse and search these records in the website Documents library, filter by client or category, and create expiring share links.
+6. Uploaded files are stored in the private `client-documents` bucket, in one folder per client, and recorded in the `client_documents` table. Managers can browse and search these records in the website Documents library, filter by client or category, and create short share links that expire after seven days. Opening a link generates a fresh five-minute storage URL.
 7. Clients and managers can exchange real-time messages in the website and client app.
 8. Managers can still send an immediate **Nudge**. It is separate from the deadline and does not change it.
 9. When a deadline push arrives, tapping it opens and highlights the matching client workspace and upload action.
@@ -70,6 +70,8 @@ The deadline status becomes **Overdue** when the deadline passes without an uplo
    21. `supabase/migrations/20261214000000_manager_accountants.sql` adds the shared Manager/Accountant workspace, invitations, messages, files and in-app notifications.
    22. `supabase/migrations/20261215000000_secure_roles_memberships_and_subscriptions.sql` links subscriptions to Managers, supports multiple workspace memberships and applies the matching role/access policies.
    23. `supabase/migrations/20261216000000_accountant_push_notifications.sql` adds server-managed browser push subscriptions and reminder/update notification types.
+   24. `supabase/migrations/20261227000000_secure_document_share_links.sql` creates the private table used for short-lived document share links.
+   25. `supabase/migrations/20261228000000_seven_day_document_share_links.sql` sets new shared links to expire after seven days.
 
    If the website reports that `public.clients` cannot be found, the migrations were run in a different Supabase project from the one configured in `.env.local`. Use the same project everywhere.
 
@@ -85,6 +87,7 @@ The deadline status becomes **Overdue** when the deadline passes without an uplo
 3. Configure a verified sender and custom SMTP provider in the Supabase project's **Authentication → SMTP Settings**. Supabase's default email service is restricted and rate-limited, so it is not suitable for sending sign-in codes to all manager addresses. Check the provider's sending limits if delivery fails.
 4. In **Authentication → Email Templates → Magic Link**, make sure the message contains `{{ .Token }}` so clients receive a code.
 5. Document email sharing sends the original attachment using the server-configured sender. By default, it uses Gmail with server-only `GMAIL_USER` and `GMAIL_APP_PASSWORD`. To send through Zoho, set `DOCUMENT_EMAIL_PROVIDER=zoho`, `ZOHO_USER`, and `ZOHO_APP_PASSWORD` (or `ZOHO_PASS`); the default SMTP host is `smtp.zoho.com` and the default port is 465. Set `ZOHO_SMTP_HOST` if your Zoho account is in another region, or `ZOHO_SMTP_PORT=587` if required by your provider. Zoho SMTP access depends on your account and plan; use an app password if Zoho requires one. Keep all mail credentials server-side and never expose them to the browser or mobile app. Set `DOCUMENT_EMAIL_PROVIDER=gmail` to keep using Gmail. The provider selector describes the recipient's mail service; it does not change the sender. Document email sends start immediately; the share dialog closes while SMTP completes, and the Documents page reports success only after the sender's mail service accepts the message. Inbox placement depends on the recipient's provider, so check Spam/Junk if a message is missing.
+6. Secure document links use randomly generated, unguessable short paths and expire after seven days. Set `NEXT_PUBLIC_APP_URL` to the canonical HTTPS website origin. On Vercel, the production project URL is used if this is unset; local development will not create share links unless a public URL is configured. Apply the shared-link migrations before using this feature. The shared-link table is accessed only by server routes and service-role credentials.
 
 ### Phone app setup
 

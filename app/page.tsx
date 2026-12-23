@@ -998,7 +998,7 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
     "Sign in again to share this document.": "Reconnectez-vous pour partager ce document.",
     "Copy secure link": "Copier le lien sécurisé",
     "Copy view-only link to paste into messages or email.": "Copiez le lien en lecture seule pour le coller dans un message ou un e-mail.",
-    "Secure links expire in 1 hour.": "Les liens sécurisés expirent dans une heure.",
+    "Secure links expire in 7 days.": "Les liens sécurisés expirent dans sept jours.",
     "Secure link is still being prepared.": "Le lien sécurisé est en cours de préparation.",
     "Could not copy the secure link.": "Impossible de copier le lien sécurisé.",
     "Could not create the secure share link.": "Impossible de créer le lien de partage sécurisé.",
@@ -1389,7 +1389,7 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
     "Sign in again to share this document.": "سجل الدخول مجددًا لمشاركة هذا المستند.",
     "Copy secure link": "نسخ الرابط الآمن",
     "Copy view-only link to paste into messages or email.": "انسخ رابط العرض فقط للصقه في الرسائل أو البريد الإلكتروني.",
-    "Secure links expire in 1 hour.": "تنتهي صلاحية الروابط الآمنة خلال ساعة.",
+    "Secure links expire in 7 days.": "تنتهي صلاحية الروابط الآمنة خلال سبعة أيام.",
     "Secure link is still being prepared.": "جارٍ إعداد الرابط الآمن.",
     "Could not copy the secure link.": "تعذر نسخ الرابط الآمن.",
     "Could not create the secure share link.": "تعذر إنشاء رابط المشاركة الآمن.",
@@ -4972,36 +4972,30 @@ export default function Home() {
     setSecureLinkCopied(false);
 
     try {
-      let shareUrl: string;
-      if (fileDocument.source === "accountant") {
-        if (!managerAccessToken) throw new Error(t("Sign in again to share this document."));
-        const response = await fetch(
-          `/api/accountant/documents?documentId=${encodeURIComponent(documentId)}`,
-          {
-            cache: "no-store",
-            headers: { Authorization: `Bearer ${managerAccessToken}` },
-          },
-        );
-        const result = await response.json() as {
-          data?: Array<{ id: string; signed_url: string }>;
-          error?: string;
-        };
-        const sharedDocument = result.data?.find((item) => item.id === documentId);
-        if (!response.ok || !sharedDocument?.signed_url) {
-          throw new Error(result.error || "Could not create a fresh document link.");
-        }
-        shareUrl = sharedDocument.signed_url;
-      } else {
-        const supabase = getSupabaseClient();
-        if (!supabase) {
-          throw new Error(t("Supabase isn’t configured. Add the project URL and publishable key to .env.local, then restart the app."));
-        }
-        const { data, error } = await supabase.storage
-          .from("client-documents")
-          .createSignedUrl(fileDocument.storagePath, 60 * 60, { download: fileDocument.fileName });
-        if (error) throw new Error(error.message);
-        shareUrl = data.signedUrl;
+      const supabase = getSupabaseClient();
+      if (!supabase) {
+        throw new Error(t("Supabase isn’t configured. Add the project URL and publishable key to .env.local, then restart the app."));
       }
+      const accessToken = await getServerManagedAccessToken(supabase);
+      if (!accessToken) throw new Error(t("Sign in again to share this document."));
+
+      const response = await fetch("/api/documents/share-links", {
+        method: "POST",
+        cache: "no-store",
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ documentId, source }),
+      });
+      const result = await response.json() as {
+        data?: { url?: string };
+        error?: string;
+      };
+      if (!response.ok || !result.data?.url) {
+        throw new Error(result.error || "Could not create a fresh document link.");
+      }
+      const shareUrl = result.data.url;
 
       setDocumentShareDraft((current) => current?.documentId === documentId && current.source === source
         ? { ...current, url: shareUrl }
@@ -5126,7 +5120,7 @@ export default function Home() {
     setShareWhatsAppError("");
     setShareWhatsAppNotice("");
 
-    const message = `${documentShareDraft.label} (${documentShareDraft.fileName})\n${documentShareDraft.url}`;
+    const message = `${documentShareDraft.fileName}\n${documentShareDraft.url}`;
     window.open(`https://wa.me/${cleanPhone}?text=${encodeURIComponent(message)}`, "_blank", "noopener,noreferrer");
   }
 
@@ -7781,7 +7775,7 @@ export default function Home() {
                       </section>
                     </div>
                     <div className="document-share-footer">
-                      <p>{t("Secure links expire in 1 hour.")}</p>
+                      <p>{t("Secure links expire in 7 days.")}</p>
                       <button className="primary-button" onClick={closeDocumentShareDialog} type="button">
                         {t("Done")}
                       </button>
