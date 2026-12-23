@@ -136,18 +136,18 @@ type DocumentShareDraft = {
   url: string;
   linkError: string;
 };
-type EmailProvider = "gmail" | "outlook" | "yahoo" | "other";
+type EmailProvider = "gmail" | "outlook" | "yahoo" | "zoho";
 
 const emailProviderStorageKey = "countadocs_email_provider";
 const emailProviderOptions: Array<{ id: EmailProvider; label: string }> = [
   { id: "gmail", label: "Gmail" },
   { id: "outlook", label: "Outlook" },
   { id: "yahoo", label: "Yahoo" },
-  { id: "other", label: "Other" },
+  { id: "zoho", label: "Zoho" },
 ];
 
 function isEmailProvider(value: string | null): value is EmailProvider {
-  return value === "gmail" || value === "outlook" || value === "yahoo" || value === "other";
+  return value === "gmail" || value === "outlook" || value === "yahoo" || value === "zoho";
 }
 
 function EmailProviderIcon({ provider }: { provider: EmailProvider }) {
@@ -174,15 +174,17 @@ function EmailProviderIcon({ provider }: { provider: EmailProvider }) {
   }
   if (provider === "yahoo") {
     return (
-      <svg aria-hidden="true" className="email-provider-logo yahoo" viewBox="0 0 18 14">
-        <text fill="#6001d2" fontFamily="Arial, sans-serif" fontSize="11" fontWeight="700" x="1" y="11.5">Y!</text>
+      <svg aria-hidden="true" className="email-provider-logo yahoo" viewBox="0 0 10 12">
+        <text fill="#6001d2" fontFamily="Arial, sans-serif" fontSize="10" fontWeight="700" x="0" y="10">Y!</text>
       </svg>
     );
   }
   return (
-    <svg aria-hidden="true" className="email-provider-logo other" fill="none" viewBox="0 0 16 12">
-      <rect height="9.5" rx="1.5" stroke="currentColor" strokeWidth="1.4" width="13.5" x="1.25" y="1.25" />
-      <path d="m2 2.5 6 4.3 6-4.3" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.4" />
+    <svg aria-hidden="true" className="email-provider-logo zoho" viewBox="0 0 28 12">
+      <text fill="#e42527" fontFamily="Arial, sans-serif" fontSize="10" fontWeight="700" x="0" y="10">Z</text>
+      <text fill="#226db4" fontFamily="Arial, sans-serif" fontSize="10" fontWeight="700" x="7" y="10">O</text>
+      <text fill="#e8b323" fontFamily="Arial, sans-serif" fontSize="10" fontWeight="700" x="15" y="10">H</text>
+      <text fill="#2f9d59" fontFamily="Arial, sans-serif" fontSize="10" fontWeight="700" x="23" y="10">O</text>
     </svg>
   );
 }
@@ -957,10 +959,9 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
     "Provider:": "Fournisseur :",
     "Remember my choice": "Mémoriser mon choix",
     "Could not save your email provider preference.": "Impossible d’enregistrer votre préférence de fournisseur e-mail.",
-    "Sending email…": "Envoi de l’e-mail…",
-    "Sending email in the background. You can continue working.": "E-mail en cours d’envoi en arrière-plan. Vous pouvez continuer à travailler.",
-    "CountaDocs mail service accepted the email. Check the recipient's Inbox and Spam/Junk.": "Le service e-mail de CountaDocs a accepté l’e-mail. Vérifiez la boîte de réception et les courriers indésirables du destinataire.",
-    "The email service returned an invalid response.": "Le service e-mail a renvoyé une réponse invalide.",
+    "Email sent successfully!": "E-mail envoyé avec succès !",
+    "Sending...": "Envoi...",
+    "Could not confirm the email request. Check before retrying.": "Impossible de confirmer la demande d’e-mail. Vérifiez avant de réessayer.",
     "Could not send this email.": "Impossible d’envoyer cet e-mail.",
     "The document was downloaded. Attach it in the WhatsApp chat.": "Le document a été téléchargé. Joignez-le dans la conversation WhatsApp.",
     "Choose the WhatsApp contact in the share panel to send the attached document.": "Choisissez le contact WhatsApp dans le panneau de partage pour envoyer le document joint.",
@@ -1349,10 +1350,9 @@ const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
     "Provider:": "المزوّد:",
     "Remember my choice": "تذكّر اختياري",
     "Could not save your email provider preference.": "تعذّر حفظ تفضيل مزوّد البريد الإلكتروني.",
-    "Sending email…": "جارٍ إرسال البريد الإلكتروني…",
-    "Sending email in the background. You can continue working.": "يُرسل البريد الإلكتروني في الخلفية. يمكنك مواصلة العمل.",
-    "CountaDocs mail service accepted the email. Check the recipient's Inbox and Spam/Junk.": "قبلت خدمة بريد CountaDocs الرسالة. تحقق من صندوق الوارد والبريد العشوائي لدى المستلم.",
-    "The email service returned an invalid response.": "أعادت خدمة البريد الإلكتروني استجابة غير صالحة.",
+    "Email sent successfully!": "تم إرسال البريد الإلكتروني بنجاح!",
+    "Sending...": "جارٍ الإرسال...",
+    "Could not confirm the email request. Check before retrying.": "تعذّر تأكيد طلب البريد الإلكتروني. تحقق قبل إعادة المحاولة.",
     "Could not send this email.": "تعذر إرسال هذا البريد الإلكتروني.",
     "The document was downloaded. Attach it in the WhatsApp chat.": "تم تنزيل المستند. أرفقه في محادثة واتساب.",
     "Choose the WhatsApp contact in the share panel to send the attached document.": "اختر جهة اتصال واتساب من لوحة المشاركة لإرسال المستند المرفق.",
@@ -2035,7 +2035,8 @@ export default function Home() {
   const [sharePhone, setSharePhone] = useState("");
   const [emailProvider, setEmailProvider] = useState<EmailProvider>("gmail");
   const [rememberEmailProvider, setRememberEmailProvider] = useState(false);
-  const [shareEmailBackgroundNotice, setShareEmailBackgroundNotice] = useState("");
+  const [shareEmailNotice, setShareEmailNotice] = useState("");
+  const [sendingDocumentEmail, setSendingDocumentEmail] = useState(false);
   const [shareEmailError, setShareEmailError] = useState("");
   const [sharePhoneError, setSharePhoneError] = useState("");
   const [shareWhatsAppNotice, setShareWhatsAppNotice] = useState("");
@@ -4932,6 +4933,7 @@ export default function Home() {
     });
     setShareEmail("");
     setSharePhone("");
+    setShareEmailNotice("");
     setShareEmailError("");
     setSharePhoneError("");
     setShareWhatsAppNotice("");
@@ -4984,6 +4986,10 @@ export default function Home() {
     }
   }
 
+  function closeDocumentShareDialog() {
+    setDocumentShareDraft(null);
+  }
+
   function selectEmailProvider(provider: EmailProvider) {
     setEmailProvider(provider);
     setShareEmailError("");
@@ -5013,7 +5019,7 @@ export default function Home() {
 
   function sendDocumentViaEmail() {
     const draft = documentShareDraft;
-    if (!draft) return;
+    if (!draft || sendingDocumentEmail) return;
     const email = shareEmail.trim();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
       setShareEmailError(t("Enter a valid email address."));
@@ -5026,9 +5032,9 @@ export default function Home() {
 
     setShareEmailError("");
     setDocumentsError("");
+    setShareEmailNotice("");
     setDocumentNotice("");
-    setShareEmailBackgroundNotice(t("Sending email in the background. You can continue working."));
-    setDocumentShareDraft(null);
+    setSendingDocumentEmail(true);
 
     const formData = new FormData();
     formData.set("email", email);
@@ -5043,18 +5049,30 @@ export default function Home() {
           method: "POST",
           headers: { Authorization: `Bearer ${managerAccessToken}` },
           body: formData,
+          signal: AbortSignal.timeout(120_000),
         });
-        let result: { error?: string };
+        let result: { status?: string; error?: string };
         try {
-          result = await response.json() as { error?: string };
+          result = await response.json() as { status?: string; error?: string };
         } catch {
-          throw new Error(t("The email service returned an invalid response."));
+          throw new Error(t("Could not confirm the email request. Check before retrying."));
         }
         if (!response.ok) throw new Error(result.error || t("Could not send this email."));
-        setShareEmailBackgroundNotice(t("CountaDocs mail service accepted the email. Check the recipient's Inbox and Spam/Junk."));
+        if (result.status !== "sent") {
+          throw new Error(t("Could not confirm the email request. Check before retrying."));
+        }
+        setShareEmailError("");
+        setShareEmailNotice(t("Email sent successfully!"));
       } catch (error: unknown) {
-        setShareEmailBackgroundNotice("");
-        setDocumentsError(error instanceof Error ? error.message : t("Could not send this email."));
+        const requestUnconfirmed = (error instanceof DOMException && error.name === "TimeoutError")
+          || error instanceof TypeError;
+        const message = requestUnconfirmed
+          ? t("Could not confirm the email request. Check before retrying.")
+          : error instanceof Error ? error.message : t("Could not send this email.");
+        setShareEmailNotice("");
+        setShareEmailError(message);
+      } finally {
+        setSendingDocumentEmail(false);
       }
     })();
   }
@@ -7438,9 +7456,9 @@ export default function Home() {
                   <Icon name="templates" size={16} /> {t("Document Types")} <Icon name="chevron" size={15} />
                 </button>
               </div>
-              {(documentsError || shareEmailBackgroundNotice || documentNotice) && (
+              {(documentsError || documentNotice) && (
                 <p className={`document-notice${documentsError ? " error" : ""}`} role={documentsError ? "alert" : "status"}>
-                  {documentsError || shareEmailBackgroundNotice || documentNotice}
+                  {documentsError || documentNotice}
                 </p>
               )}
               <section className="content-card documents-library">
@@ -7546,12 +7564,7 @@ export default function Home() {
                 </div>
               </section>
               {documentShareDraft && (
-                <div
-                  className="modal-backdrop document-share-backdrop"
-                  onMouseDown={(event) => {
-                    if (event.target === event.currentTarget) setDocumentShareDraft(null);
-                  }}
-                >
+                <div className="modal-backdrop document-share-backdrop">
                   <section
                     aria-labelledby="document-share-title"
                     aria-modal="true"
@@ -7573,7 +7586,7 @@ export default function Home() {
                       <button
                         aria-label={t("Close dialog")}
                         className="icon-button"
-                        onClick={() => setDocumentShareDraft(null)}
+                        onClick={closeDocumentShareDialog}
                         type="button"
                       >
                         <Icon name="close" />
@@ -7602,6 +7615,7 @@ export default function Home() {
                           </span>
                         </div>
                         <form
+                          aria-busy={sendingDocumentEmail}
                           className="document-share-input-row"
                           noValidate
                           onSubmit={(event) => {
@@ -7611,44 +7625,62 @@ export default function Home() {
                         >
                           <input
                             aria-label={t("Enter manager's email (e.g. manager@company.com)")}
-                            aria-describedby={shareEmailError ? "document-share-email-error" : undefined}
+                            aria-describedby={shareEmailError
+                              ? "document-share-email-error"
+                              : shareEmailNotice ? "document-share-email-status" : undefined}
                             aria-invalid={Boolean(shareEmailError)}
                             autoComplete="email"
                             onChange={(event) => {
                               setShareEmail(event.target.value);
+                              setShareEmailNotice("");
                               setShareEmailError("");
                             }}
+                            disabled={sendingDocumentEmail}
                             placeholder={t("Enter manager's email (e.g. manager@company.com)")}
                             type="email"
                             value={shareEmail}
                           />
                           <button
                             className="document-share-send-button"
+                            disabled={sendingDocumentEmail}
                             type="submit"
                           >
-                            {t("Send")}
+                            {sendingDocumentEmail ? t("Sending...") : t("Send")}
                           </button>
                         </form>
                         <div className="document-email-provider-row">
-                          <span className="document-email-provider-label">{t("Provider:")}</span>
-                          <div aria-label={t("Provider:")} className="document-email-provider-pills" role="group">
-                            {emailProviderOptions.map((option) => (
-                              <button
-                                aria-pressed={emailProvider === option.id}
-                                className={`document-email-provider-pill${emailProvider === option.id ? " selected" : ""}`}
-                                key={option.id}
-                                onClick={() => selectEmailProvider(option.id)}
-                                type="button"
-                              >
-                                <EmailProviderIcon provider={option.id} />
-                                {option.label}
-                              </button>
-                            ))}
+                          <div className="document-email-provider-options">
+                            <span className="document-email-provider-label">{t("Provider:")}</span>
+                            <div aria-label={t("Provider:")} className="document-email-provider-pills" role="group">
+                              {emailProviderOptions.map((option) => (
+                                <button
+                                  aria-pressed={emailProvider === option.id}
+                                  className={`document-email-provider-pill${emailProvider === option.id ? " selected" : ""}`}
+                                  key={option.id}
+                                  onClick={() => selectEmailProvider(option.id)}
+                                  disabled={sendingDocumentEmail}
+                                  type="button"
+                                >
+                                  <EmailProviderIcon provider={option.id} />
+                                  {option.label}
+                                </button>
+                              ))}
+                            </div>
                           </div>
+                          {shareEmailNotice && (
+                            <p className="document-share-inline-success document-email-send-success" id="document-share-email-status" role="status">
+                              <svg aria-hidden="true" fill="currentColor" viewBox="0 0 24 24">
+                                <circle cx="12" cy="12" r="11" />
+                                <path d="m7 12 3 3 7-7" fill="none" stroke="#fff" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" />
+                              </svg>
+                              <span className="document-email-send-success-text">{shareEmailNotice}</span>
+                            </p>
+                          )}
                           <label className="document-email-provider-remember">
                             <input
                               checked={rememberEmailProvider}
                               onChange={(event) => setRememberEmailProviderPreference(event.target.checked)}
+                              disabled={sendingDocumentEmail}
                               type="checkbox"
                             />
                             <span>{t("Remember my choice")}</span>
@@ -7720,7 +7752,7 @@ export default function Home() {
                     </div>
                     <div className="document-share-footer">
                       <p>{t("Secure links expire in 1 hour.")}</p>
-                      <button className="primary-button" onClick={() => setDocumentShareDraft(null)} type="button">
+                      <button className="primary-button" onClick={closeDocumentShareDialog} type="button">
                         {t("Done")}
                       </button>
                     </div>

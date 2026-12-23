@@ -503,24 +503,27 @@ h1, h2, h3, p { margin-top: 0; }
 .document-share-input-row input { min-width: 0; height: 34px; padding: 0 11px; border: 1px solid #d5ddda; border-radius: 7px; color: #35413c; background: #fff; font: inherit; font-size: 12px; outline: 0; }
 .document-share-input-row input:focus { border-color: #53aa8b; box-shadow: 0 0 0 3px rgba(34, 139, 94, .12); }
 .document-share-input-row input[aria-invalid="true"] { border-color: #d9685d; }
-.document-email-provider-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: -1px; color: #697770; font-size: 9px; }
+.document-email-provider-row { display: grid; width: 100%; grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: auto auto; align-items: center; gap: 6px 8px; margin-top: -1px; color: #697770; font-size: 9px; }
+.document-email-provider-options { display: flex; grid-column: 1; grid-row: 1; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
+.document-email-provider-remember { grid-column: 1 / -1; grid-row: 2; justify-self: start; }
 .document-email-provider-label { font-weight: 600; }
 .document-email-provider-pills { display: flex; align-items: center; gap: 4px; }
-.document-email-provider-pill { display: inline-flex; min-height: 23px; align-items: center; justify-content: center; gap: 4px; padding: 0 7px; border: 1px solid #d8e3dd; border-radius: 999px; color: #52615a; background: #fff; cursor: pointer; font: inherit; white-space: nowrap; }
+.document-email-provider-pill { display: inline-flex; min-height: 23px; align-items: center; justify-content: center; gap: 3px; padding: 0 7px; border: 1px solid #d8e3dd; border-radius: 999px; color: #52615a; background: #fff; cursor: pointer; font: inherit; white-space: nowrap; }
 .document-email-provider-pill:hover { border-color: #8bc7aa; }
 .document-email-provider-pill.selected { border-color: #159873; color: #176f51; background: #eaf7f0; box-shadow: inset 0 0 0 1px #159873; }
 .document-email-provider-pill:focus-visible { outline: 2px solid #159873; outline-offset: 2px; }
-.email-provider-logo { display: block; width: 14px; height: 12px; flex: 0 0 auto; }
-.email-provider-logo.outlook { height: 13px; }
-.email-provider-logo.yahoo { width: 15px; }
-.email-provider-logo.other { color: #718078; }
-.document-email-provider-remember { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; color: #68756f; font-size: 9px; white-space: nowrap; cursor: pointer; }
+.email-provider-logo { display: block; width: 14px; height: 12px; flex: 0 0 14px; }
+.email-provider-logo.yahoo { width: 10px; flex-basis: 10px; }
+.document-email-provider-remember { display: inline-flex; align-items: center; gap: 4px; color: #68756f; font-size: 9px; white-space: nowrap; cursor: pointer; }
 .document-email-provider-remember input { width: 12px; height: 12px; margin: 0; accent-color: #159873; }
 .document-share-send-button { display: inline-flex; min-width: 68px; min-height: 34px; align-items: center; justify-content: center; gap: 6px; padding: 0 13px; border: 1px solid #138c68; border-radius: 7px; color: #fff; background: #159873; cursor: pointer; font-size: 11px; font-weight: 650; }
 .document-share-send-button:hover { border-color: #0e7758; background: #0f805f; }
 .document-share-send-button:disabled { cursor: not-allowed; opacity: .55; }
 .document-share-inline-error { margin: -3px 0 0; color: #b42318; font-size: 10px; line-height: 1.35; }
 .document-share-inline-success { margin: -3px 0 0; color: #267455; font-size: 10px; line-height: 1.35; }
+.document-email-send-success { display: inline-flex; grid-column: 2; grid-row: 1; align-items: center; justify-self: end; gap: 6px; margin: 0; color: #29805f; font-size: 11px; font-weight: 600; white-space: nowrap; }
+.document-email-send-success svg { width: 16px; height: 16px; flex: 0 0 auto; color: #22c55e; }
+.document-email-send-success-text { position: relative; left: -4px; }
 .document-share-copy-card { grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
 .document-share-copy-card .document-share-inline-error { grid-column: 1 / -1; }
 .document-share-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 10px -22px 0; padding: 9px 22px; border-top: 1px solid #e8eeeb; border-radius: 0 0 11px 11px; background: #fafcfb; }
@@ -528,7 +531,10 @@ h1, h2, h3, p { margin-top: 0; }
 @media (max-width: 480px) {
   .request-modal.document-share-modal { padding: 18px 16px 0; }
   .document-share-input-row { grid-template-columns: 1fr; }
-  .document-email-provider-remember { margin-left: 0; }
+  .document-email-provider-row { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto; }
+  .document-email-provider-options { grid-column: 1; grid-row: 1; }
+  .document-email-send-success { grid-column: 1; grid-row: auto; justify-self: start; }
+  .document-email-provider-remember { grid-column: 1; grid-row: auto; }
   .document-share-send-button { width: 100%; }
   .document-share-copy-card { grid-template-columns: 1fr; }
   .document-share-footer { margin-inline: -16px; padding-inline: 16px; }

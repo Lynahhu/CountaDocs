@@ -1,3 +1,4 @@
+import { lookup } from "node:dns/promises";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import nodemailer, {
@@ -5,10 +6,13 @@ import nodemailer, {
   type SMTPTransportOptions,
   type Transporter,
 } from "nodemailer";
+import type { SupabaseClient } from "@supabase/supabase-js";
 import { getRequestAuthContext, isValidEmail } from "@/lib/manager-auth-server";
 import { checkRateLimit } from "@/lib/rate-limit";
 
 const maximumFileBytes = 18 * 1024 * 1024;
+const documentQueryTimeoutMs = 15_000;
+const documentDownloadTimeoutMs = 30_000;
 const documentIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const allowedMimeTypes = new Set([
   "application/pdf",
@@ -22,7 +26,7 @@ const allowedMimeTypes = new Set([
   "application/msword",
   "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
 ]);
-const allowedRecipientProviders = new Set(["gmail", "outlook", "yahoo", "other"]);
+const allowedRecipientProviders = new Set(["gmail", "outlook", "yahoo", "zoho"]);
 
 const officeMimeByExtension: Record<string, string> = {
   doc: "application/msword",
@@ -52,12 +56,29 @@ type StoredDocument = {
   size_bytes: number | string;
 };
 
-type GmailMailer = Transporter<SMTPSentMessageInfo, SMTPTransportOptions>;
-
-let sharedGmailMailer: {
+type DocumentEmailSender = "gmail" | "zoho";
+type SenderSettings = {
+  provider: DocumentEmailSender;
   user: string;
   appPassword: string;
-  transporter: GmailMailer;
+  host: string;
+  port: number;
+  secure: boolean;
+};
+type DocumentMailer = Transporter<SMTPSentMessageInfo, SMTPTransportOptions>;
+type DocumentEmailPayload = {
+  managerId: string;
+  email: string;
+  source: "client" | "accountant";
+  documentId: string;
+  title: string;
+  recipientProvider: string;
+  attachment: File | null;
+};
+
+let sharedDocumentMailer: SenderSettings & {
+  connectionHost: string;
+  transporter: DocumentMailer;
 } | null = null;
 
 function readEnvLocalSetting(key: string): string {
@@ -79,32 +100,282 @@ function readEnvLocalSetting(key: string): string {
   return "";
 }
 
-function getGmailMailer(user: string, appPassword: string): GmailMailer {
-  if (sharedGmailMailer?.user === user && sharedGmailMailer.appPassword === appPassword) {
-    return sharedGmailMailer.transporter;
+function getSenderSettings(providerOverride?: DocumentEmailSender): { settings: SenderSettings } | { error: string } {
+  const provider = providerOverride || readEnvLocalSetting("DOCUMENT_EMAIL_PROVIDER") || "gmail";
+  if (provider === "gmail") {
+    const user = readEnvLocalSetting("GMAIL_USER");
+    const appPassword = readEnvLocalSetting("GMAIL_APP_PASSWORD").replace(/\s/g, "");
+    if (!user || !isValidEmail(user) || !appPassword) {
+      return { error: "Configure GMAIL_USER and GMAIL_APP_PASSWORD on the server to send email attachments." };
+    }
+    return {
+      settings: {
+        provider,
+        user,
+        appPassword,
+        host: "smtp.gmail.com",
+        port: 465,
+        secure: true,
+      },
+    };
   }
 
-  sharedGmailMailer?.transporter.close();
+  if (provider === "zoho") {
+    const user = readEnvLocalSetting("ZOHO_USER");
+    const appPassword = (
+      readEnvLocalSetting("ZOHO_APP_PASSWORD") || readEnvLocalSetting("ZOHO_PASS")
+    ).replace(/\s/g, "");
+    const host = readEnvLocalSetting("ZOHO_SMTP_HOST") || "smtp.zoho.com";
+    const portValue = readEnvLocalSetting("ZOHO_SMTP_PORT") || "465";
+    const port = Number(portValue);
+    if (!user || !isValidEmail(user) || !appPassword) {
+      return { error: "Configure ZOHO_USER and ZOHO_APP_PASSWORD (or ZOHO_PASS) on the server to send email attachments." };
+    }
+    if (!/^[a-zA-Z0-9.-]+$/.test(host) || !Number.isInteger(port) || (port !== 465 && port !== 587)) {
+      return { error: "Configure a valid ZOHO_SMTP_HOST and set ZOHO_SMTP_PORT to 465 or 587." };
+    }
+    return {
+      settings: {
+        provider,
+        user,
+        appPassword,
+        host,
+        port,
+        secure: port === 465,
+      },
+    };
+  }
+
+  return { error: "DOCUMENT_EMAIL_PROVIDER must be set to gmail or zoho." };
+}
+
+async function getDocumentMailer(settings: SenderSettings): Promise<DocumentMailer> {
+  const connectionHost = settings.provider === "zoho"
+    ? (await lookup(settings.host, { family: 4 })).address
+    : settings.host;
+  if (
+    sharedDocumentMailer
+    && sharedDocumentMailer.provider === settings.provider
+    && sharedDocumentMailer.user === settings.user
+    && sharedDocumentMailer.appPassword === settings.appPassword
+    && sharedDocumentMailer.host === settings.host
+    && sharedDocumentMailer.port === settings.port
+    && sharedDocumentMailer.secure === settings.secure
+    && sharedDocumentMailer.connectionHost === connectionHost
+  ) {
+    return sharedDocumentMailer.transporter;
+  }
+
+  sharedDocumentMailer?.transporter.close();
+  const isZoho = settings.provider === "zoho";
   const transporter = nodemailer.createTransport({
-    pool: true,
-    maxConnections: 2,
-    maxMessages: 100,
-    host: "smtp.gmail.com",
-    port: 465,
-    secure: true,
-    auth: { user, pass: appPassword },
+    ...(settings.provider === "gmail" ? {
+      pool: true,
+      maxConnections: 2,
+      maxMessages: 100,
+    } : {}),
+    connectionTimeout: isZoho ? 10_000 : 15_000,
+    greetingTimeout: isZoho ? 8_000 : 10_000,
+    socketTimeout: isZoho ? 20_000 : 45_000,
+    host: connectionHost,
+    ...(isZoho ? { servername: settings.host } : {}),
+    port: settings.port,
+    secure: settings.secure,
+    requireTLS: isZoho && settings.port === 587,
+    auth: { user: settings.user, pass: settings.appPassword },
   });
-  sharedGmailMailer = { user, appPassword, transporter };
+  sharedDocumentMailer = { ...settings, connectionHost, transporter };
   return transporter;
 }
 
-function databaseErrorResponse(error: { code?: string; message: string }) {
-  console.error("Could not verify a document for email sharing:", error);
-  return Response.json(
-    { error: "Could not verify that this document belongs to your workspace." },
-    { status: 500 },
-  );
+class DocumentEmailFailure extends Error {}
+
+type DocumentEmailResult =
+  | { status: "sent" }
+  | { status: "failed"; error: string };
+
+async function processDocumentEmail(
+  adminClient: SupabaseClient,
+  sender: SenderSettings,
+  payload: DocumentEmailPayload,
+): Promise<DocumentEmailResult> {
+  const smtpContext = {
+    senderProvider: sender.provider,
+    fromName: "CountaDocs",
+    from: sender.user,
+    to: payload.email,
+    replyTo: "(not set)",
+    host: sender.host,
+    port: sender.port,
+    secure: sender.secure,
+    recipientProvider: payload.recipientProvider,
+  };
+
+  try {
+    let storedDocument: StoredDocument | null = null;
+    if (payload.source === "accountant") {
+      const { data, error } = await adminClient
+        .from("accountant_private_documents")
+        .select("storage_path, file_name, mime_type, size_bytes")
+        .eq("id", payload.documentId)
+        .eq("manager_id", payload.managerId)
+        .abortSignal(AbortSignal.timeout(documentQueryTimeoutMs))
+        .maybeSingle();
+      if (error) {
+        console.error("Could not verify a document for email sharing:", error);
+        throw new DocumentEmailFailure("Could not verify that this document belongs to your workspace.");
+      }
+      storedDocument = data;
+    } else {
+      const { data, error } = await adminClient
+        .from("client_documents")
+        .select("client_id, storage_path, file_name, mime_type, size_bytes")
+        .eq("id", payload.documentId)
+        .abortSignal(AbortSignal.timeout(documentQueryTimeoutMs))
+        .maybeSingle();
+      if (error) {
+        console.error("Could not verify a document for email sharing:", error);
+        throw new DocumentEmailFailure("Could not verify that this document belongs to your workspace.");
+      }
+      if (data) {
+        const { data: client, error: clientError } = await adminClient
+          .from("clients")
+          .select("id")
+          .eq("id", data.client_id)
+          .eq("manager_id", payload.managerId)
+          .abortSignal(AbortSignal.timeout(documentQueryTimeoutMs))
+          .maybeSingle();
+        if (clientError) {
+          console.error("Could not verify a document for email sharing:", clientError);
+          throw new DocumentEmailFailure("Could not verify that this document belongs to your workspace.");
+        }
+        if (client) storedDocument = data;
+      }
+    }
+
+    if (!storedDocument) {
+      throw new DocumentEmailFailure("That document was not found in your workspace.");
+    }
+
+    const storedSize = Number(storedDocument.size_bytes);
+    if (storedSize < 1 || storedSize > maximumFileBytes) {
+      throw new DocumentEmailFailure("The document attachment must be between 1 byte and 18 MB.");
+    }
+
+    let attachmentBuffer: ArrayBuffer;
+    if (payload.attachment) {
+      if (
+        payload.attachment.name !== storedDocument.file_name
+        || payload.attachment.size !== storedSize
+      ) {
+        throw new DocumentEmailFailure("The attachment does not match the selected document.");
+      }
+      attachmentBuffer = await payload.attachment.arrayBuffer();
+    } else {
+      const bucketName = payload.source === "accountant"
+        ? "accountant-private-documents"
+        : "client-documents";
+      try {
+        const { data: downloadedBlob, error: downloadError } = await adminClient.storage
+          .from(bucketName)
+          .download(storedDocument.storage_path, {}, {
+            signal: AbortSignal.timeout(documentDownloadTimeoutMs),
+          });
+        if (downloadError || !downloadedBlob) {
+          console.error("Could not download stored document for email sharing:", downloadError);
+          throw new DocumentEmailFailure("Could not read the document file from storage.");
+        }
+        attachmentBuffer = await downloadedBlob.arrayBuffer();
+      } catch (error: unknown) {
+        if (error instanceof DocumentEmailFailure) throw error;
+        const timedOut = error instanceof DOMException && error.name === "TimeoutError";
+        console.error("Could not download stored document for email sharing:", error);
+        throw new DocumentEmailFailure(timedOut
+          ? "The document download timed out. Please try sending again."
+          : "Could not read the document file from storage.");
+      }
+    }
+
+    const mimeType = resolveDocumentMimeType(
+      storedDocument.file_name,
+      payload.attachment?.type || storedDocument.mime_type,
+    );
+    if (!allowedMimeTypes.has(mimeType)) {
+      throw new DocumentEmailFailure("This document file type is not supported for email attachments.");
+    }
+
+    const documentTitle = payload.title || storedDocument.file_name;
+    const attachmentName = storedDocument.file_name.replace(/[\\/\0\r\n]/g, "_").slice(0, 120) || "document";
+    const mailer = await getDocumentMailer(sender);
+    const sendResult = await mailer.sendMail({
+      from: { name: "CountaDocs", address: sender.user },
+      to: payload.email,
+      subject: `Document shared: ${documentTitle}`,
+      text: `Hello,\n\nPlease find the attached document "${documentTitle}".`,
+      attachments: [{
+        filename: attachmentName,
+        content: Buffer.from(attachmentBuffer),
+        contentType: mimeType,
+      }],
+    });
+    console.info("Document email SMTP response:", {
+      ...smtpContext,
+      accepted: sendResult.accepted,
+      rejected: sendResult.rejected,
+      response: sendResult.response,
+      messageId: sendResult.messageId,
+    });
+
+    const normalizedRecipient = payload.email.toLowerCase();
+    const recipientAccepted = sendResult.accepted.some(
+      (recipient) => recipient.toLowerCase() === normalizedRecipient,
+    );
+    if (!recipientAccepted) {
+      const senderName = sender.provider === "zoho" ? "Zoho" : "Gmail";
+      const errorMessage = `${senderName} did not accept this recipient address. Check the address and try again.`;
+      console.error(`${senderName} did not accept the document email recipient:`, {
+        ...smtpContext,
+        acceptedCount: sendResult.accepted.length,
+        rejectedCount: sendResult.rejected.length,
+      });
+      return { status: "failed", error: errorMessage };
+    }
+    return { status: "sent" };
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : "";
+    const errorCode = error instanceof Error && "code" in error && typeof error.code === "string"
+      ? error.code
+      : "";
+    const errorCommand = error instanceof Error && "command" in error && typeof error.command === "string"
+      ? error.command
+      : "";
+    const dnsResolutionFailed = errorCode === "EDNS"
+      || errorCode === "ENOTFOUND"
+      || errorCode === "EAI_AGAIN";
+    const authenticationFailed = /invalid login|app(lication)?[- ]specific password|535|534/i.test(message);
+    const timedOut = errorCode === "ETIMEDOUT" || /timed out|timeout/i.test(message);
+    const senderName = sender.provider === "zoho" ? "Zoho" : "Gmail";
+    const errorMessage = error instanceof DocumentEmailFailure
+      ? error.message
+      : authenticationFailed
+        ? sender.provider === "zoho"
+          ? "Zoho rejected the mail credentials. Check ZOHO_USER and your Zoho app password."
+          : "Google rejected the mail credentials. Check GMAIL_USER and use a Google App Password."
+        : dnsResolutionFailed
+          ? `${senderName} could not resolve its SMTP server (DNS). Check your internet connection and try again. No email was sent.`
+          : timedOut
+            ? `${senderName} SMTP timed out${errorCommand ? ` during ${errorCommand}` : ""}${errorCode ? ` (${errorCode})` : ""}. Check the recipient's Inbox and Spam before retrying.`
+            : `Could not send the email through ${senderName}. Check the mail settings and try again.`;
+    console.error(`Could not send a document share through ${senderName}:`, {
+      ...smtpContext,
+      message: errorMessage,
+      error,
+    });
+    return { status: "failed", error: errorMessage };
+  }
 }
+
+export const maxDuration = 120;
 
 export async function POST(request: Request) {
   const authResult = await getRequestAuthContext(request);
@@ -115,14 +386,11 @@ export async function POST(request: Request) {
     return Response.json({ error: "A manager account is required to share documents." }, { status: 403 });
   }
 
-  const gmailUser = readEnvLocalSetting("GMAIL_USER");
-  const gmailAppPassword = readEnvLocalSetting("GMAIL_APP_PASSWORD").replace(/\s/g, "");
-  if (!gmailUser || !isValidEmail(gmailUser) || !gmailAppPassword) {
-    return Response.json(
-      { error: "Configure GMAIL_USER and GMAIL_APP_PASSWORD on the server to send email attachments." },
-      { status: 503 },
-    );
+  const senderResult = getSenderSettings();
+  if ("error" in senderResult) {
+    return Response.json({ error: senderResult.error }, { status: 503 });
   }
+  const sender = senderResult.settings;
 
   const rate = checkRateLimit("document-share-email", user.id, 10, 60 * 60 * 1000);
   if (!rate.allowed) {
@@ -163,116 +431,25 @@ export async function POST(request: Request) {
     return Response.json({ error: "The document attachment must be between 1 byte and 18 MB." }, { status: 413 });
   }
 
-  let storedDocument: StoredDocument | null = null;
-  if (sourceValue === "accountant") {
-    const { data, error } = await adminClient
-      .from("accountant_private_documents")
-      .select("storage_path, file_name, mime_type, size_bytes")
-      .eq("id", documentIdValue)
-      .eq("manager_id", workspaceManagerId)
-      .maybeSingle();
-    if (error) return databaseErrorResponse(error);
-    storedDocument = data;
-  } else {
-    const { data, error } = await adminClient
-      .from("client_documents")
-      .select("client_id, storage_path, file_name, mime_type, size_bytes")
-      .eq("id", documentIdValue)
-      .maybeSingle();
-    if (error) return databaseErrorResponse(error);
-    if (data) {
-      const { data: client, error: clientError } = await adminClient
-        .from("clients")
-        .select("id")
-        .eq("id", data.client_id)
-        .eq("manager_id", workspaceManagerId)
-        .maybeSingle();
-      if (clientError) return databaseErrorResponse(clientError);
-      if (client) storedDocument = data;
-    }
-  }
-  if (!storedDocument) {
-    return Response.json({ error: "That document was not found in your workspace." }, { status: 404 });
-  }
-
-  const storedSize = Number(storedDocument.size_bytes);
-  if (storedSize < 1 || storedSize > maximumFileBytes) {
-    return Response.json({ error: "The document attachment must be between 1 byte and 18 MB." }, { status: 413 });
-  }
-
-  let attachmentBuffer: ArrayBuffer;
-  if (attachedFile) {
-    if (
-      attachedFile.name !== storedDocument.file_name
-      || attachedFile.size !== storedSize
-    ) {
-      return Response.json({ error: "The attachment does not match the selected document." }, { status: 400 });
-    }
-    attachmentBuffer = await attachedFile.arrayBuffer();
-  } else {
-    const bucketName = sourceValue === "accountant" ? "accountant-private-documents" : "client-documents";
-    const { data: downloadedBlob, error: downloadError } = await adminClient.storage
-      .from(bucketName)
-      .download(storedDocument.storage_path);
-    if (downloadError || !downloadedBlob) {
-      console.error("Could not download stored document for email sharing:", downloadError);
-      return Response.json({ error: "Could not read the document file from storage." }, { status: 502 });
-    }
-    attachmentBuffer = await downloadedBlob.arrayBuffer();
-  }
-
-  const mimeType = resolveDocumentMimeType(
-    storedDocument.file_name,
-    attachedFile?.type || storedDocument.mime_type,
-  );
-  if (!allowedMimeTypes.has(mimeType)) {
-    return Response.json({ error: "This document file type is not supported for email attachments." }, { status: 415 });
-  }
-
-  const documentTitle = titleValue.replace(/[\r\n]+/g, " ").trim().slice(0, 120) || storedDocument.file_name;
-  const attachmentName = storedDocument.file_name.replace(/[\\/\0\r\n]/g, "_").slice(0, 120) || "document";
-  const mailer = getGmailMailer(gmailUser, gmailAppPassword);
-  try {
-    const sendResult = await mailer.sendMail({
-      from: { name: "CountaDocs", address: gmailUser },
-      to: emailValue.trim(),
-      subject: `Document shared: ${documentTitle}`,
-      text: `Hello,\n\nPlease find the attached document "${documentTitle}".`,
-      attachments: [{
-        filename: attachmentName,
-        content: Buffer.from(attachmentBuffer),
-        contentType: mimeType,
-      }],
-    });
-    const normalizedRecipient = emailValue.trim().toLowerCase();
-    const recipientAccepted = sendResult.accepted.some(
-      (recipient) => recipient.toLowerCase() === normalizedRecipient,
+  const payload: DocumentEmailPayload = {
+    managerId: workspaceManagerId,
+    email: emailValue.trim(),
+    source: sourceValue,
+    documentId: documentIdValue,
+    title: titleValue.replace(/[\r\n]+/g, " ").trim().slice(0, 120),
+    recipientProvider: providerValue,
+    attachment: attachedFile,
+  };
+  const result = await processDocumentEmail(adminClient, sender, payload);
+  if (result.status === "failed") {
+    return Response.json(
+      { status: result.status, error: result.error },
+      { status: 502, headers: { "Cache-Control": "no-store" } },
     );
-    if (!recipientAccepted) {
-      console.error("Gmail did not accept the document email recipient:", {
-        recipientProvider: providerValue,
-        acceptedCount: sendResult.accepted.length,
-        rejectedCount: sendResult.rejected.length,
-      });
-      return Response.json({
-        error: "Gmail did not accept this recipient address. Check the address and try again.",
-      }, { status: 502 });
-    }
-
-    console.info("Gmail accepted the document email for sending.", {
-      recipientProvider: providerValue,
-      messageId: sendResult.messageId,
-    });
-  } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : "";
-    const authenticationFailed = /invalid login|app(lication)?[- ]specific password|535|534/i.test(message);
-    console.error("Could not send a document share through Gmail:", { recipientProvider: providerValue, error });
-    return Response.json({
-      error: authenticationFailed
-        ? "Google rejected the mail credentials. Check GMAIL_USER and use a Google App Password."
-        : "Could not send the email through Gmail. Check the mail settings and try again.",
-    }, { status: 502 });
   }
 
-  return Response.json({ sent: true }, { headers: { "Cache-Control": "no-store" } });
+  return Response.json(
+    { status: result.status },
+    { headers: { "Cache-Control": "no-store" } },
+  );
 }
