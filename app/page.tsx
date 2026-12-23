@@ -153,38 +153,68 @@ function isEmailProvider(value: string | null): value is EmailProvider {
 function EmailProviderIcon({ provider }: { provider: EmailProvider }) {
   if (provider === "gmail") {
     return (
-      <svg aria-hidden="true" className="email-provider-logo gmail" fill="none" viewBox="0 0 16 12">
-        <rect fill="#fff" height="10.5" rx="1.5" stroke="#dadce0" width="14.5" x=".75" y=".75" />
-        <path d="M1.5 2.5 8 7.3l6.5-4.8" stroke="#ea4335" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.7" />
-        <path d="M1.5 3v7.2" stroke="#4285f4" strokeLinecap="round" strokeWidth="1.7" />
-        <path d="M14.5 3v7.2" stroke="#34a853" strokeLinecap="round" strokeWidth="1.7" />
-        <path d="m1.5 2.5 2.1 1.6" stroke="#fbbc04" strokeLinecap="round" strokeWidth="1.7" />
-      </svg>
+      <span aria-hidden="true" className="email-provider-logo gmail">
+        <Image
+          alt=""
+          className="email-provider-gmail-image"
+          height={19}
+          src="/gmail-mark.png"
+          unoptimized
+          width={34}
+        />
+      </span>
     );
   }
   if (provider === "outlook") {
     return (
-      <svg aria-hidden="true" className="email-provider-logo outlook" viewBox="0 0 16 14">
-        <rect fill="#28a8ea" height="11" rx="1.3" width="11" x="4.3" y="1.5" />
-        <path d="m5.2 3.5 4.6 3.3 4.6-3.3" fill="none" stroke="#fff" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.1" />
-        <rect fill="#0078d4" height="8" rx="1.3" width="8" x=".7" y="3" />
-        <text fill="#fff" fontFamily="Arial, sans-serif" fontSize="5.6" fontWeight="700" x="2.1" y="8.6">O</text>
-      </svg>
+      <span aria-hidden="true" className="email-provider-logo outlook">
+        <Image
+          alt=""
+          className="email-provider-outlook-image"
+          height={21}
+          src="/outlook-mail-icon.png"
+          unoptimized
+          width={21}
+        />
+      </span>
     );
   }
   if (provider === "yahoo") {
     return (
-      <svg aria-hidden="true" className="email-provider-logo yahoo" viewBox="0 0 10 12">
-        <text fill="#6001d2" fontFamily="Arial, sans-serif" fontSize="10" fontWeight="700" x="0" y="10">Y!</text>
-      </svg>
+      <Image
+        alt=""
+        aria-hidden="true"
+        className="email-provider-logo yahoo"
+        height={14}
+        src="/yahoo-mail-icon.png"
+        unoptimized
+        width={14}
+      />
     );
   }
   return (
-    <svg aria-hidden="true" className="email-provider-logo zoho" viewBox="0 0 28 12">
-      <text fill="#e42527" fontFamily="Arial, sans-serif" fontSize="10" fontWeight="700" x="0" y="10">Z</text>
-      <text fill="#226db4" fontFamily="Arial, sans-serif" fontSize="10" fontWeight="700" x="7" y="10">O</text>
-      <text fill="#e8b323" fontFamily="Arial, sans-serif" fontSize="10" fontWeight="700" x="15" y="10">H</text>
-      <text fill="#2f9d59" fontFamily="Arial, sans-serif" fontSize="10" fontWeight="700" x="23" y="10">O</text>
+    <svg aria-hidden="true" className="email-provider-logo zoho" fill="none" preserveAspectRatio="xMidYMid meet" viewBox="0.5 0 23 24">
+      <path
+        d="M1.5 12.9V9.1c0-.7.3-1.3.8-1.7L10.9 1a1.8 1.8 0 0 1 2.2 0l8.6 6.4c.5.4.8 1 .8 1.7v12.1c0 1-.8 1.8-1.8 1.8H3.3c-1 0-1.8-.8-1.8-1.8v-5.3"
+        stroke="#2873b7"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        strokeWidth="1.5"
+      />
+      <path
+        d="m1.5 12.9 9.7 5.9c.5.3 1.1.3 1.6 0l7.1-4.1"
+        stroke="#2873b7"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        strokeWidth="1.5"
+      />
+      <path
+        d="M5 12.3v-.8c0-1 .8-1.8 1.8-1.8h10.4c1 0 1.8.8 1.8 1.8v2.8"
+        stroke="#f9b51b"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        strokeWidth="1.5"
+      />
     </svg>
   );
 }

@@ -512,8 +512,13 @@ h1, h2, h3, p { margin-top: 0; }
 .document-email-provider-pill:hover { border-color: #8bc7aa; }
 .document-email-provider-pill.selected { border-color: #159873; color: #176f51; background: #eaf7f0; box-shadow: inset 0 0 0 1px #159873; }
 .document-email-provider-pill:focus-visible { outline: 2px solid #159873; outline-offset: 2px; }
-.email-provider-logo { display: block; width: 14px; height: 12px; flex: 0 0 14px; }
-.email-provider-logo.yahoo { width: 10px; flex-basis: 10px; }
+.email-provider-logo { display: block; width: 14px; height: 14px; flex: 0 0 14px; }
+.email-provider-logo.gmail { position: relative; overflow: hidden; }
+.email-provider-gmail-image { position: absolute; top: -2.81px; left: -10.44px; width: 34.86px; height: 19.61px; max-width: none; }
+.email-provider-logo.outlook { position: relative; overflow: hidden; width: 15.45px; flex-basis: 15.45px; }
+.email-provider-outlook-image { position: absolute; top: -5.63px; left: -4.9px; width: 25.25px; height: 25.25px; max-width: none; }
+.email-provider-logo.yahoo { width: 14px; height: 14px; flex-basis: 14px; }
+.email-provider-logo.zoho { width: 13.42px; height: 14px; flex-basis: 13.42px; }
 .document-email-provider-remember { display: inline-flex; align-items: center; gap: 4px; color: #68756f; font-size: 9px; white-space: nowrap; cursor: pointer; }
 .document-email-provider-remember input { width: 12px; height: 12px; margin: 0; accent-color: #159873; }
 .document-share-send-button { display: inline-flex; min-width: 68px; min-height: 34px; align-items: center; justify-content: center; gap: 6px; padding: 0 13px; border: 1px solid #138c68; border-radius: 7px; color: #fff; background: #159873; cursor: pointer; font-size: 11px; font-weight: 650; }
