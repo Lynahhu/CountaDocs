@@ -9,7 +9,6 @@ import { createPortal } from "react-dom";
 import { getCountries, getCountryCallingCode, parsePhoneNumberFromString, type CountryCode } from "libphonenumber-js";
 import type { Session, User } from "@supabase/supabase-js";
 import DeadlineTimerPreview from "@/components/DeadlineTimerPreview";
-import ManagerAccountantRequests from "@/components/ManagerAccountantRequests";
 import WorkspaceTeam from "@/components/WorkspaceTeam";
 import {
   getServerManagedAccessToken,
@@ -260,6 +259,16 @@ type Client = {
   deadlineNotificationStatus: string | null;
   deadlineNotificationError: string | null;
   color: string;
+};
+type AccountantRequestSummary = {
+  id: string;
+  accountant_id: string;
+  client_id: number | null;
+  document_type: string;
+  label: string;
+  status: string;
+  deadline_at: string | null;
+  submitted_at: string | null;
 };
 type StoredClientRow = {
   id: string;
@@ -2153,13 +2162,13 @@ export default function Home() {
   const [showConnectClientsModal, setShowConnectClientsModal] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
   const [managerAccessToken, setManagerAccessToken] = useState("");
-  const [connectedAccountants, setConnectedAccountants] = useState<Array<{ id: string; name: string; email: string }>>([]);
   const [selectedRequestAccountantId, setSelectedRequestAccountantId] = useState("");
-  const [accountantRequestsRefreshSignal, setAccountantRequestsRefreshSignal] = useState(0);
-  const managerRequestHeaders = useMemo(
-    () => (managerAccessToken ? { Authorization: `Bearer ${managerAccessToken}` } : {}),
-    [managerAccessToken],
-  );
+  const [requestClientMode, setRequestClientMode] = useState<"existing" | "new">("existing");
+  const [selectedExistingClientId, setSelectedExistingClientId] = useState("");
+  const [existingClientPickerOpen, setExistingClientPickerOpen] = useState(false);
+  const existingClientPickerRef = useRef<HTMLDivElement>(null);
+  const [accountantRequests, setAccountantRequests] = useState<AccountantRequestSummary[]>([]);
+  const [expandedClientRequestIds, setExpandedClientRequestIds] = useState<Set<string>>(() => new Set());
 
   useLayoutEffect(() => {
     const savedScreen = readPersistedScreen() ?? (restoredWorkspaceUiState ? "app" : null);
@@ -2541,6 +2550,25 @@ export default function Home() {
       document.removeEventListener("keydown", handleKeyDown);
     };
   }, [documentSetPickerOpen]);
+
+  useEffect(() => {
+    if (!existingClientPickerOpen) return;
+
+    function handlePointerDown(event: MouseEvent) {
+      if (event.target instanceof Node && !existingClientPickerRef.current?.contains(event.target)) {
+        setExistingClientPickerOpen(false);
+      }
+    }
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") setExistingClientPickerOpen(false);
+    }
+    document.addEventListener("mousedown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [existingClientPickerOpen]);
 
   useEffect(() => {
     const supabase = getSupabaseClient();
@@ -3259,10 +3287,12 @@ export default function Home() {
           .then(async (res) => {
             if (!res.ok) return;
             const json = await res.json() as {
-              data?: { accountants?: Array<{ id: string; name: string; email: string }> };
+              data?: {
+                requests?: AccountantRequestSummary[];
+              };
             };
-            if (!disposed && Array.isArray(json.data?.accountants)) {
-              setConnectedAccountants(json.data.accountants);
+            if (!disposed && Array.isArray(json.data?.requests)) {
+              setAccountantRequests(json.data.requests);
             }
           })
           .catch(() => {});
@@ -3463,14 +3493,6 @@ export default function Home() {
             filter: `manager_id=eq.${activeUser.id}`,
           }, () => {
             void loadWorkspaceRecords();
-          })
-          .on("postgres_changes", {
-            event: "*",
-            schema: "public",
-            table: "accountant_document_requests",
-            filter: `manager_id=eq.${activeUser.id}`,
-          }, () => {
-            setAccountantRequestsRefreshSignal((signal) => signal + 1);
           })
           .subscribe();
         channel = emptyClientsChannel;
@@ -3674,14 +3696,6 @@ export default function Home() {
             setNotifications((current) =>
               current.some((notification) => notification.documentId === documentId) ? current : [item, ...current]);
           }
-        })
-        .on("postgres_changes", {
-          event: "*",
-          schema: "public",
-          table: "accountant_document_requests",
-          filter: `manager_id=eq.${activeUser.id}`,
-        }, () => {
-          setAccountantRequestsRefreshSignal((signal) => signal + 1);
         })
         .on("postgres_changes", {
           event: "*",
@@ -5239,6 +5253,7 @@ export default function Home() {
     setShowRequestForm(false);
     setEditingClient(null);
     setSelectedRequestAccountantId("");
+    setExistingClientPickerOpen(false);
     setShowCustomTypesPicker(false);
     setDocumentSetPickerOpen(false);
   }
@@ -5246,13 +5261,66 @@ export default function Home() {
   async function createRequest(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (savingClient) return;
-    if (!newClient.trim() || !newCompany.trim() || !newEmail.trim() || !newPhone.trim() || !newService.trim()) {
-      setFormError(t("Enter the client’s name, company, a valid email, phone, and document set."));
+    let parsedPhone: ReturnType<typeof parsePhoneNumberFromString>;
+    if (!editingClient && requestClientMode === "existing") {
+      if (!selectedExistingClientId || !newService.trim()) {
+        setFormError(t("Choose an existing client and document set."));
+        return;
+      }
+    } else {
+      if (!newClient.trim() || !newCompany.trim() || !newEmail.trim() || !newPhone.trim() || !newService.trim()) {
+        setFormError(t("Enter the client’s name, company, a valid email, phone, and document set."));
+        return;
+      }
+      parsedPhone = parsePhoneNumberFromString(newPhone, phoneCountry);
+      if (!parsedPhone?.isValid()) {
+        setFormError(t("Enter a valid phone number for the selected country."));
+        return;
+      }
+    }
+    const existingClient = !editingClient && requestClientMode === "existing"
+      ? clients.find((client) => client.id === selectedExistingClientId) ?? null
+      : null;
+    if (!editingClient && requestClientMode === "existing" && !existingClient) {
+      setFormError(t("Choose an existing client."));
       return;
     }
-    const parsedPhone = parsePhoneNumberFromString(newPhone, phoneCountry);
-    if (!parsedPhone?.isValid()) {
-      setFormError(t("Enter a valid phone number for the selected country."));
+    if (!editingClient && requestClientMode === "existing") {
+      const supabase = getSupabaseClient();
+      if (!supabase || !authUser) {
+        setFormError(t("Sign in again to add a client."));
+        return;
+      }
+      setSavingClient(true);
+      try {
+        const accessToken = await getServerManagedAccessToken(supabase);
+        if (!accessToken) throw new Error(t("Sign in again to add a client."));
+        const response = await fetch("/api/clients", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${accessToken}` },
+          body: JSON.stringify({
+            existing_client_id: selectedExistingClientId,
+            document_set: newService,
+            ...(selectedRequestAccountantId ? { accountant_id: selectedRequestAccountantId } : {}),
+          }),
+          signal: AbortSignal.timeout(30_000),
+        });
+        const result: unknown = await response.json();
+        if (!response.ok) throw new Error(getApiErrorMessage(result) ?? t("Could not save the request."));
+        setClients((current) => current.map((client) => client.id === selectedExistingClientId
+          ? { ...client, documentSet: newService, requests: client.requests + 1 }
+          : client));
+        setClientNotice(t("Request created."));
+      } catch (error: unknown) {
+        setFormError(error instanceof Error ? error.message : t("Could not save the request."));
+        return;
+      } finally {
+        setSavingClient(false);
+      }
+      setNewService("");
+      setSelectedRequestAccountantId("");
+      setShowRequestForm(false);
+      setView("Clients");
       return;
     }
     if (clients.some((client) => client.id !== editingClient?.id && client.email.toLowerCase() === newEmail.trim().toLowerCase())) {
@@ -5261,7 +5329,11 @@ export default function Home() {
     }
     const clientName = newClient.trim();
     const companyName = newCompany.trim();
-    const phoneNumber = parsedPhone.number;
+    const phoneNumber = parsedPhone?.number;
+    if (!phoneNumber) {
+      setFormError(t("Enter a valid phone number."));
+      return;
+    }
     const supabase = getSupabaseClient();
     if (!supabase || !authUser) {
       setFormError(t("Sign in again to add a client."));
@@ -5367,7 +5439,6 @@ export default function Home() {
     setPhoneCountry("DZ");
     setNewService("");
     setSelectedRequestAccountantId("");
-    setAccountantRequestsRefreshSignal((signal) => signal + 1);
     setShowCustomTypesPicker(false);
     setDocumentSetPickerOpen(false);
     setFormError("");
@@ -5522,7 +5593,6 @@ export default function Home() {
       } else {
         setClientNotice(t("Deadline set."));
       }
-      setAccountantRequestsRefreshSignal((signal) => signal + 1);
       setShowDeadlineCountdown(false);
       setDeadlineDraftChanged(false);
       setDeadlineClient(null);
@@ -7001,7 +7071,7 @@ export default function Home() {
             <>
               <div className="page-title-row home-page-title-row">
                 <div><div className="date-eyebrow">{t("YOUR ACCOUNTING WORKSPACE")}</div><h1>{t(greeting)}, <span className="greeting-name">{profileName}</span></h1><p className="page-subtitle">{t("Here’s what’s happening with your client documents.")}</p></div>
-                <button className="primary-button" onClick={() => { setFormError(""); setShowRequestForm(true); }} type="button"><Icon name="plus" size={17} /> {t("New request")}</button>
+                <button className="primary-button" onClick={() => { setFormError(""); setRequestClientMode(clients.length > 0 ? "existing" : "new"); setSelectedExistingClientId(clients[0]?.id ?? ""); setShowRequestForm(true); }} type="button"><Icon name="plus" size={17} /> {t("New request")}</button>
               </div>
 
               <section className="stats-grid" aria-label={t("Workspace overview")}>
@@ -7037,18 +7107,6 @@ export default function Home() {
                   )) : <div className="empty-state">{search.trim() ? `${t("No requests match")} “${search}”.` : t("No active client requests yet.")}</div>}
                 </div>
               </section>
-
-              {authUser && managerAccessToken && (
-                <div style={{ marginTop: "14px" }}>
-                  <ManagerAccountantRequests
-                    accessToken={managerAccessToken}
-                    headers={{ Authorization: `Bearer ${managerAccessToken}` }}
-                    managerId={authUser.id}
-                    onRequestsChanged={() => setWorkspaceLoadAttempt((attempt) => attempt + 1)}
-                    refreshSignal={accountantRequestsRefreshSignal}
-                  />
-                </div>
-              )}
 
               <div className="bottom-grid">
                 <section className="content-card activity-card"><div className="card-heading"><div><h2>{t("Recent activity")}</h2><p>{t("The latest updates from your workspace.")}</p></div><button className="icon-button subtle-icon" aria-label={t("More activity options")} onClick={() => setView("Documents")} type="button"><Icon name="more" /></button></div>
@@ -7842,7 +7900,7 @@ export default function Home() {
                     )}
                     <button
                       className="primary-button"
-                      onClick={() => { setEditingClient(null); setFormError(""); setShowRequestForm(true); }}
+                      onClick={() => { setEditingClient(null); setRequestClientMode(clients.length > 0 ? "existing" : "new"); setSelectedExistingClientId(clients[0]?.id ?? ""); setFormError(""); setShowRequestForm(true); }}
                       type="button"
                     >
                       <Icon name="plus" size={17} /> {t("New request")}
@@ -7916,13 +7974,38 @@ export default function Home() {
                 {documentsError && <p className="notification-error client-page-error" role="alert">{documentsError}</p>}
 
                 <div className="client-directory">
-                  {filteredClients.map((client) => (
+                  {filteredClients.map((client) => {
+                    const clientRequests = accountantRequests.filter((request) =>
+                      request.client_id !== null && client.id !== null && request.client_id === Number(client.id)
+                    );
+                    const clientKey = client.id ?? client.email;
+                    const isRequestsExpanded = expandedClientRequestIds.has(clientKey);
+                    return (
                     <article
-                      className="directory-row"
-                      key={client.id ?? client.email}
+                      className={`directory-row directory-row-grouped${isRequestsExpanded ? " expanded" : ""}`}
+                      key={clientKey}
                     >
-                      <div className="directory-copy">
+                      <div className="directory-row-main">
+                        <div className="directory-copy">
                         <div className="directory-identity">
+                          {clientRequests.length > 0 ? (
+                            <button
+                              aria-expanded={isRequestsExpanded}
+                              aria-label={`${isRequestsExpanded ? "Collapse" : "Expand"} requests for ${client.name}`}
+                              className="directory-request-toggle"
+                              onClick={() => setExpandedClientRequestIds((current) => {
+                                const next = new Set(current);
+                                if (next.has(clientKey)) next.delete(clientKey);
+                                else next.add(clientKey);
+                                return next;
+                              })}
+                              type="button"
+                            >
+                              <Icon name="chevron" size={16} />
+                            </button>
+                          ) : (
+                            <span aria-hidden="true" className="directory-request-toggle-spacer" />
+                          )}
                           <div className={`client-avatar avatar-${client.color}`}>
                             {client.name.split(/\s+/).map((word) => word[0]).slice(0, 2).join("")}
                           </div>
@@ -7932,6 +8015,11 @@ export default function Home() {
                                 {client.name} <span className="request-divider">·</span>{" "}
                                 <span className="directory-document-set">{t(client.documentSet)}</span>
                               </h3>
+                              {clientRequests.length > 0 && (
+                                <span className="directory-request-count">
+                                  {clientRequests.length} {clientRequests.length === 1 ? "request" : "requests"}
+                                </span>
+                              )}
                               {clientEditMode && (
                                 <button
                                   aria-label={`${t("Edit client details")} ${client.name}`}
@@ -8024,8 +8112,27 @@ export default function Home() {
                       >
                         <Icon name="close" size={15} />
                       </button>
+                      </div>
+                      {isRequestsExpanded && clientRequests.length > 0 && (
+                        <div className="directory-request-children">
+                          {clientRequests.map((request) => (
+                            <div className="directory-request-child" key={request.id}>
+                              <div>
+                                <strong>{request.label}</strong>
+                                <span>{request.status}</span>
+                              </div>
+                              <small>
+                                {request.deadline_at
+                                  ? `Due ${formatDateTime24(request.deadline_at, locale)}`
+                                  : "No deadline set"}
+                              </small>
+                            </div>
+                          ))}
+                        </div>
+                      )}
                     </article>
-                  ))}
+                    );
+                  })}
 
                   {filteredClients.length === 0 && (
                     <div className="empty-state">
@@ -8114,6 +8221,8 @@ export default function Home() {
                             onClick={() => {
                               setEditingClient(null);
                               setNewService(option.label);
+                              setRequestClientMode(clients.length > 0 ? "existing" : "new");
+                              setSelectedExistingClientId(clients[0]?.id ?? "");
                               setShowCustomTypesPicker(
                                 option.label === "Other" || customDocumentTypes.some((item) => item.label === option.label),
                               );
@@ -8258,9 +8367,40 @@ export default function Home() {
 
       {showRequestForm && (
         <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) closeClientForm(); }}>
-          <section aria-labelledby="request-modal-title" aria-modal="true" className="request-modal" role="dialog">
-            <div className="modal-heading"><div><span className="modal-icon"><Icon name={editingClient ? "pencil" : "file"} size={19} /></span><h2 id="request-modal-title">{editingClient ? t("Edit client details") : t("New client and request")}</h2><p>{editingClient ? t("Update the client’s contact and document information.") : t("Choose a client and the documents you need from them.")}</p></div><button aria-label={t("Close dialog")} className="icon-button" onClick={closeClientForm} type="button"><Icon name="close" /></button></div>
+          <section aria-labelledby="request-modal-title" aria-modal="true" className={`request-modal${requestClientMode === "existing" ? " existing-client-request-modal" : ""}`} role="dialog">
+            <div className="modal-heading">
+              <div>
+                <span className="modal-icon"><Icon name={editingClient ? "pencil" : "file"} size={19} /></span>
+                <h2 id="request-modal-title">
+                  {editingClient
+                    ? t("Edit client details")
+                    : requestClientMode === "existing"
+                      ? t("New request")
+                      : t("New client and request")}
+                </h2>
+                <p>
+                  {editingClient
+                    ? t("Update the client’s contact and document information.")
+                    : requestClientMode === "existing"
+                      ? t("Choose an existing client and the documents you need from them.")
+                      : t("Enter the new client details and the documents you need from them.")}
+                </p>
+              </div>
+              <button aria-label={t("Close dialog")} className="icon-button" onClick={closeClientForm} type="button"><Icon name="close" /></button>
+            </div>
             <form onSubmit={createRequest}>
+              {!editingClient && (
+                <div aria-label="Client type" className="request-client-tabs" role="tablist">
+                  <button aria-selected={requestClientMode === "existing"} className={requestClientMode === "existing" ? "active" : ""} onClick={() => setRequestClientMode("existing")} role="tab" type="button">
+                    <Icon name="clients" size={16} /> Existing client
+                  </button>
+                  <button aria-selected={requestClientMode === "new"} className={requestClientMode === "new" ? "active" : ""} onClick={() => setRequestClientMode("new")} role="tab" type="button">
+                    <Icon name="plus" size={16} /> New client
+                  </button>
+                </div>
+              )}
+              {(editingClient || requestClientMode === "new") ? (
+              <>
               <label className="form-label">{t("Client full name")}<input autoFocus autoComplete="name" onChange={(event) => setNewClient(event.target.value)} placeholder={t("e.g. Amine Benali")} required value={newClient} /></label>
               <label className="form-label">{t("Company name")}<input autoComplete="organization" onChange={(event) => setNewCompany(event.target.value)} placeholder={t("e.g. ACME Accounting")} required value={newCompany} /></label>
               <label className="form-label">{t("Email address")}<input autoComplete="email" onChange={(event) => setNewEmail(event.target.value)} placeholder={t("name@company.com")} required type="email" value={newEmail} /></label>
@@ -8335,6 +8475,63 @@ export default function Home() {
                 </span>
                 <span className="phone-help">{t("Choose a country code, or paste an international number to detect it automatically.")}</span>
               </div>
+              </>
+              ) : (
+                <>
+                  <div className="form-label">
+                    <span>Select client</span>
+                    <div className="existing-client-picker" ref={existingClientPickerRef}>
+                      <button
+                        aria-expanded={existingClientPickerOpen}
+                        aria-haspopup="listbox"
+                        className="existing-client-picker-button"
+                        onClick={() => setExistingClientPickerOpen((open) => !open)}
+                        type="button"
+                      >
+                        {(() => {
+                          const client = clients.find((item) => item.id === selectedExistingClientId);
+                          return client
+                            ? `${client.name}${client.company ? ` (${client.company})` : ""}`
+                            : "Choose a client...";
+                        })()}
+                        <span aria-hidden="true" className="document-set-picker-chevron">⌄</span>
+                      </button>
+                      {existingClientPickerOpen && (
+                        <div className="existing-client-picker-menu" role="listbox">
+                          {clients.map((client) => (
+                            <button
+                              aria-selected={selectedExistingClientId === client.id}
+                              className={`existing-client-picker-option${selectedExistingClientId === client.id ? " selected" : ""}`}
+                              key={client.id ?? client.email}
+                              onClick={() => {
+                                setSelectedExistingClientId(client.id ?? "");
+                                setExistingClientPickerOpen(false);
+                              }}
+                              role="option"
+                              type="button"
+                            >
+                              {client.name}{client.company ? ` (${client.company})` : ""}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                  {clients.find((client) => client.id === selectedExistingClientId) && (
+                    <div className="existing-client-details">
+                      <strong>Client details</strong>
+                      {(() => {
+                        const client = clients.find((item) => item.id === selectedExistingClientId)!;
+                        return <>
+                          <span>{client.email}</span>
+                          <span>{client.phone}</span>
+                          <span>{client.company}</span>
+                        </>;
+                      })()}
+                    </div>
+                  )}
+                </>
+              )}
               <div className="form-label">
                 <label htmlFor="client-document-set">{t("Document set")}</label>
                 <div className="document-set-picker" ref={documentSetPickerRef}>
@@ -8452,24 +8649,17 @@ export default function Home() {
                   </div>
                 )}
               </div>
-              {connectedAccountants.length > 0 && (
-                <label className="form-label">
-                  {t("Assign to Accountant")} ({t("Optional")})
-                  <select
-                    onChange={(event) => setSelectedRequestAccountantId(event.target.value)}
-                    value={selectedRequestAccountantId}
-                  >
-                    <option value="">{t("Match by client email automatically")}</option>
-                    {connectedAccountants.map((accountant) => (
-                      <option key={accountant.id} value={accountant.id}>
-                        {accountant.name}{accountant.email ? ` · ${accountant.email}` : ""}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              )}
               {formError && <p className="form-error" role="alert">{formError}</p>}
-              <div className="modal-actions"><button className="cancel-button" onClick={closeClientForm} type="button">{t("Cancel")}</button><button className="primary-button" disabled={savingClient} type="submit"><Icon name={editingClient ? "check" : "plus"} size={16} /> {savingClient ? t("Please wait…") : t(editingClient ? "Save client details" : "Register client & create request")}</button></div>
+              <div className="modal-actions">
+                <button className="cancel-button" onClick={closeClientForm} type="button">{t("Cancel")}</button>
+                <button className="primary-button" disabled={savingClient} type="submit">
+                  {!editingClient && <span aria-hidden="true">+</span>}
+                  {editingClient && <Icon name="check" size={16} />}
+                  {savingClient
+                    ? t("Please wait…")
+                    : t(editingClient ? "Save client details" : requestClientMode === "existing" ? "Create request" : "Register client & create request")}
+                </button>
+              </div>
               <p className="demo-disclaimer">{t("Client records are saved to your workspace account.")}</p>
             </form>
           </section>

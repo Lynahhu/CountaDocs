@@ -168,6 +168,45 @@ export async function POST(request: Request) {
 
   const bodyResult = await readJsonObject(request);
   if ("response" in bodyResult) return bodyResult.response;
+  const existingClientId = typeof bodyResult.payload.existing_client_id === "string"
+    ? bodyResult.payload.existing_client_id.trim()
+    : "";
+  if (existingClientId) {
+    if (!isValidClientId(existingClientId)) {
+      return Response.json({ error: "Choose a valid existing client." }, { status: 400 });
+    }
+    const documentSet = typeof bodyResult.payload.document_set === "string"
+      ? bodyResult.payload.document_set.trim()
+      : "";
+    if (!documentSet) return Response.json({ error: "Choose a document set." }, { status: 400 });
+    const { adminClient, user } = authResult.context;
+    const existingResult = await adminClient
+      .from("clients")
+      .select("id, name, company_name, email")
+      .eq("id", existingClientId)
+      .eq("manager_id", user.id)
+      .maybeSingle();
+    if (existingResult.error) return databaseErrorResponse("load", existingResult.error);
+    if (!existingResult.data) return Response.json({ error: "That client is not in this workspace." }, { status: 404 });
+    const accountantId = typeof bodyResult.payload.accountant_id === "string"
+      ? bodyResult.payload.accountant_id.trim()
+      : undefined;
+    const updateResult = await adminClient
+      .from("clients")
+      .update({ document_set: documentSet })
+      .eq("id", existingClientId)
+      .eq("manager_id", user.id);
+    if (updateResult.error) return databaseErrorResponse("save", updateResult.error);
+    await syncClientRequestToAccountant(adminClient, {
+      managerId: user.id,
+      clientId: Number(existingClientId),
+      clientEmail: existingResult.data.email,
+      documentSet,
+      deadlineAt: null,
+      accountantId,
+    });
+    return Response.json({ data: { id: String(existingResult.data.id) }, error: null }, { status: 200 });
+  }
   const input = parseClientInput(bodyResult.payload);
   if (!input) {
     return Response.json({ error: "Enter valid client details and an international phone number." }, { status: 400 });
