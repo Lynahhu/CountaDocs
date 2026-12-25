@@ -1123,20 +1123,41 @@ export default function WorkspaceTeam({
   }
 
   async function toggleTeamMessagePin(messageId: string, pinned: boolean) {
-    const response = await fetch("/api/team/messages", {
+    let response = await fetch("/api/team/messages", {
       method: "PATCH",
       headers: { "Content-Type": "application/json", ...workspaceHeaders },
       body: JSON.stringify({ action: "toggle-pin", messageId, pinned }),
     });
-    const result = await response.json() as { data?: { pinned_at?: string | null }; error?: string };
-    if (!response.ok) throw new Error(result.error || "Could not update the message pin.");
+    let result = await response.json() as { data?: { pinned_at?: string | null }; error?: string; code?: string };
+    if (!pinned) {
+      if (!response.ok) throw new Error(result.error || "Could not update the message pin.");
+    } else if (response.status === 409 && (result.code === "PIN_LIMIT_REACHED" || result.error === "PIN_LIMIT_REACHED")) {
+      const replaceOldest = window.confirm("Three messages are already pinned. Replace the oldest pin?");
+      if (!replaceOldest) return;
+      response = await fetch("/api/team/messages", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", ...workspaceHeaders },
+        body: JSON.stringify({ action: "toggle-pin", messageId, pinned: true, replaceOldest: true }),
+      });
+      result = await response.json() as { data?: { pinned_at?: string | null }; error?: string; code?: string };
+    }
+    if (!response.ok) {
+      setError(result.error || "Could not update the message pin.");
+      return;
+    }
+    await loadData();
+  }
+
+  async function deleteTeamMessage(messageId: string) {
+    const response = await fetch("/api/team/messages", {
+      method: "DELETE",
+      headers: { "Content-Type": "application/json", ...workspaceHeaders },
+      body: JSON.stringify({ messageId }),
+    });
+    const result = await response.json() as { error?: string };
+    if (!response.ok) throw new Error(result.error || "Could not delete the message.");
     setTeam((current) => current && current.joined
-      ? {
-        ...current,
-        messages: (current.messages ?? []).map((message) =>
-          message.id === messageId ? { ...message, pinned_at: result.data?.pinned_at ?? null } : message
-        ),
-      }
+      ? { ...current, messages: (current.messages ?? []).filter((message) => message.id !== messageId) }
       : current);
   }
 
@@ -2110,6 +2131,7 @@ export default function WorkspaceTeam({
               messages={messages}
               onEditMessage={saveMessageEdit}
               onTogglePin={toggleTeamMessagePin}
+              onDeleteMessage={deleteTeamMessage}
               messageDraft={messageDraft}
               onMessageDraftChange={setMessageDraft}
               onSend={(event) => void sendMessage(event)}

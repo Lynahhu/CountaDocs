@@ -624,41 +624,69 @@ h1, h2, h3, p { margin-top: 0; }
 .message-bubble.received .message-actions-trigger { right: auto; left: 3px; }
 .message-actions-trigger:focus-visible, .message-bubble.actions-visible .message-actions-trigger { opacity: 1; pointer-events: auto; }
 @media (hover: hover) and (pointer: fine) {
+  .message-bubble-wrap:hover .message-actions-trigger,
   .message-bubble:hover .message-actions-trigger { opacity: 1; pointer-events: auto; }
 }
 .message-bubble-wrap.sent .message-actions-trigger { color: #d0d4d2; }
 .message-actions-trigger:hover { background: #0000000d; transform: scale(1.05); }
 .message-bubble-wrap.sent .message-actions-trigger:hover { background: #ffffff24; }
+.shared-pinned-strip { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; width: 100%; padding: 7px 10px 2px; border-bottom: 1px solid #edf2ef; background: #fff; }
+.shared-pinned-strip button { min-width: 0; border: 1px solid #dcebe1; border-radius: 7px; padding: 5px 7px; color: #365244; background: #f2f8f4; text-align: left; cursor: pointer; }
+.shared-pinned-strip button span { display: block; color: #1e6543; font-size: 9px; font-weight: 750; letter-spacing: .4px; }
+.shared-pinned-strip button strong { display: block; overflow: hidden; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+.shared-message-pinned-label { display: block; margin: 0 0 3px 2px; color: #1e6543; font-size: 9px; font-weight: 700; letter-spacing: .3px; text-transform: uppercase; }
 .team-message-actions-menu {
-  position: absolute;
-  z-index: 20;
-  top: 28px;
-  right: 4px;
+  position: fixed;
+  z-index: 10000;
   display: grid;
-  min-width: 120px;
+  width: 145px;
+  min-width: 145px;
+  max-width: 145px;
   gap: 2px;
   padding: 5px;
-  border: 1px solid #e2e8e4;
-  border-radius: 8px;
-  background: #fff;
-  box-shadow: 0 8px 24px #172b221f;
-}
-.message-row.received .team-message-actions-menu {
-  right: auto;
-  left: 4px;
+  border: 1px solid #d9eadc;
+  border-radius: 10px;
+  background: #edf7f0;
+  box-shadow: 0 10px 28px #172b2240;
 }
 .team-message-actions-menu button {
+  display: flex;
+  align-items: center;
+  gap: 9px;
   border: 0;
   border-radius: 5px;
-  padding: 7px 9px;
+  padding: 6px 7px;
   color: #36443c;
   background: transparent;
   cursor: pointer;
   font: inherit;
-  font-size: 12px;
+  font-size: 11.5px;
   text-align: left;
 }
-.team-message-actions-menu button:hover { background: #f3f6f4; }
+.team-message-actions-menu button:hover { background: #dcefe1; }
+.team-message-actions-menu button.danger { color: #dc2626; }
+.team-message-action-info {
+  display: inline-grid;
+  width: 17px;
+  height: 17px;
+  place-items: center;
+  border: 1.5px solid currentColor;
+  border-radius: 50%;
+  font-family: Georgia, serif;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+}
+.team-message-delete-confirm {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 5px;
+  padding: 5px;
+  color: #5f6e65;
+  font-size: 12px;
+}
+.team-message-delete-confirm > span { grid-column: 1 / -1; }
+.team-message-delete-confirm button.danger { color: #dc2626; }
 .message-read-receipt { display: inline-flex; align-items: center; color: #9ca3af; line-height: 1; }
 .message-bubble.sent .message-read-receipt { color: #9ca3af; }
 .message-read-receipt svg { display: block; width: 15px; height: 10px; }

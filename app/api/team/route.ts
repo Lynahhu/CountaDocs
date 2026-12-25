@@ -107,14 +107,43 @@ export async function GET(request: Request) {
     sharedConversation = ensuredConversation;
   }
 
-  const { data: messageRows, error: messageError } = await adminClient
+  let messageRows: Array<Record<string, unknown>> | null = null;
+  let messageError: { code?: string; message: string } | null = null;
+  const fullMessageResult = await adminClient
     .from("workspace_messages")
-    .select("id, conversation_id, manager_id, sender_id, sender_role, content, created_at")
+    .select("id, conversation_id, manager_id, sender_id, sender_role, content, created_at, pinned_at")
     .eq("conversation_id", sharedConversation.id)
     .order("created_at", { ascending: false })
     .limit(200);
+  messageRows = fullMessageResult.data as Array<Record<string, unknown>> | null;
+  messageError = fullMessageResult.error;
+  if (
+    messageError
+    && (
+      messageError.code === "42703"
+      || (/pinned_at/i.test(messageError.message) && /column|schema cache|does not exist/i.test(messageError.message))
+    )
+  ) {
+    const fallback = await adminClient
+      .from("workspace_messages")
+      .select("id, conversation_id, manager_id, sender_id, sender_role, content, created_at")
+      .eq("conversation_id", sharedConversation.id)
+      .order("created_at", { ascending: false })
+      .limit(200);
+    messageRows = fallback.data as Array<Record<string, unknown>> | null;
+    messageError = fallback.error;
+  }
   if (messageError) return databaseErrorResponse("load shared messages for", messageError);
-  const messages = (messageRows ?? []).reverse();
+  const messages = ((messageRows ?? []) as Array<{
+    id: string;
+    conversation_id: string;
+    manager_id: string;
+    sender_id: string;
+    sender_role: string;
+    content: string;
+    created_at: string;
+    pinned_at?: string | null;
+  }>).reverse();
   const readsByMessage = new Map<string, string[]>();
   const readIdsByMessage = new Map<string, string[]>();
 

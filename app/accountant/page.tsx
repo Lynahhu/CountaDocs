@@ -770,6 +770,13 @@ export default function AccountantPage() {
             router.replace(loginUrl);
             return;
           }
+          if (preservedWorkspace) {
+            setJoinOnly(false);
+            setWorkspaceId(selectedWorkspaceId);
+            setError("");
+            finishRestore("workspace");
+            return;
+          }
           setError(result.error || "Could not verify access to this workspace.");
           finishRestore("error");
           return;

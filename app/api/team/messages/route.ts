@@ -172,12 +172,82 @@ export async function PATCH(request: Request) {
     payload = {};
   }
   if (isRecord(payload) && payload.action === "toggle-pin" && typeof payload.messageId === "string" && typeof payload.pinned === "boolean") {
-    const { data, error } = await adminClient.rpc("toggle_workspace_message_pin", {
+    const rpcResult = await adminClient.rpc("toggle_workspace_message_pin", {
       p_message_id: payload.messageId,
       p_pinned: payload.pinned,
+      p_replace_oldest: payload.replaceOldest === true,
     });
+    if (!rpcResult.error) {
+      return Response.json({ data: { pinned_at: rpcResult.data } }, { headers: { "Cache-Control": "no-store" } });
+    }
+    if (/PIN_LIMIT_REACHED/.test(rpcResult.error.message)) {
+        return Response.json({ error: "PIN_LIMIT_REACHED", code: "PIN_LIMIT_REACHED" }, { status: 409 });
+    }
+    if (rpcResult.error.code !== "PGRST202") {
+      return databaseErrorResponse("pin", rpcResult.error);
+    }
+
+    const messageResult = await adminClient
+      .from("workspace_messages")
+      .select("id, pinned_at")
+      .eq("id", payload.messageId)
+      .eq("manager_id", managerId)
+      .maybeSingle();
+    if (messageResult.error) return databaseErrorResponse("verify pin", messageResult.error);
+    if (!messageResult.data) return Response.json({ error: "That message is unavailable." }, { status: 404 });
+
+    if (!payload.pinned) {
+      const { data, error } = await adminClient
+        .from("workspace_messages")
+        .update({ pinned_at: null })
+        .eq("id", payload.messageId)
+        .eq("manager_id", managerId)
+        .select("pinned_at")
+        .maybeSingle();
+      if (error) return databaseErrorResponse("unpin", error);
+      return Response.json({ data: { pinned_at: data?.pinned_at ?? null } }, { headers: { "Cache-Control": "no-store" } });
+    }
+
+    const pinnedResult = await adminClient
+      .from("workspace_messages")
+      .select("id")
+      .eq("manager_id", managerId)
+      .not("pinned_at", "is", null)
+      .limit(4);
+    if (pinnedResult.error) return databaseErrorResponse("count pins", pinnedResult.error);
+    const alreadyPinned = messageResult.data.pinned_at != null;
+    if ((pinnedResult.data?.length ?? 0) >= 3 && !alreadyPinned && payload.replaceOldest !== true) {
+      return Response.json({ error: "PIN_LIMIT_REACHED", code: "PIN_LIMIT_REACHED" }, { status: 409 });
+    }
+    if ((pinnedResult.data?.length ?? 0) >= 3 && !alreadyPinned && payload.replaceOldest === true) {
+      const oldestResult = await adminClient
+        .from("workspace_messages")
+        .select("id")
+        .eq("manager_id", managerId)
+        .not("pinned_at", "is", null)
+        .order("pinned_at", { ascending: true })
+        .limit(1)
+        .maybeSingle();
+      if (oldestResult.error) return databaseErrorResponse("find oldest pin", oldestResult.error);
+      if (oldestResult.data) {
+        const { error } = await adminClient
+          .from("workspace_messages")
+          .update({ pinned_at: null })
+          .eq("id", oldestResult.data.id)
+          .eq("manager_id", managerId);
+        if (error) return databaseErrorResponse("replace oldest pin", error);
+      }
+    }
+    const pinnedAt = new Date().toISOString();
+    const { data, error } = await adminClient
+      .from("workspace_messages")
+      .update({ pinned_at: pinnedAt })
+      .eq("id", payload.messageId)
+      .eq("manager_id", managerId)
+      .select("pinned_at")
+      .maybeSingle();
     if (error) return databaseErrorResponse("pin", error);
-    return Response.json({ data: { pinned_at: data } }, { headers: { "Cache-Control": "no-store" } });
+    return Response.json({ data: { pinned_at: data?.pinned_at ?? pinnedAt } }, { headers: { "Cache-Control": "no-store" } });
   }
   let totalReadCount = 0;
 
@@ -199,4 +269,34 @@ export async function PATCH(request: Request) {
   }
 
   return Response.json({ data: { readCount: totalReadCount } });
+}
+
+export async function DELETE(request: Request) {
+  const authResult = await getWorkspaceTeamContext(request);
+  if ("response" in authResult) return authResult.response;
+
+  const { adminClient, managerId, user } = authResult.context;
+  let payload: unknown;
+  try {
+    payload = await request.json();
+  } catch {
+    return Response.json({ error: "Request body must be valid JSON." }, { status: 400 });
+  }
+  const messageId = isRecord(payload) && typeof payload.messageId === "string" ? payload.messageId : "";
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(messageId)) {
+    return Response.json({ error: "A valid message ID is required." }, { status: 400 });
+  }
+
+  const { data, error } = await adminClient
+    .from("workspace_messages")
+    .delete()
+    .eq("id", messageId)
+    .eq("manager_id", managerId)
+    .eq("sender_id", user.id)
+    .select("id")
+    .maybeSingle();
+  if (error) return databaseErrorResponse("delete", error);
+  if (!data) return Response.json({ error: "That message is unavailable or you cannot delete it." }, { status: 404 });
+
+  return Response.json({ data }, { headers: { "Cache-Control": "no-store" } });
 }
