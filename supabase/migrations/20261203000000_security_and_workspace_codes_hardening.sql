@@ -24,8 +24,45 @@ alter table public.workspace_codes
 -- Indexes
 create index if not exists idx_workspace_codes_code on public.workspace_codes(code);
 create index if not exists idx_workspace_codes_manager on public.workspace_codes(manager_id);
-create unique index if not exists idx_workspace_codes_active_manager
-  on public.workspace_codes(manager_id) where is_active = true;
+
+-- Rebuild this compatibility index safely. Older installations may contain
+-- duplicate active codes, or may already have the later multiple-active-codes
+-- migration applied. The follow-up migration will remove this index if needed.
+drop index if exists public.idx_workspace_codes_active_manager;
+do $$
+begin
+  if exists (
+    select 1
+    from public.workspace_codes
+    where is_active = true
+    group by manager_id
+    having count(*) > 1
+  ) then
+    create index idx_workspace_codes_active_manager
+      on public.workspace_codes(manager_id)
+      where is_active = true;
+  else
+    create unique index idx_workspace_codes_active_manager
+      on public.workspace_codes(manager_id)
+      where is_active = true;
+  end if;
+end;
+$$;
+
+create or replace function public.format_public_workspace_id(sequence_number bigint)
+returns text
+language sql
+immutable
+strict
+parallel safe
+as $$
+  select 'WS-' || case
+    when sequence_number < 100000 then lpad(sequence_number::text, 5, '0')
+    else sequence_number::text
+  end;
+$$;
+
+revoke all on function public.format_public_workspace_id(bigint) from public, anon, authenticated;
 
 -- Backfill existing rows sequentially if any
 do $$
@@ -41,7 +78,7 @@ begin
   loop
     next_num := nextval('public.workspace_public_id_seq');
     update public.workspace_codes
-    set public_workspace_id = 'WS-' || lpad(next_num::text, 5, '0')
+    set public_workspace_id = public.format_public_workspace_id(next_num)
     where id = rec.id;
   end loop;
 end;
@@ -71,7 +108,7 @@ begin
       new.public_workspace_id := existing_public_id;
     else
       next_num := nextval('public.workspace_public_id_seq');
-      new.public_workspace_id := 'WS-' || lpad(next_num::text, 5, '0');
+      new.public_workspace_id := public.format_public_workspace_id(next_num);
     end if;
   end if;
   return new;

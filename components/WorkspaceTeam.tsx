@@ -27,6 +27,8 @@ type TeamMessage = {
   created_at: string;
   read_by: string[];
   read_by_ids: string[];
+  is_read?: boolean;
+  pinned_at?: string | null;
 };
 type TeamInvitation = {
   id: string;
@@ -316,6 +318,8 @@ export default function WorkspaceTeam({
   const settingsVisible = role === "manager" ? settingsOpen : accountantView === "settings";
   const seenNotificationIdsRef = useRef(new Set<string>());
   const notificationHistoryInitializedRef = useRef(false);
+  const pendingMessagesRef = useRef(new Map<string, TeamMessage>());
+  const recentlySavedMessagesRef = useRef(new Map<string, TeamMessage>());
   const cameraStreamRef = useRef<MediaStream | null>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const messageComposerRef = useRef<HTMLTextAreaElement>(null);
@@ -328,7 +332,10 @@ export default function WorkspaceTeam({
   }, [accessToken, role, workspaceId]);
 
   useEffect(() => {
-    if (initialAccessToken) return;
+    if (initialAccessToken) {
+      queueMicrotask(() => setAccessToken(initialAccessToken));
+      return;
+    }
     let active = true;
     const supabase = getSupabaseClient();
     if (!supabase) {
@@ -341,7 +348,11 @@ export default function WorkspaceTeam({
         active = false;
       };
     }
-    void getServerManagedAccessToken(supabase).then((token) => {
+    const restoreToken = Promise.race([
+      getServerManagedAccessToken(supabase),
+      new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 8_000)),
+    ]);
+    void restoreToken.then((token) => {
       if (!active) return;
       if (!token) {
         setError("Sign in again to access the workspace team.");
@@ -364,17 +375,50 @@ export default function WorkspaceTeam({
     if (joinOnly || !accessToken) return;
     if (showLoading) setLoading(true);
     try {
-      const teamResponse = await fetch("/api/team", {
+      let activeHeaders = workspaceHeaders;
+      let teamResponse = await fetch("/api/team", {
         cache: "no-store",
-        headers: workspaceHeaders,
+        headers: activeHeaders,
+        signal: AbortSignal.timeout(15_000),
       });
+      if (teamResponse.status === 401) {
+        const supabase = getSupabaseClient();
+        if (supabase) {
+          const restored = await restoreServerManagedSession(supabase);
+          if (restored.authenticated) {
+            const freshToken = await getServerManagedAccessToken(supabase);
+            if (freshToken) {
+              setAccessToken(freshToken);
+              activeHeaders = {
+                Authorization: `Bearer ${freshToken}`,
+                ...(workspaceId ? { "x-workspace-id": workspaceId } : {}),
+                "x-workspace-role": role,
+              };
+              teamResponse = await fetch("/api/team", {
+                cache: "no-store",
+                headers: activeHeaders,
+                signal: AbortSignal.timeout(15_000),
+              });
+            }
+          }
+        }
+      }
       const teamResult = await teamResponse.json() as { data?: TeamData; error?: string };
       if (!teamResponse.ok || !teamResult.data) {
         throw new Error(teamResult.error || "Could not load the workspace.");
       }
 
       const loadedTeam = teamResult.data;
-      setTeam(loadedTeam);
+      setTeam(() => {
+        const extras = new Map<string, TeamMessage>();
+        for (const message of pendingMessagesRef.current.values()) extras.set(message.id, message);
+        for (const message of recentlySavedMessagesRef.current.values()) extras.set(message.id, message);
+        for (const message of loadedTeam.messages ?? []) extras.delete(message.id);
+        const messages = [...(loadedTeam.messages ?? [])];
+        for (const message of extras.values()) messages.push(message);
+        messages.sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at));
+        return { ...loadedTeam, messages };
+      });
       if (loadedTeam.userProfile) {
         setAccountantProfile(loadedTeam.userProfile);
       }
@@ -388,10 +432,11 @@ export default function WorkspaceTeam({
       const [notificationResponse, fileResponse] = await Promise.all([
         fetch("/api/team/notifications", {
           cache: "no-store",
-          headers: workspaceHeaders,
+          headers: activeHeaders,
+          signal: AbortSignal.timeout(15_000),
         }),
         role === "manager"
-          ? fetch("/api/team/files", { cache: "no-store", headers: workspaceHeaders })
+          ? fetch("/api/team/files", { cache: "no-store", headers: activeHeaders, signal: AbortSignal.timeout(15_000) })
           : Promise.resolve(null),
       ]);
       const notificationResult = await notificationResponse.json() as { data?: TeamNotification[]; error?: string };
@@ -412,28 +457,40 @@ export default function WorkspaceTeam({
           method: "PATCH",
           headers: {
             "Content-Type": "application/json",
-            ...workspaceHeaders,
+            ...activeHeaders,
           },
           body: JSON.stringify({ type: "message" }),
         });
         const readResult = await readResponse.json() as { error?: string };
         if (!readResponse.ok) throw new Error(readResult.error || "Could not mark message notifications as read.");
       }
-      setNotifications(notificationResult.data.map((notification) =>
-        notification.type === "message" ? { ...notification, is_read: true } : notification
-      ));
+      setNotifications(notificationResult.data
+        .filter((notification) => role !== "accountant" || notification.title !== "Document submitted")
+        .map((notification) =>
+          notification.type === "message" ? { ...notification, is_read: true } : notification
+        ));
       setFiles(role === "manager" ? fileResult?.data ?? [] : []);
 
-      const unseenMessages = (loadedTeam.messages ?? []).some((message) =>
-        message.sender_id !== loadedTeam.currentUserId
+      const canMarkMessagesRead = role === "manager" || accountantView === "messages";
+      const unseenMessages = canMarkMessagesRead && (loadedTeam.messages ?? []).some((message) =>
+        (message.sender_id !== loadedTeam.currentUserId || message.sender_role !== role)
         && !message.read_by_ids.includes(loadedTeam.currentUserId)
       );
       if (unseenMessages) {
+        setTeam((current) => current && current.joined
+          ? {
+            ...current,
+            messages: (current.messages ?? []).map((message) =>
+              message.sender_id !== current.currentUserId || message.sender_role !== role
+                ? { ...message, is_read: true }
+                : message),
+          }
+          : current);
         const readResponse = await fetch("/api/team/messages", {
           method: "PATCH",
           headers: {
             "Content-Type": "application/json",
-            ...workspaceHeaders,
+            ...activeHeaders,
           },
           body: JSON.stringify({}),
         });
@@ -442,9 +499,14 @@ export default function WorkspaceTeam({
         setTeam((current) => current && current.joined
           ? {
             ...current,
-            messages: (current.messages ?? []).map((message) => message.sender_id !== current.currentUserId
-              ? { ...message, read_by_ids: Array.from(new Set([...message.read_by_ids, current.currentUserId])) }
-              : message),
+            messages: (current.messages ?? []).map((message) =>
+              message.sender_id !== current.currentUserId || message.sender_role !== role
+                ? {
+                  ...message,
+                  read_by_ids: Array.from(new Set([...message.read_by_ids, current.currentUserId])),
+                  is_read: true,
+                }
+                : message),
           }
           : current);
       }
@@ -453,7 +515,7 @@ export default function WorkspaceTeam({
     } finally {
       setLoading(false);
     }
-  }, [accessToken, joinOnly, role, workspaceHeaders]);
+  }, [accessToken, accountantView, joinOnly, role, workspaceHeaders, workspaceId]);
 
   const fetchConnectedAccountantRequests = useCallback(async () => {
     const response = await fetch("/api/accountant/requests", {
@@ -584,6 +646,59 @@ export default function WorkspaceTeam({
   }, [joinOnly, loadData]);
 
   useEffect(() => {
+    if (!loading || joinOnly) return;
+    const timeoutId = window.setTimeout(() => {
+      if (!accessToken) {
+        setLoading(false);
+        setError((current) => current || "Workspace sign-in took too long. Reload or sign in again.");
+      }
+    }, 20_000);
+    return () => window.clearTimeout(timeoutId);
+  }, [accessToken, joinOnly, loading]);
+
+  useEffect(() => {
+    if (joinOnly || !team?.joined) return;
+    const refreshOnReturn = () => {
+      if (document.visibilityState === "visible") void loadData();
+    };
+    const interval = window.setInterval(() => {
+      void loadData();
+    }, 2000);
+    window.addEventListener("focus", refreshOnReturn);
+    document.addEventListener("visibilitychange", refreshOnReturn);
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener("focus", refreshOnReturn);
+      document.removeEventListener("visibilitychange", refreshOnReturn);
+    };
+  }, [joinOnly, loadData, team?.joined]);
+
+  useEffect(() => {
+    if (!team?.joined || !accessToken || joinOnly) return;
+    if (role === "accountant" && accountantView !== "messages") return;
+    let active = true;
+    const markActiveChatRead = async () => {
+      try {
+        const response = await fetch("/api/team/messages", {
+          method: "PATCH",
+          headers: {
+            "Content-Type": "application/json",
+            ...workspaceHeaders,
+          },
+          body: JSON.stringify({}),
+        });
+        if (active && response.ok) void loadData();
+      } catch {
+        // The polling/realtime refresh will retry read-state synchronization.
+      }
+    };
+    void markActiveChatRead();
+    return () => {
+      active = false;
+    };
+  }, [accessToken, accountantView, joinOnly, loadData, role, team?.joined, workspaceHeaders]);
+
+  useEffect(() => {
     if (!team?.joined) return;
     const targetId = focusMessageId
       ? `team-message-${focusMessageId}`
@@ -606,12 +721,17 @@ export default function WorkspaceTeam({
     if (!supabase) return;
     supabase.realtime.setAuth(accessToken);
     let channel = supabase
-      .channel(`workspace-team:${workspaceId}:${team.currentUserId}`)
+      .channel(`workspace-team:${workspaceId}:${team.currentUserId}:${role}`)
       .on("postgres_changes", {
         event: "*",
         schema: "public",
         table: "workspace_messages",
         filter: `manager_id=eq.${workspaceId}`,
+      }, () => void loadData())
+      .on("postgres_changes", {
+        event: "*",
+        schema: "public",
+        table: "workspace_message_reads",
       }, () => void loadData())
       .on("postgres_changes", {
         event: "*",
@@ -646,6 +766,11 @@ export default function WorkspaceTeam({
           table: "workspace_document_types",
           filter: `manager_id=eq.${workspaceId}`,
         }, () => void reloadAccountantDocuments())
+        .on("postgres_changes", {
+          event: "*",
+          schema: "public",
+          table: "client_messages",
+        }, () => void loadData())
         .on("postgres_changes", {
           event: "*",
           schema: "public",
@@ -918,6 +1043,7 @@ export default function WorkspaceTeam({
       read_by: [senderName],
       read_by_ids: [team.currentUserId],
     };
+    pendingMessagesRef.current.set(optimisticId, optimisticMessage);
     setTeam((current) => current && current.joined
       ? { ...current, messages: [...(current.messages ?? []), optimisticMessage] }
       : current);
@@ -933,15 +1059,29 @@ export default function WorkspaceTeam({
         throw new Error(result.error || "Could not send this message.");
       }
       const savedMessage = result.data;
+      pendingMessagesRef.current.delete(optimisticId);
+      const confirmedMessage = {
+        ...savedMessage,
+        sender_role: savedMessage.sender_role || role,
+        sender_name: savedMessage.sender_name || senderName,
+        read_by: [savedMessage.sender_name || senderName],
+        read_by_ids: [team.currentUserId],
+      };
+      recentlySavedMessagesRef.current.set(savedMessage.id, confirmedMessage);
+      window.setTimeout(() => {
+        recentlySavedMessagesRef.current.delete(savedMessage.id);
+      }, 30_000);
       setTeam((current) => current && current.joined
         ? {
           ...current,
           messages: [...(current.messages ?? [])
             .filter((message) => message.id !== optimisticId && message.id !== savedMessage.id),
-          { ...savedMessage, sender_name: senderName, read_by: [senderName], read_by_ids: [team.currentUserId] }],
+          confirmedMessage],
         }
         : current);
+      await loadData();
     } catch (actionError: unknown) {
+      pendingMessagesRef.current.delete(optimisticId);
       setTeam((current) => current && current.joined
         ? { ...current, messages: (current.messages ?? []).filter((message) => message.id !== optimisticId) }
         : current);
@@ -980,6 +1120,24 @@ export default function WorkspaceTeam({
     } finally {
       setWorking(false);
     }
+  }
+
+  async function toggleTeamMessagePin(messageId: string, pinned: boolean) {
+    const response = await fetch("/api/team/messages", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json", ...workspaceHeaders },
+      body: JSON.stringify({ action: "toggle-pin", messageId, pinned }),
+    });
+    const result = await response.json() as { data?: { pinned_at?: string | null }; error?: string };
+    if (!response.ok) throw new Error(result.error || "Could not update the message pin.");
+    setTeam((current) => current && current.joined
+      ? {
+        ...current,
+        messages: (current.messages ?? []).map((message) =>
+          message.id === messageId ? { ...message, pinned_at: result.data?.pinned_at ?? null } : message
+        ),
+      }
+      : current);
   }
 
   async function submitTeamMessage(event: FormEvent<HTMLFormElement>) {
@@ -1946,10 +2104,12 @@ export default function WorkspaceTeam({
         {(role === "manager" || accountantView === "messages") && (
           role === "accountant" ? (
             <AccountantMessagesView
+              currentRole={role}
               currentUserId={currentUserId}
               managerName={managerName}
               messages={messages}
               onEditMessage={saveMessageEdit}
+              onTogglePin={toggleTeamMessagePin}
               messageDraft={messageDraft}
               onMessageDraftChange={setMessageDraft}
               onSend={(event) => void sendMessage(event)}
@@ -1961,8 +2121,13 @@ export default function WorkspaceTeam({
               <div className="team-card-heading"><div><h2>Workspace messages</h2><p>One shared conversation for your team. {unreadNotifications > 0 ? `${unreadNotifications} unread notification(s).` : ""}</p></div></div>
               <div aria-live="polite" className="team-message-list">
                 {messages.map((message) => {
-                  const isOwnMessage = message.sender_id === currentUserId;
+                  const isOwnMessage = message.sender_role
+                    ? message.sender_id === currentUserId && message.sender_role === role
+                    : message.sender_id === currentUserId;
                   const readBy = message.read_by.filter((name) => name !== message.sender_name);
+                  const isMessageRead = typeof message.is_read === "boolean"
+                    ? message.is_read
+                    : readBy.length > 0;
                   return (
                     <article className={`team-message${isOwnMessage ? " own" : ""}${editingMessageId === message.id ? " message-editing" : ""}`} id={`team-message-${message.id}`} key={message.id}>
                       <div className="team-message-meta"><strong>{message.sender_name}</strong><time dateTime={message.created_at}>{formatTime(message.created_at)}</time></div>
@@ -1976,8 +2141,18 @@ export default function WorkspaceTeam({
                         </button>
                       )}
                       <p>{message.content}</p>
+                      {!isOwnMessage && (
+                        <span aria-label="Read" className="team-read-status read">
+                          <span aria-hidden="true">✓✓</span>
+                        </span>
+                      )}
                       {editedMessageIds.has(message.id) && <small className="message-edited-label">(edited)</small>}
-                      {isOwnMessage && <small className="team-read-status">{readBy.length ? `Read by ${readBy.join(", ")}` : "Unread"}</small>}
+                      {isOwnMessage && (
+                        <span aria-label={isMessageRead ? "Read" : "Sent"} className={`team-read-status${isMessageRead ? " read" : ""}`}>
+                          <span aria-hidden="true">✓✓</span>
+                          {readBy.length > 0 ? ` Read by ${readBy.join(", ")}` : ""}
+                        </span>
+                      )}
                     </article>
                   );
                 })}

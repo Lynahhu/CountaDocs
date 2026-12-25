@@ -12,6 +12,66 @@ export type WorkspaceTeamContextResult =
   | { response: Response }
   | { context: WorkspaceTeamContext };
 
+export type MatchingAccountantClient = {
+  id: number | string;
+  name: string | null;
+  company_name: string | null;
+  email: string | null;
+  created_at: string;
+};
+
+export async function findMatchingClientsForAccountant(
+  adminClient: SupabaseClient,
+  managerId: string,
+  userEmail: string | undefined,
+  emailConfirmedAt: string | null | undefined,
+): Promise<MatchingAccountantClient[]> {
+  if (!userEmail || !emailConfirmedAt) return [];
+  const normalizedEmail = userEmail.trim().toLowerCase();
+  if (!normalizedEmail) return [];
+
+  const emailPattern = normalizedEmail.replace(/[\\%_]/g, "\\$&");
+  const { data, error } = await adminClient
+    .from("clients")
+    .select("id, name, company_name, email, created_at")
+    .eq("manager_id", managerId)
+    .ilike("email", `%${emailPattern}%`)
+    .order("created_at", { ascending: false })
+    .limit(50);
+  if (error) {
+    throw error;
+  }
+
+  return ((data ?? []) as MatchingAccountantClient[]).filter((client) =>
+    typeof client.email === "string" && client.email.trim().toLowerCase() === normalizedEmail
+  );
+}
+
+export async function ensureClientConversationId(
+  adminClient: SupabaseClient,
+  managerId: string,
+  clientId: number | string,
+): Promise<string> {
+  const { data: existing, error: selectError } = await adminClient
+    .from("conversations")
+    .select("id")
+    .eq("manager_id", managerId)
+    .eq("client_id", clientId)
+    .maybeSingle();
+  if (selectError) throw selectError;
+  if (existing?.id) return String(existing.id);
+
+  const { data: created, error: insertError } = await adminClient
+    .from("conversations")
+    .insert({ manager_id: managerId, client_id: clientId })
+    .select("id")
+    .single();
+  if (insertError || !created?.id) {
+    throw insertError ?? new Error("Could not create the client conversation.");
+  }
+  return String(created.id);
+}
+
 export async function getWorkspaceTeamContext(
   request: Request,
   requireManager = false,

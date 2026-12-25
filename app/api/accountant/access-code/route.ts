@@ -1,6 +1,7 @@
 import { getRequestAuthContext } from "@/lib/manager-auth-server";
 import { checkRateLimit } from "@/lib/rate-limit";
 import {
+  getConnectedAccountantWorkspaceAccess,
   getOrCreateAccountantWorkspaceAccess,
   rotateAccountantWorkspaceAccess,
 } from "@/lib/workspace-access-server";
@@ -18,10 +19,15 @@ export async function GET(request: Request) {
   }
 
   try {
-    const data = await getOrCreateAccountantWorkspaceAccess(
-      authResult.context.adminClient,
-      authResult.context.user.id,
-    );
+    const data = authResult.context.workspaceManagerId
+      ? await getConnectedAccountantWorkspaceAccess(
+        authResult.context.adminClient,
+        authResult.context.workspaceManagerId,
+      )
+      : await getOrCreateAccountantWorkspaceAccess(
+        authResult.context.adminClient,
+        authResult.context.user.id,
+      );
     return Response.json({ data }, { headers: { "Cache-Control": "no-store" } });
   } catch (error: unknown) {
     return accessErrorResponse(error);
@@ -44,6 +50,13 @@ export async function POST(request: Request) {
   }
 
   try {
+    if (authResult.context.workspaceManagerId) {
+      const data = await getConnectedAccountantWorkspaceAccess(
+        authResult.context.adminClient,
+        authResult.context.workspaceManagerId,
+      );
+      return Response.json({ data }, { headers: { "Cache-Control": "no-store" } });
+    }
     const data = await rotateAccountantWorkspaceAccess(
       authResult.context.adminClient,
       authResult.context.user.id,

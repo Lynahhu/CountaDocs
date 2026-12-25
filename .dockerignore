@@ -1,0 +1,9 @@
+.git
+.next
+.next-dev
+.next-builds
+node_modules
+client-app
+.env
+.env.*
+!.env.production.example

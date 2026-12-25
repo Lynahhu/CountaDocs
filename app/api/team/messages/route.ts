@@ -39,17 +39,33 @@ export async function POST(request: Request) {
     return Response.json({ error: "Message must contain between 1 and 4,000 characters." }, { status: 400 });
   }
 
-  const { data: conversation, error: conversationError } = await adminClient
+  const baseName = typeof user.user_metadata?.full_name === "string" && user.user_metadata.full_name.trim()
+    ? user.user_metadata.full_name.trim()
+    : user.email?.split("@")[0] || "Workspace member";
+  const senderName = user.id === managerId && role === "accountant"
+    ? `${baseName} (Accountant)`
+    : baseName;
+
+  const { data: existingConversation, error: conversationError } = await adminClient
     .from("workspace_conversations")
     .select("id")
     .eq("manager_id", managerId)
     .maybeSingle();
   if (conversationError) return databaseErrorResponse("load", conversationError);
+  let conversation = existingConversation;
   if (!conversation) {
-    return Response.json({ error: "The shared conversation is unavailable. Apply the latest database migration." }, { status: 503 });
+    const { data: createdConversation, error: createConversationError } = await adminClient
+      .from("workspace_conversations")
+      .upsert({ manager_id: managerId }, { onConflict: "manager_id" })
+      .select("id")
+      .single();
+    if (createConversationError || !createdConversation) {
+      return databaseErrorResponse("create", createConversationError ?? { message: "The shared conversation is unavailable." });
+    }
+    conversation = createdConversation;
   }
 
-  const { data, error } = await adminClient
+  const { data: insertedMessage, error } = await adminClient
     .from("workspace_messages")
     .insert({
       conversation_id: conversation.id,
@@ -58,10 +74,22 @@ export async function POST(request: Request) {
       sender_role: role,
       content,
     })
-    .select("id, sender_id, sender_role, content, created_at")
+    .select("id, conversation_id, manager_id, sender_id, sender_role, content, created_at")
     .single();
   if (error) return databaseErrorResponse("send", error);
-  if (!data) return Response.json({ error: "The database did not confirm the message." }, { status: 502 });
+  if (!insertedMessage) return Response.json({ error: "The database did not confirm the message." }, { status: 502 });
+
+  let data = insertedMessage;
+  if (data.sender_role !== role) {
+    const { data: roleFixed } = await adminClient
+      .from("workspace_messages")
+      .update({ sender_role: role })
+      .eq("id", data.id)
+      .eq("manager_id", managerId)
+      .select("id, conversation_id, manager_id, sender_id, sender_role, content, created_at")
+      .maybeSingle();
+    if (roleFixed) data = roleFixed;
+  }
 
   after(async () => {
     const { data: notifications, error: notificationError } = await adminClient
@@ -79,10 +107,6 @@ export async function POST(request: Request) {
       console.error("Could not send workspace message push notifications:", pushError);
     }
   });
-
-  const senderName = typeof user.user_metadata?.full_name === "string" && user.user_metadata.full_name.trim()
-    ? user.user_metadata.full_name.trim()
-    : user.email?.split("@")[0] || "Workspace member";
 
   return Response.json({
     data: {
@@ -141,6 +165,22 @@ export async function PATCH(request: Request) {
   if ("response" in authResult) return authResult.response;
 
   const { adminClient, managerId, user } = authResult.context;
+  let payload: unknown = {};
+  try {
+    payload = await request.json();
+  } catch {
+    payload = {};
+  }
+  if (isRecord(payload) && payload.action === "toggle-pin" && typeof payload.messageId === "string" && typeof payload.pinned === "boolean") {
+    const { data, error } = await adminClient.rpc("toggle_workspace_message_pin", {
+      p_message_id: payload.messageId,
+      p_pinned: payload.pinned,
+    });
+    if (error) return databaseErrorResponse("pin", error);
+    return Response.json({ data: { pinned_at: data } }, { headers: { "Cache-Control": "no-store" } });
+  }
+  let totalReadCount = 0;
+
   const { data: messages, error: messagesError } = await adminClient
     .from("workspace_messages")
     .select("id")
@@ -148,14 +188,15 @@ export async function PATCH(request: Request) {
     .neq("sender_id", user.id)
     .limit(500);
   if (messagesError) return databaseErrorResponse("load unread", messagesError);
-  if (!messages?.length) return Response.json({ data: { readCount: 0 } });
+  if (messages?.length) {
+    const readRows = messages.map((message) => ({ message_id: message.id, user_id: user.id }));
+    const { data, error } = await adminClient
+      .from("workspace_message_reads")
+      .upsert(readRows, { onConflict: "message_id,user_id", ignoreDuplicates: true })
+      .select("message_id");
+    if (error) return databaseErrorResponse("mark", error);
+    totalReadCount += data?.length ?? 0;
+  }
 
-  const readRows = messages.map((message) => ({ message_id: message.id, user_id: user.id }));
-  const { data, error } = await adminClient
-    .from("workspace_message_reads")
-    .upsert(readRows, { onConflict: "message_id,user_id", ignoreDuplicates: true })
-    .select("message_id");
-  if (error) return databaseErrorResponse("mark", error);
-
-  return Response.json({ data: { readCount: data?.length ?? 0 } });
+  return Response.json({ data: { readCount: totalReadCount } });
 }

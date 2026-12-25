@@ -4259,7 +4259,7 @@ export default function Home() {
   const latestMessageByClient = new Map<string, ClientMessage>();
   for (const message of messages) {
     latestMessageByClient.set(message.clientId, message);
-    if (message.senderId !== authUser?.id && !message.managerReadAt) {
+    if ((message.senderId !== authUser?.id || message.senderRole !== "manager") && !message.managerReadAt) {
       unreadMessagesByClient.set(message.clientId, (unreadMessagesByClient.get(message.clientId) ?? 0) + 1);
     }
   }
@@ -4468,11 +4468,11 @@ export default function Home() {
     }
   }
 
-  async function markConversationRead(clientId: string) {
+  const markConversationRead = useCallback(async (clientId: string) => {
     if (!authUser) return;
     const hasUnreadIncomingMessage = messages.some((message) =>
       message.clientId === clientId
-      && message.senderId !== authUser.id
+      && (message.senderId !== authUser.id || message.senderRole !== "manager")
       && !message.managerReadAt
     );
     if (!hasUnreadIncomingMessage) return;
@@ -4501,7 +4501,9 @@ export default function Home() {
 
       const readAt = new Date().toISOString();
       setMessages((current) => current.map((message) => (
-        message.clientId === clientId && message.senderId !== authUser.id && !message.managerReadAt
+        message.clientId === clientId
+        && (message.senderId !== authUser.id || message.senderRole !== "manager")
+        && !message.managerReadAt
           ? { ...message, managerReadAt: readAt }
           : message
       )));
@@ -4509,7 +4511,58 @@ export default function Home() {
     } catch (error: unknown) {
       setMessagesError(`${t("Could not mark messages as read.")} ${error instanceof Error ? error.message : "Unexpected error."}`);
     }
-  }
+  }, [authUser, messages, t]);
+
+  const refreshMessagesFromServer = useCallback(async () => {
+    if (!authUser) return;
+    const supabase = getSupabaseClient();
+    if (!supabase) return;
+    try {
+      const accessToken = await getServerManagedAccessToken(supabase);
+      if (!accessToken) return;
+      const response = await fetch("/api/messages", {
+        headers: { Authorization: `Bearer ${accessToken}` },
+        cache: "no-store",
+        signal: AbortSignal.timeout(messageRequestTimeoutMs),
+      });
+      const result = await response.json() as {
+        data?: unknown;
+        events?: unknown;
+      };
+      if (!response.ok || !Array.isArray(result.data)) return;
+      setMessages(result.data.filter(isStoredClientMessage).map(messageFromRecord));
+      if (Array.isArray(result.events)) {
+        setConversationSystemEvents(result.events.filter(isStoredConversationSystemEvent).map(systemEventFromRecord));
+      }
+    } catch {
+      // Keep current messages visible on transient polling failures.
+    }
+  }, [authUser]);
+
+  useEffect(() => {
+    if (!authUser || view !== "Messages") return;
+    const refreshOnReturn = () => {
+      if (document.visibilityState === "visible") {
+        void refreshMessagesFromServer();
+      }
+    };
+    void refreshMessagesFromServer();
+    const interval = window.setInterval(() => {
+      void refreshMessagesFromServer();
+    }, 2500);
+    window.addEventListener("focus", refreshOnReturn);
+    document.addEventListener("visibilitychange", refreshOnReturn);
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener("focus", refreshOnReturn);
+      document.removeEventListener("visibilitychange", refreshOnReturn);
+    };
+  }, [authUser, refreshMessagesFromServer, view]);
+
+  useEffect(() => {
+    if (view !== "Messages" || !selectedMessageClientId) return;
+    void markConversationRead(selectedMessageClientId);
+  }, [markConversationRead, selectedMessageClientId, view]);
 
   function openConversation(clientId: string) {
     setMessagesError("");
@@ -7285,7 +7338,7 @@ export default function Home() {
                             );
                           }
                           const message = entry.message;
-                          const isManagerMessage = message.senderRole === "manager" || message.senderRole === "accountant";
+                          const isManagerMessage = message.senderRole === "manager";
                           const canManageMessage = isManagerMessage && message.senderId === authUser?.id;
                           const replyTarget = messages.find((candidate) => candidate.id === message.replyToMessageId);
                           const timestampFormat = new Intl.DateTimeFormat(locale === "fr" ? "fr-DZ" : locale === "ar" ? "ar-DZ" : "en", { dateStyle: "medium", timeStyle: "short", hourCycle: "h23" });
@@ -7339,30 +7392,25 @@ export default function Home() {
                                       </div>
                                     )}
                                     {message.forwardedFromMessageId && <span className="message-forwarded-label"><Icon name="forward" size={12} />{t("Forwarded message")}</span>}
-                                    <p>{message.body}</p>
-                                  </div>
-                                  <span className="message-bubble-footer">
-                                    {message.pinnedAt && (
-                                      <span aria-hidden="true" className="message-pinned-indicator">
-                                        <Icon name="pin" size={11} />
-                                      </span>
-                                    )}
-                                    <time dateTime={message.createdAt}>{messageTimeLabel}</time>
-                                    {editedMessageIds.has(message.id) && <span className="message-edited-label">{t("(edited)")}</span>}
-                                    {isManagerMessage && (
-                                      <>
-                                        <span className="message-read-status">
-                                          {t(message.clientReadAt ? "Read" : "Not read")}
-                                        </span>
-                                        <span aria-hidden="true" className={`message-read-receipt${message.clientReadAt ? " read" : ""}`}>
+                                    <div className="message-bubble-text">
+                                      <p>{message.body}</p>
+                                      <span className="message-bubble-footer">
+                                        {message.pinnedAt && (
+                                          <span aria-hidden="true" className="message-pinned-indicator">
+                                            <Icon name="pin" size={11} />
+                                          </span>
+                                        )}
+                                        <time dateTime={message.createdAt}>{messageTimeLabel}</time>
+                                        {editedMessageIds.has(message.id) && <span className="message-edited-label">{t("(edited)")}</span>}
+                                        <span aria-hidden="true" className={`message-read-receipt${messageReadAt ? " read" : ""}`}>
                                           <svg aria-hidden="true" fill="none" height={11} viewBox="0 0 16 11" width={16}>
                                             <path d="M1.5 6.2 4.3 9 10.2 2" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.6" />
                                             <path d="M6.2 7.5 7.8 9 14.5 2" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.6" />
                                           </svg>
                                         </span>
-                                      </>
-                                    )}
-                                  </span>
+                                      </span>
+                                    </div>
+                                  </div>
                                 </div>
                                 {openMessageActionsId === message.id && editingMessageId !== message.id && typeof document !== "undefined" && createPortal(
                                   <div
@@ -8271,6 +8319,7 @@ export default function Home() {
               focusFileId={teamFileToFocus}
               focusMessageId={teamMessageToFocus}
               role="manager"
+              workspaceId={authUser?.id}
             />
           )}
           <footer className="page-footer"><span>© 2026 CountaDocs</span><span>{t("Simple, secure client document collection.")}</span></footer>

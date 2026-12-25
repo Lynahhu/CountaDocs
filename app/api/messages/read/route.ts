@@ -61,7 +61,7 @@ export async function PATCH(request: Request) {
     .from("client_messages")
     .update({ manager_read_at: new Date().toISOString() })
     .eq("client_id", client.id)
-    .neq("sender_id", user.id)
+    .or(`sender_id.neq.${user.id},sender_role.neq.manager`)
     .is("manager_read_at", null)
     .select("id")
     .abortSignal(AbortSignal.timeout(15_000));

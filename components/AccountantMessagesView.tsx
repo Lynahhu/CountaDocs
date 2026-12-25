@@ -6,11 +6,14 @@ import type { FormEvent } from "react";
 export type AccountantConversationMessage = {
   id: string;
   sender_id: string;
+  sender_role?: "manager" | "accountant";
   sender_name: string;
   content: string;
   created_at: string;
   read_by: string[];
   read_by_ids: string[];
+  is_read?: boolean;
+  pinned_at?: string | null;
   edited_at?: string | null;
 };
 
@@ -35,20 +38,24 @@ function formatConversationTime(value: string) {
 
 export default function AccountantMessagesView({
   currentUserId,
+  currentRole = "accountant",
   managerName,
   messages,
   onSend,
   onEditMessage,
+  onTogglePin,
   messageDraft,
   onMessageDraftChange,
   sending,
   workspaceName,
 }: {
   currentUserId: string;
+  currentRole?: "manager" | "accountant";
   managerName: string;
   messages: AccountantConversationMessage[];
   onSend: (event: FormEvent<HTMLFormElement>) => void;
   onEditMessage: (messageId: string, content: string) => Promise<void>;
+  onTogglePin?: (messageId: string, pinned: boolean) => Promise<void>;
   messageDraft: string;
   onMessageDraftChange: (value: string) => void;
   sending: boolean;
@@ -56,9 +63,12 @@ export default function AccountantMessagesView({
 }) {
   const [search, setSearch] = useState("");
   const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
+  const [openActionsId, setOpenActionsId] = useState<string | null>(null);
+  const [openMessageInfoId, setOpenMessageInfoId] = useState<string | null>(null);
   const [editedMessageIds, setEditedMessageIds] = useState<Set<string>>(() => new Set());
   const [editError, setEditError] = useState("");
   const composerRef = useRef<HTMLTextAreaElement>(null);
+  const historyRef = useRef<HTMLDivElement>(null);
   const lastMessage = messages[messages.length - 1];
   const managerInitials = managerName.trim().split(/\s+/).length > 1
     ? managerName.trim().split(/\s+/).map((part) => part[0]).join("").slice(0, 2).toUpperCase()
@@ -69,6 +79,12 @@ export default function AccountantMessagesView({
   useEffect(() => {
     if (editingMessageId) composerRef.current?.focus();
   }, [editingMessageId]);
+
+  useEffect(() => {
+    const history = historyRef.current;
+    if (!history) return;
+    history.scrollTop = history.scrollHeight;
+  }, [messages.length]);
 
   function startEditingMessage(message: AccountantConversationMessage) {
     setEditingMessageId(message.id);
@@ -133,30 +149,73 @@ export default function AccountantMessagesView({
           <span className="messages-avatar avatar-teal">{managerInitials}</span>
           <div><strong>{managerName}</strong></div>
         </header>
-        <div aria-live="polite" className="messages-chat-history">
+        <div aria-live="polite" className="messages-chat-history" ref={historyRef}>
           {messages.length > 0 ? messages.map((message) => {
-            const isOwnMessage = message.sender_id === currentUserId;
+            const isOwnMessage = message.sender_role
+              ? currentRole === "accountant"
+                ? message.sender_role !== "manager" && (message.sender_id === currentUserId || message.sender_role === "accountant")
+                : message.sender_id === currentUserId && message.sender_role === currentRole
+              : message.sender_id === currentUserId;
             const readBy = message.read_by.filter((name) => name !== message.sender_name);
+            const isMessageRead = typeof message.is_read === "boolean" ? message.is_read : readBy.length > 0;
+            const showBlueReceipt = isOwnMessage ? isMessageRead : true;
             return (
               <article className={`message-row${isOwnMessage ? " sent" : " received"}${editingMessageId === message.id ? " message-editing" : ""}`} id={`team-message-${message.id}`} key={message.id}>
                 <div className={`message-bubble-wrap${isOwnMessage ? " sent" : ""}`}>
                   <div className={`message-bubble${isOwnMessage ? " sent" : " received"}${editingMessageId === message.id ? " actions-visible" : ""}`}>
-                    {isOwnMessage && editingMessageId !== message.id && (
+                    {editingMessageId !== message.id && (
                       <button
-                        aria-label="Edit message"
+                        aria-expanded={openActionsId === message.id}
+                        aria-haspopup="menu"
+                        aria-label="Message actions"
                         className="message-actions-trigger"
-                        onClick={() => startEditingMessage(message)}
-                        title="Edit message"
+                        onClick={() => setOpenActionsId((current) => current === message.id ? null : message.id)}
                         type="button"
                       >
-                        <svg aria-hidden="true" fill="none" height="13" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" viewBox="0 0 24 24" width="13"><path d="m15 5 4 4M4 20l4.3-.9L19 8.4a2.1 2.1 0 0 0-3-3L5.3 16.1 4 20Z" /></svg>
+                        <svg aria-hidden="true" fill="none" height="14" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" viewBox="0 0 24 24" width="14"><path d="m7 10 5 5 5-5" /></svg>
                       </button>
                     )}
-                    <div className="message-bubble-content"><p>{message.content}</p></div>
-                    <div className="message-bubble-footer">
-                      <time dateTime={message.created_at}>{new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(message.created_at))}</time>
-                      {(message.edited_at || editedMessageIds.has(message.id)) && <small className="message-edited-label">(edited)</small>}
-                      {isOwnMessage && <small className="message-read-status">{readBy.length ? "Read" : "Not read"} <span aria-hidden="true">✓✓</span></small>}
+                    {openActionsId === message.id && (
+                      <div className="team-message-actions-menu" role="menu">
+                        <button onClick={() => setOpenMessageInfoId((current) => current === message.id ? null : message.id)} role="menuitem" type="button">Message info</button>
+                        {openMessageInfoId === message.id && (
+                          <div className="message-info-details">
+                            <span>Sent at <time dateTime={message.created_at}>{new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(new Date(message.created_at))}</time></span>
+                            <span>Status <time>{isMessageRead ? "Read" : "Delivered"}</time></span>
+                          </div>
+                        )}
+                        {isOwnMessage && (
+                          <button onClick={() => { startEditingMessage(message); setOpenActionsId(null); }} role="menuitem" type="button">Edit</button>
+                        )}
+                        <button onClick={() => { onMessageDraftChange(`Reply: ${message.content}\n`); setOpenActionsId(null); composerRef.current?.focus(); }} role="menuitem" type="button">Reply</button>
+                        <button onClick={() => { onMessageDraftChange(`Forwarded: ${message.content}\n`); setOpenActionsId(null); composerRef.current?.focus(); }} role="menuitem" type="button">Forward</button>
+                        <button onClick={() => {
+                          void onTogglePin?.(message.id, !message.pinned_at);
+                          setOpenActionsId(null);
+                        }} role="menuitem" type="button">{message.pinned_at ? "Unpin" : "Pin"}</button>
+                        <button onClick={async () => {
+                          try {
+                            await navigator.clipboard.writeText(message.content);
+                          } finally {
+                            setOpenActionsId(null);
+                          }
+                        }} role="menuitem" type="button">Copy</button>
+                      </div>
+                    )}
+                    <div className="message-bubble-content">
+                      <div className="message-bubble-text">
+                        <p>{message.content}</p>
+                        <span className="message-bubble-footer">
+                          <time dateTime={message.created_at}>{new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(message.created_at))}</time>
+                          {(message.edited_at || editedMessageIds.has(message.id)) && <small className="message-edited-label">(edited)</small>}
+                          <span aria-label={showBlueReceipt ? "Read" : "Sent"} aria-hidden="true" className={`message-read-receipt${showBlueReceipt ? " read" : ""}`}>
+                            <svg aria-hidden="true" fill="none" height={11} viewBox="0 0 16 11" width={16}>
+                              <path d="M1.5 6.2 4.3 9 10.2 2" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.6" />
+                              <path d="M6.2 7.5 7.8 9 14.5 2" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.6" />
+                            </svg>
+                          </span>
+                        </span>
+                      </div>
                     </div>
                   </div>
                 </div>

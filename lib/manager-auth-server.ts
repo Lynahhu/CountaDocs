@@ -423,6 +423,15 @@ export async function getAuthenticatedAccountAccess(
       plan,
       hasTeamAccess: true,
     });
+    if (!memberships.some((membership) => membership.manager_id === userId)) {
+      workspaces.push({
+        managerId: userId,
+        name: managerNames.get(userId) ?? "Manager workspace",
+        role: "accountant",
+        plan,
+        hasTeamAccess: true,
+      });
+    }
   }
   for (const membership of memberships) {
     const managerId = membership.manager_id;

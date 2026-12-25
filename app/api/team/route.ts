@@ -1,6 +1,6 @@
 import { getRequestAuthContext } from "@/lib/manager-auth-server";
 import {
-  getOrCreateAccountantWorkspaceAccess,
+  getConnectedAccountantWorkspaceAccess,
   getOrCreatePermanentWorkspaceCode,
   isMissingColumnError,
 } from "@/lib/workspace-access-server";
@@ -68,7 +68,7 @@ export async function GET(request: Request) {
         .limit(25)
       : Promise.resolve({ data: [], error: null }),
     role === "accountant"
-      ? getOrCreateAccountantWorkspaceAccess(adminClient, user.id)
+      ? getConnectedAccountantWorkspaceAccess(adminClient, managerId)
       : getOrCreatePermanentWorkspaceCode(adminClient, managerId),
   ]);
   let invitations = invitationResult.data ?? [];
@@ -93,19 +93,31 @@ export async function GET(request: Request) {
   if (conversationResult.error) return databaseErrorResponse("load the shared conversation for", conversationResult.error);
   if (fileResult.error) return databaseErrorResponse("load shared documents for", fileResult.error);
   if (invitationError) return databaseErrorResponse("load invitations for", invitationError);
-  if (!conversationResult.data) {
-    return Response.json({ error: "The shared workspace conversation is unavailable. Apply the latest database migration." }, { status: 503 });
+
+  let sharedConversation = conversationResult.data;
+  if (!sharedConversation) {
+    const { data: ensuredConversation, error: ensureConversationError } = await adminClient
+      .from("workspace_conversations")
+      .upsert({ manager_id: managerId }, { onConflict: "manager_id" })
+      .select("id")
+      .single();
+    if (ensureConversationError || !ensuredConversation) {
+      return databaseErrorResponse("create the shared conversation for", ensureConversationError ?? { message: "No conversation returned." });
+    }
+    sharedConversation = ensuredConversation;
   }
 
   const { data: messageRows, error: messageError } = await adminClient
     .from("workspace_messages")
-    .select("id, sender_id, sender_role, content, created_at")
-    .eq("manager_id", managerId)
+    .select("id, conversation_id, manager_id, sender_id, sender_role, content, created_at")
+    .eq("conversation_id", sharedConversation.id)
     .order("created_at", { ascending: false })
     .limit(200);
   if (messageError) return databaseErrorResponse("load shared messages for", messageError);
-
   const messages = (messageRows ?? []).reverse();
+  const readsByMessage = new Map<string, string[]>();
+  const readIdsByMessage = new Map<string, string[]>();
+
   const messageIds = messages.map((message) => message.id);
   const { data: readRows, error: readError } = messageIds.length > 0
     ? await adminClient
@@ -117,6 +129,7 @@ export async function GET(request: Request) {
 
   const userIds = new Set<string>([
     user.id,
+    managerId,
     ...memberResult.data.map((member) => member.user_id),
     ...messages.map((message) => message.sender_id),
     ...(readRows ?? []).map((read) => read.user_id),
@@ -133,8 +146,6 @@ export async function GET(request: Request) {
     profile.id,
     { fullName: profile.full_name || "Workspace member", role: profile.role, email: profile.email },
   ]));
-  const readsByMessage = new Map<string, string[]>();
-  const readIdsByMessage = new Map<string, string[]>();
   for (const read of readRows ?? []) {
     const userNames = readsByMessage.get(read.message_id) ?? [];
     userNames.push(profileById.get(read.user_id)?.fullName ?? "Workspace member");
@@ -165,7 +176,7 @@ export async function GET(request: Request) {
       workspace: {
         id: managerId,
         name: managerResult.data?.name || "Accounting workspace",
-        conversationId: conversationResult.data.id,
+        conversationId: sharedConversation.id,
         publicWorkspaceId: normalizedAccess.publicWorkspaceId,
         accessCode: normalizedAccess.accessCode,
         qrCode: normalizedAccess.qrCode,
@@ -185,12 +196,23 @@ export async function GET(request: Request) {
           joinedAt: member.joined_at,
         })),
       ],
-      messages: messages.map((message) => ({
-        ...message,
-        sender_name: profileById.get(message.sender_id)?.fullName ?? "Workspace member",
-        read_by: readsByMessage.get(message.id) ?? [],
-        read_by_ids: readIdsByMessage.get(message.id) ?? [],
-      })),
+      messages: messages.map((message) => {
+        const baseName = profileById.get(message.sender_id)?.fullName
+          || (message.sender_role === "manager" ? (managerResult.data?.name || "Manager") : "Accountant");
+        const senderName = message.sender_id === managerId && message.sender_role === "accountant"
+          ? `${baseName} (Accountant)`
+          : baseName;
+        const messageReadBy = readsByMessage.get(message.id) ?? [];
+        const messageReadIds = readIdsByMessage.get(message.id) ?? [];
+        const isReadByReceiver = messageReadIds.some((userId) => userId !== message.sender_id);
+        return {
+          ...message,
+          sender_name: senderName,
+          read_by: messageReadBy,
+          read_by_ids: messageReadIds,
+          is_read: isReadByReceiver,
+        };
+      }),
       files: fileResult.data ?? [],
       invitations,
     },

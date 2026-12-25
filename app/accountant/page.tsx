@@ -560,6 +560,20 @@ export default function AccountantPage() {
 
   useLayoutEffect(() => {
     document.documentElement.removeAttribute("data-app-restore");
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("switcher") === "1" || params.get("join") === "1") return;
+    const preservedWorkspaceId = params.get("workspaceId")
+      || window.sessionStorage.getItem("accountant-workspace-id")
+      || window.localStorage.getItem("accountant-workspace-id");
+    const activeWorkspace = window.sessionStorage.getItem("accountant-workspace-active") === "1"
+      || window.localStorage.getItem("accountant-workspace-active") === "1";
+    if (preservedWorkspaceId || activeWorkspace) {
+      queueMicrotask(() => {
+        setWorkspaceId(preservedWorkspaceId);
+        setJoinOnly(false);
+        setPageState("workspace");
+      });
+    }
   }, []);
 
   function handleLocaleChange(nextLocale: Locale) {
@@ -623,15 +637,7 @@ export default function AccountantPage() {
 
   useEffect(() => {
     let active = true;
-    const restoreTimeoutId = window.setTimeout(() => {
-      if (!active) return;
-      active = false;
-      setRestoreTimedOut(true);
-      setError("Workspace sign-in took too long. Reload the page to try again.");
-      setPageState("error");
-    }, 30_000);
     const finishRestore = (state: Exclude<PageState, "loading">) => {
-      window.clearTimeout(restoreTimeoutId);
       if (active) setPageState(state);
     };
 
@@ -679,19 +685,25 @@ export default function AccountantPage() {
             break;
           } catch (attemptError) {
             if (attempt === 2) throw attemptError;
-            await new Promise((resolve) => window.setTimeout(resolve, 600 * (attempt + 1)));
+            await new Promise((resolve) => window.setTimeout(resolve, 100 * (attempt + 1)));
             if (!active) return;
           }
         }
         if (!restored.authenticated && (joiningInvitation || hasPendingInvite)) {
-          for (let attempt = 0; attempt < 4 && !restored.authenticated; attempt += 1) {
-            await new Promise((resolve) => window.setTimeout(resolve, 250));
+          for (let attempt = 0; attempt < 2 && !restored.authenticated; attempt += 1) {
+            await new Promise((resolve) => window.setTimeout(resolve, 50));
             if (!active) return;
             restored = await restoreServerManagedSession(supabase);
           }
         }
         if (!active) return;
         if (!restored.authenticated) {
+          if (preservedWorkspace) {
+            setJoinOnly(false);
+            setWorkspaceId(selectedWorkspaceId);
+            finishRestore("workspace");
+            return;
+          }
           if (joiningInvitation || hasPendingInvite) {
             const inviteParam = hasPendingInvite
               ? `&invite=${encodeURIComponent(invite)}`
@@ -706,6 +718,12 @@ export default function AccountantPage() {
         const token = await getServerManagedAccessToken(supabase);
         if (!active) return;
         if (!token) {
+          if (preservedWorkspace) {
+            setJoinOnly(false);
+            setWorkspaceId(selectedWorkspaceId);
+            finishRestore("workspace");
+            return;
+          }
           if (joiningInvitation || hasPendingInvite) {
             const inviteParam = hasPendingInvite
               ? `&invite=${encodeURIComponent(invite)}`
@@ -736,6 +754,12 @@ export default function AccountantPage() {
         if (!active) return;
         if (!response.ok) {
           if (response.status === 401) {
+            if (preservedWorkspace) {
+              setJoinOnly(false);
+              setWorkspaceId(selectedWorkspaceId);
+              finishRestore("workspace");
+              return;
+            }
             if (joiningInvitation || hasPendingInvite) {
               const inviteParam = hasPendingInvite
                 ? `&invite=${encodeURIComponent(invite)}`
@@ -765,7 +789,8 @@ export default function AccountantPage() {
           window.sessionStorage.setItem("accountant-workspace-view", requestedView);
           window.localStorage.setItem("accountant-workspace-view", requestedView);
         }
-        if (!selectedWorkspaceId && !joiningInvitation && !hasPendingInvite && (forceSwitcher || authorizedWorkspaces.length > 1)) {
+        const accountantWorkspaces = authorizedWorkspaces.filter((workspace) => workspace.role === "accountant");
+        if (!selectedWorkspaceId && !joiningInvitation && !hasPendingInvite && (forceSwitcher || accountantWorkspaces.length > 1)) {
           finishRestore("switcher");
           return;
         }
@@ -807,10 +832,18 @@ export default function AccountantPage() {
 
         const selectedWorkspace = authorizedWorkspaces.find((workspace) =>
           workspace.managerId === selectedWorkspaceId && workspace.role === "accountant"
-        ) ?? (selectedWorkspaceId
-          ? null
-          : authorizedWorkspaces.find((workspace) => workspace.role === "accountant") ?? null);
+        ) ?? (selectedWorkspaceId && (preservedWorkspace || result.role === "accountant")
+          ? {
+            managerId: selectedWorkspaceId,
+            name: "Manager workspace",
+            role: "accountant" as const,
+            plan: null,
+          }
+          : !selectedWorkspaceId
+            ? authorizedWorkspaces.find((workspace) => workspace.role === "accountant") ?? null
+            : null);
         setWorkspaceId(selectedWorkspace?.managerId ?? null);
+        if (selectedWorkspace) setJoinOnly(false);
         if (selectedWorkspace) {
           window.sessionStorage.setItem("accountant-workspace-id", selectedWorkspace.managerId);
           window.localStorage.setItem("accountant-workspace-id", selectedWorkspace.managerId);
@@ -843,11 +876,10 @@ export default function AccountantPage() {
     void restoreAccountant();
     return () => {
       active = false;
-      window.clearTimeout(restoreTimeoutId);
     };
   }, [invite, loginUrl, router]);
 
-  async function signOut(destination = "/") {
+  async function signOut(destination = "/?role=accountant&mode=login") {
     setSigningOut(true);
     setError("");
     clearAccountantAuthHandoff();
@@ -896,34 +928,7 @@ export default function AccountantPage() {
   }
 
   if (pageState === "loading" && !immediateJoinHandoff) {
-    return (
-      <div className="auth-shell accountant-verification-shell" dir={locale === "ar" ? "rtl" : "ltr"} lang={locale}>
-        <header className="auth-header">
-          <Link aria-label="CountaDocs home" className="public-brand" href="/">
-            <span className="brand-mark"><Image alt="" height={1315} priority src="/countadocs-mark.png" unoptimized width={1600} /></span>
-            <span>Counta<strong>Docs</strong></span>
-          </Link>
-          <div className="public-actions">
-            <LanguagePicker locale={locale} onChange={handleLocaleChange} />
-          </div>
-        </header>
-        <main className="auth-main auth-main-centered accountant-verification-main">
-          <div className="auth-panel">
-            <div aria-label="Loading your workspace" className="accountant-verification-loading" role="status">
-              <span />
-            </div>
-          </div>
-        </main>
-        <footer className="public-footer">
-          <Link aria-label="CountaDocs home" className="public-brand" href="/">
-            <span className="brand-mark"><Image alt="" height={1315} src="/countadocs-mark.png" unoptimized width={1600} /></span>
-            <span>Counta<strong>Docs</strong></span>
-          </Link>
-          <span>Secure document collection for accounting teams.</span>
-          <span>© 2026 CountaDocs</span>
-        </footer>
-      </div>
-    );
+    return null;
   }
 
   if (pageState === "error") {
@@ -995,6 +1000,7 @@ export default function AccountantPage() {
           <div className="auth-panel">
             {error && <p className="team-error" role="alert">{error}</p>}
             <WorkspaceTeam
+              key={`accountant-${workspaceId ?? "join"}`}
               accessToken={accessToken}
               accountEmail={accountEmail}
               joinOnly
@@ -1033,11 +1039,12 @@ export default function AccountantPage() {
       <>
         {error && <p className="team-error" role="alert">{error}</p>}
         <WorkspaceTeam
+          key={`accountant-${workspaceId ?? "join"}`}
           accessToken={accessToken}
           accountEmail={accountEmail}
           joinOnly={joinOnly}
           onSignOut={() => void signOut()}
-          onSwitchAccount={() => void signOut("/?role=accountant")}
+          onSwitchAccount={() => void signOut("/?role=accountant&mode=login")}
           onSwitchWorkspace={workspaces.length > 1 && !joinOnly ? () => router.push("/accountant?switcher=1") : undefined}
           onWorkspaceChromeChange={setWorkspaceChrome}
           onWorkspaceJoined={handleWorkspaceJoined}
