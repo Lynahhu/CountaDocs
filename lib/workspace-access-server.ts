@@ -4,6 +4,11 @@ import QRCode from "qrcode";
 
 const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
+export function formatPublicWorkspaceId(sequenceNumber: number | bigint): string {
+  const digits = String(sequenceNumber);
+  return `WS-${digits.length >= 5 ? digits : digits.padStart(5, "0")}`;
+}
+
 export function isMissingColumnError(error: { code?: string; message?: string } | null | undefined) {
   if (!error) return false;
   return error.code === "42703" || error.code === "PGRST204" || /column .* does not exist/i.test(error.message ?? "");

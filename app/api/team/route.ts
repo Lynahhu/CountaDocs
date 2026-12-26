@@ -1,4 +1,5 @@
 import { getRequestAuthContext } from "@/lib/manager-auth-server";
+import { findMatchingClientsForAccountant } from "@/lib/workspace-team-server";
 import {
   getConnectedAccountantWorkspaceAccess,
   getOrCreatePermanentWorkspaceCode,
@@ -107,48 +108,155 @@ export async function GET(request: Request) {
     sharedConversation = ensuredConversation;
   }
 
-  let messageRows: Array<Record<string, unknown>> | null = null;
-  let messageError: { code?: string; message: string } | null = null;
-  const fullMessageResult = await adminClient
-    .from("workspace_messages")
-    .select("id, conversation_id, manager_id, sender_id, sender_role, content, created_at, pinned_at")
-    .eq("conversation_id", sharedConversation.id)
-    .order("created_at", { ascending: false })
-    .limit(200);
-  messageRows = fullMessageResult.data as Array<Record<string, unknown>> | null;
-  messageError = fullMessageResult.error;
-  if (
-    messageError
-    && (
-      messageError.code === "42703"
-      || (/pinned_at/i.test(messageError.message) && /column|schema cache|does not exist/i.test(messageError.message))
-    )
-  ) {
-    const fallback = await adminClient
-      .from("workspace_messages")
-      .select("id, conversation_id, manager_id, sender_id, sender_role, content, created_at")
-      .eq("conversation_id", sharedConversation.id)
-      .order("created_at", { ascending: false })
-      .limit(200);
-    messageRows = fallback.data as Array<Record<string, unknown>> | null;
-    messageError = fallback.error;
+  let matchedClients: Awaited<ReturnType<typeof findMatchingClientsForAccountant>> = [];
+  if (role === "accountant") {
+    try {
+      matchedClients = await findMatchingClientsForAccountant(
+        adminClient,
+        managerId,
+        user.email,
+        user.email_confirmed_at,
+      );
+    } catch (matchError: unknown) {
+      return databaseErrorResponse(
+        "match client conversations for",
+        matchError as { code?: string; message: string },
+      );
+    }
   }
-  if (messageError) return databaseErrorResponse("load shared messages for", messageError);
-  const messages = ((messageRows ?? []) as Array<{
+
+  let sharedClientConversationId = "";
+  let useClientMessages = false;
+  let messages: Array<{
     id: string;
     conversation_id: string;
     manager_id: string;
+    client_id?: string | number;
     sender_id: string;
     sender_role: string;
     content: string;
     created_at: string;
     pinned_at?: string | null;
-  }>).reverse();
+    reply_to_message_id?: string | null;
+    forwarded_from_message_id?: string | null;
+    manager_read_at?: string | null;
+    client_read_at?: string | null;
+  }> = [];
+
+  if (role === "accountant" && matchedClients.length > 0) {
+    useClientMessages = true;
+    const matchedClientIds = matchedClients.map((client) => client.id);
+    const { data: clientConversations, error: clientConvError } = await adminClient
+      .from("conversations")
+      .select("id, client_id")
+      .eq("manager_id", managerId)
+      .in("client_id", matchedClientIds)
+      .order("updated_at", { ascending: false });
+    if (clientConvError) return databaseErrorResponse("load client conversations for", clientConvError);
+
+    sharedClientConversationId = clientConversations?.[0]?.id
+      ? String(clientConversations[0].id)
+      : sharedConversation.id;
+    const conversationIds = (clientConversations ?? []).map((conv) => conv.id);
+    if (conversationIds.length > 0) {
+      let clientMsgRows: Array<Record<string, unknown>> | null = null;
+      let clientMsgError: { code?: string; message: string } | null = null;
+      const fullClientResult = await adminClient
+        .from("client_messages")
+        .select("id, conversation_id, client_id, sender_id, sender_role, body, content, created_at, manager_read_at, client_read_at, pinned_at, reply_to_message_id, forwarded_from_message_id")
+        .in("conversation_id", conversationIds)
+        .order("created_at", { ascending: false })
+        .limit(200);
+      clientMsgRows = fullClientResult.data as Array<Record<string, unknown>> | null;
+      clientMsgError = fullClientResult.error;
+      if (clientMsgError && isMissingColumnError(clientMsgError)) {
+        const fallbackClientResult = await adminClient
+          .from("client_messages")
+          .select("id, conversation_id, client_id, sender_id, sender_role, body, content, created_at, manager_read_at, client_read_at")
+          .in("conversation_id", conversationIds)
+          .order("created_at", { ascending: false })
+          .limit(200);
+        clientMsgRows = fallbackClientResult.data as Array<Record<string, unknown>> | null;
+        clientMsgError = fallbackClientResult.error;
+      }
+      if (clientMsgError) return databaseErrorResponse("load client messages for", clientMsgError);
+
+      messages = ((clientMsgRows ?? []) as Array<{
+        id: string;
+        conversation_id: string;
+        client_id: string | number;
+        sender_id: string;
+        sender_role: string;
+        body: string | null;
+        content: string | null;
+        created_at: string;
+        manager_read_at: string | null;
+        client_read_at: string | null;
+        pinned_at?: string | null;
+        reply_to_message_id?: string | null;
+        forwarded_from_message_id?: string | null;
+      }>)
+        .reverse()
+        .map((row) => ({
+          id: row.id,
+          conversation_id: row.conversation_id,
+          manager_id: managerId,
+          client_id: row.client_id,
+          sender_id: row.sender_id,
+          sender_role: row.sender_role === "manager" ? "manager" : "accountant",
+          content: row.body ?? row.content ?? "",
+          created_at: row.created_at,
+          pinned_at: row.pinned_at ?? null,
+          reply_to_message_id: row.reply_to_message_id ?? null,
+          forwarded_from_message_id: row.forwarded_from_message_id ?? null,
+          manager_read_at: row.manager_read_at,
+          client_read_at: row.client_read_at,
+        }));
+    }
+  } else {
+    let messageRows: Array<Record<string, unknown>> | null = null;
+    let messageError: { code?: string; message: string } | null = null;
+    const fullMessageResult = await adminClient
+      .from("workspace_messages")
+      .select("id, conversation_id, manager_id, sender_id, sender_role, content, created_at, pinned_at")
+      .eq("conversation_id", sharedConversation.id)
+      .order("created_at", { ascending: false })
+      .limit(200);
+    messageRows = fullMessageResult.data as Array<Record<string, unknown>> | null;
+    messageError = fullMessageResult.error;
+    if (
+      messageError
+      && (
+        messageError.code === "42703"
+        || (/pinned_at/i.test(messageError.message) && /column|schema cache|does not exist/i.test(messageError.message))
+      )
+    ) {
+      const fallback = await adminClient
+        .from("workspace_messages")
+        .select("id, conversation_id, manager_id, sender_id, sender_role, content, created_at")
+        .eq("conversation_id", sharedConversation.id)
+        .order("created_at", { ascending: false })
+        .limit(200);
+      messageRows = fallback.data as Array<Record<string, unknown>> | null;
+      messageError = fallback.error;
+    }
+    if (messageError) return databaseErrorResponse("load shared messages for", messageError);
+    messages = ((messageRows ?? []) as Array<{
+      id: string;
+      conversation_id: string;
+      manager_id: string;
+      sender_id: string;
+      sender_role: string;
+      content: string;
+      created_at: string;
+      pinned_at?: string | null;
+    }>).reverse();
+  }
   const readsByMessage = new Map<string, string[]>();
   const readIdsByMessage = new Map<string, string[]>();
 
   const messageIds = messages.map((message) => message.id);
-  const { data: readRows, error: readError } = messageIds.length > 0
+  const { data: readRows, error: readError } = !useClientMessages && messageIds.length > 0
     ? await adminClient
       .from("workspace_message_reads")
       .select("message_id, user_id, read_at")
@@ -175,13 +283,28 @@ export async function GET(request: Request) {
     profile.id,
     { fullName: profile.full_name || "Workspace member", role: profile.role, email: profile.email },
   ]));
-  for (const read of readRows ?? []) {
-    const userNames = readsByMessage.get(read.message_id) ?? [];
-    userNames.push(profileById.get(read.user_id)?.fullName ?? "Workspace member");
-    readsByMessage.set(read.message_id, userNames);
-    const userIdsForMessage = readIdsByMessage.get(read.message_id) ?? [];
-    userIdsForMessage.push(read.user_id);
-    readIdsByMessage.set(read.message_id, userIdsForMessage);
+  const managerDisplayName = profileById.get(managerId)?.fullName || managerResult.data?.name || "Manager";
+  const accountantDisplayName = profileById.get(user.id)?.fullName || matchedClients[0]?.name || "Accountant";
+
+  if (useClientMessages) {
+    for (const message of messages) {
+      if (message.sender_role === "manager" && message.client_read_at) {
+        readsByMessage.set(message.id, [accountantDisplayName]);
+        readIdsByMessage.set(message.id, [user.id]);
+      } else if (message.sender_role !== "manager" && message.manager_read_at) {
+        readsByMessage.set(message.id, [managerDisplayName]);
+        readIdsByMessage.set(message.id, [managerId]);
+      }
+    }
+  } else {
+    for (const read of readRows ?? []) {
+      const userNames = readsByMessage.get(read.message_id) ?? [];
+      userNames.push(profileById.get(read.user_id)?.fullName ?? "Workspace member");
+      readsByMessage.set(read.message_id, userNames);
+      const userIdsForMessage = readIdsByMessage.get(read.message_id) ?? [];
+      userIdsForMessage.push(read.user_id);
+      readIdsByMessage.set(read.message_id, userIdsForMessage);
+    }
   }
 
   const normalizedAccess = "accessCode" in workspaceAccess
@@ -205,7 +328,7 @@ export async function GET(request: Request) {
       workspace: {
         id: managerId,
         name: managerResult.data?.name || "Accounting workspace",
-        conversationId: sharedConversation.id,
+        conversationId: useClientMessages ? sharedClientConversationId : sharedConversation.id,
         publicWorkspaceId: normalizedAccess.publicWorkspaceId,
         accessCode: normalizedAccess.accessCode,
         qrCode: normalizedAccess.qrCode,
@@ -233,7 +356,9 @@ export async function GET(request: Request) {
           : baseName;
         const messageReadBy = readsByMessage.get(message.id) ?? [];
         const messageReadIds = readIdsByMessage.get(message.id) ?? [];
-        const isReadByReceiver = messageReadIds.some((userId) => userId !== message.sender_id);
+        const isReadByReceiver = useClientMessages
+          ? (message.sender_role === "manager" ? Boolean(message.client_read_at) : Boolean(message.manager_read_at))
+          : messageReadIds.some((readUserId) => readUserId !== message.sender_id);
         return {
           ...message,
           sender_name: senderName,

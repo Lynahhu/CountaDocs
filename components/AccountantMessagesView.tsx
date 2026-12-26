@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import type { FormEvent, ReactNode } from "react";
 
 export type AccountantConversationMessage = {
@@ -14,6 +15,8 @@ export type AccountantConversationMessage = {
   read_by_ids: string[];
   is_read?: boolean;
   pinned_at?: string | null;
+  reply_to_message_id?: string | null;
+  forwarded_from_message_id?: string | null;
   edited_at?: string | null;
 };
 
@@ -47,7 +50,7 @@ function ActionIcon({ name }: { name: "info" | "edit" | "reply" | "forward" | "p
     delete: <><path d="M4 7h16M9 7V4h6v3M7 7l1 13h8l1-13M10 11v5M14 11v5" /></>,
   };
   return (
-    <svg aria-hidden="true" fill="none" height="16" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" viewBox="0 0 24 24" width="16">
+    <svg aria-hidden="true" fill="none" height="15" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" viewBox="0 0 24 24" width="15">
       {paths[name]}
     </svg>
   );
@@ -60,6 +63,7 @@ export default function AccountantMessagesView({
   messages,
   onSend,
   onEditMessage,
+  onForwardMessage,
   onTogglePin,
   onDeleteMessage,
   messageDraft,
@@ -71,8 +75,9 @@ export default function AccountantMessagesView({
   currentRole?: "manager" | "accountant";
   managerName: string;
   messages: AccountantConversationMessage[];
-  onSend: (event: FormEvent<HTMLFormElement>) => void;
+  onSend: (event: FormEvent<HTMLFormElement>, options?: { replyToMessageId?: string | null }) => void;
   onEditMessage: (messageId: string, content: string) => Promise<void>;
+  onForwardMessage?: (message: AccountantConversationMessage) => Promise<void>;
   onTogglePin?: (messageId: string, pinned: boolean) => Promise<void>;
   onDeleteMessage?: (messageId: string) => Promise<void>;
   messageDraft: string;
@@ -82,6 +87,7 @@ export default function AccountantMessagesView({
 }) {
   const [search, setSearch] = useState("");
   const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
+  const [replyingToMessageId, setReplyingToMessageId] = useState<string | null>(null);
   const [openActionsId, setOpenActionsId] = useState<string | null>(null);
   const [openMessageInfoId, setOpenMessageInfoId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -89,60 +95,97 @@ export default function AccountantMessagesView({
   const actionsMenuRef = useRef<HTMLDivElement>(null);
   const [editedMessageIds, setEditedMessageIds] = useState<Set<string>>(() => new Set());
   const [editError, setEditError] = useState("");
+  const [toastMessage, setToastMessage] = useState("");
+  const [activePinnedMessageId, setActivePinnedMessageId] = useState<string | null>(null);
+  const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
+  const highlightTimerRef = useRef<number | null>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const historyRef = useRef<HTMLDivElement>(null);
+  const prevMessageCountRef = useRef(0);
   const lastMessage = messages[messages.length - 1];
   const managerInitials = managerName.trim().split(/\s+/).length > 1
     ? managerName.trim().split(/\s+/).map((part) => part[0]).join("").slice(0, 2).toUpperCase()
     : managerName.slice(0, 2).toUpperCase();
   const conversationMatches = `${managerName} ${workspaceName}`.toLowerCase().includes(search.trim().toLowerCase());
   const messageBeingEdited = messages.find((message) => message.id === editingMessageId) ?? null;
+  const replyingToMessage = messages.find((message) => message.id === replyingToMessageId) ?? null;
+
+  const pinnedMessages = messages
+    .filter((message): message is AccountantConversationMessage & { pinned_at: string } => Boolean(message.pinned_at))
+    .sort((a, b) => (Date.parse(a.pinned_at) - Date.parse(b.pinned_at)) || (Date.parse(a.created_at) - Date.parse(b.created_at)))
+    .slice(0, 3);
+  const selectedPinnedIndex = pinnedMessages.findIndex((message) => message.id === activePinnedMessageId);
+  const activePinnedIndex = selectedPinnedIndex >= 0 ? selectedPinnedIndex : 0;
+  const activePinnedMessage = pinnedMessages[activePinnedIndex] ?? null;
+  const openActionsMessage = messages.find((message) => message.id === openActionsId) ?? null;
+
+  useEffect(() => () => {
+    if (highlightTimerRef.current !== null) window.clearTimeout(highlightTimerRef.current);
+  }, []);
 
   useEffect(() => {
-    if (editingMessageId) composerRef.current?.focus();
-  }, [editingMessageId]);
+    if (editingMessageId || replyingToMessageId) composerRef.current?.focus();
+  }, [editingMessageId, replyingToMessageId]);
 
   useEffect(() => {
     if (!openActionsId) return;
-    const frame = window.requestAnimationFrame(() => {
+    const positionMenu = () => {
       const trigger = document.querySelector<HTMLElement>(`[data-message-actions-trigger="${openActionsId}"]`);
       const bubble = trigger?.closest(".message-bubble")?.getBoundingClientRect();
       const menu = actionsMenuRef.current;
       if (!bubble || !menu) return;
-      const width = menu.offsetWidth;
-      const height = menu.offsetHeight;
-      const sent = trigger?.closest(".message-row.sent");
+      const width = menu.offsetWidth || 172;
+      const height = menu.offsetHeight || 220;
+      const sent = Boolean(trigger?.closest(".message-row.sent"));
       const left = sent ? bubble.right - width : bubble.left;
+      const preferredTop = bubble.top - height + 1;
+      const top = preferredTop >= 8 ? preferredTop : Math.min(window.innerHeight - height - 8, bubble.bottom - 1);
       setActionsMenuPosition({
-        top: Math.max(8, bubble.top - height + 3),
+        top: Math.max(8, top),
         left: Math.max(8, Math.min(window.innerWidth - width - 8, left)),
       });
-    });
+    };
+    const frame = window.requestAnimationFrame(positionMenu);
     return () => window.cancelAnimationFrame(frame);
-  }, [openActionsId]);
+  }, [openActionsId, openMessageInfoId, confirmDeleteId]);
 
   useEffect(() => {
     if (!openActionsId) return;
-    const closeOnOutsidePointer = (event: PointerEvent) => {
-      const target = event.target as Node;
-      if (target instanceof Element
-        && (target.closest(".team-message-actions-menu") || target.closest(".message-actions-trigger"))) {
-        return;
-      }
+    const closeMenu = () => {
       setOpenActionsId(null);
+      setActionsMenuPosition(null);
       setOpenMessageInfoId(null);
       setConfirmDeleteId(null);
+    };
+    const closeOnOutsidePointer = (event: PointerEvent) => {
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+      if (actionsMenuRef.current?.contains(target)) return;
+      const trigger = target.closest<HTMLElement>("[data-message-actions-trigger]");
+      if (trigger?.dataset.messageActionsTrigger === openActionsId) return;
+      closeMenu();
+    };
+    const closeOnScroll = (event: Event) => {
+      if (event.target instanceof Node && actionsMenuRef.current?.contains(event.target)) return;
+      closeMenu();
     };
     const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      setOpenActionsId(null);
-      setOpenMessageInfoId(null);
-      setConfirmDeleteId(null);
+      if (event.key === "Escape") closeMenu();
     };
-    document.addEventListener("pointerdown", closeOnOutsidePointer);
+    document.addEventListener("pointerdown", closeOnOutsidePointer, true);
+    document.addEventListener("scroll", closeOnScroll, true);
+    window.addEventListener("scroll", closeOnScroll, true);
+    window.addEventListener("wheel", closeOnScroll, { capture: true, passive: true });
+    window.addEventListener("touchmove", closeOnScroll, { capture: true, passive: true });
+    window.addEventListener("resize", closeMenu);
     document.addEventListener("keydown", closeOnEscape);
     return () => {
-      document.removeEventListener("pointerdown", closeOnOutsidePointer);
+      document.removeEventListener("pointerdown", closeOnOutsidePointer, true);
+      document.removeEventListener("scroll", closeOnScroll, true);
+      window.removeEventListener("scroll", closeOnScroll, true);
+      window.removeEventListener("wheel", closeOnScroll, true);
+      window.removeEventListener("touchmove", closeOnScroll, true);
+      window.removeEventListener("resize", closeMenu);
       document.removeEventListener("keydown", closeOnEscape);
     };
   }, [openActionsId]);
@@ -150,11 +193,49 @@ export default function AccountantMessagesView({
   useEffect(() => {
     const history = historyRef.current;
     if (!history) return;
-    history.scrollTop = history.scrollHeight;
+    if (messages.length > prevMessageCountRef.current) {
+      history.scrollTop = history.scrollHeight;
+    }
+    prevMessageCountRef.current = messages.length;
   }, [messages.length]);
+
+  function showToast(label: string) {
+    setToastMessage(label);
+    window.setTimeout(() => setToastMessage((current) => (current === label ? "" : current)), 1800);
+  }
+
+  function jumpToMessage(messageId: string) {
+    const history = historyRef.current;
+    const target = document.getElementById(`team-message-${messageId}`);
+    if (!history || !target) return;
+    const historyBounds = history.getBoundingClientRect();
+    const targetBounds = target.getBoundingClientRect();
+    const targetTop = history.scrollTop
+      + targetBounds.top
+      - historyBounds.top
+      - (history.clientHeight - targetBounds.height) / 2;
+    history.scrollTo({ top: targetTop, behavior: "smooth" });
+    if (highlightTimerRef.current !== null) window.clearTimeout(highlightTimerRef.current);
+    setHighlightedMessageId(messageId);
+    highlightTimerRef.current = window.setTimeout(() => {
+      setHighlightedMessageId(null);
+      highlightTimerRef.current = null;
+    }, 1800);
+  }
+
+  function advancePinnedMessage() {
+    if (pinnedMessages.length === 0) return;
+    const nextIndex = pinnedMessages.length === 1
+      ? activePinnedIndex
+      : (activePinnedIndex + 1) % pinnedMessages.length;
+    const nextMessage = pinnedMessages[nextIndex];
+    setActivePinnedMessageId(nextMessage.id);
+    jumpToMessage(nextMessage.id);
+  }
 
   function startEditingMessage(message: AccountantConversationMessage) {
     setEditingMessageId(message.id);
+    setReplyingToMessageId(null);
     setEditError("");
     onMessageDraftChange(message.content);
   }
@@ -170,7 +251,9 @@ export default function AccountantMessagesView({
     const content = messageDraft.trim();
     if (!content || sending) return;
     if (!editingMessageId) {
-      onSend(event);
+      const replyId = replyingToMessageId;
+      setReplyingToMessageId(null);
+      onSend(event, { replyToMessageId: replyId });
       return;
     }
 
@@ -214,19 +297,36 @@ export default function AccountantMessagesView({
       <section aria-label={managerName} className="messages-chat">
         <header className="messages-chat-header">
           <span className="messages-avatar avatar-teal">{managerInitials}</span>
-          <div><strong>{managerName}</strong></div>
+          <div><strong>{managerName}</strong><span>{workspaceName}</span></div>
         </header>
+        {activePinnedMessage && (
+          <button
+            aria-label={`${pinnedMessages.length > 1 ? "Next pinned message" : "Jump to pinned message"}: ${activePinnedMessage.content}`}
+            className="messages-pinned-banner"
+            onClick={advancePinnedMessage}
+            title={activePinnedMessage.content}
+            type="button"
+          >
+            {pinnedMessages.length > 1 && (
+              <span aria-hidden="true" className="messages-pinned-indicator">
+                {pinnedMessages.map((pinnedItem, index) => (
+                  <i
+                    className={`available${index === activePinnedIndex ? " current" : ""}`}
+                    key={pinnedItem.id}
+                  />
+                ))}
+              </span>
+            )}
+            <span aria-hidden="true" className="messages-pinned-pin">
+              <ActionIcon name="pin" />
+            </span>
+            <span className="messages-pinned-preview-text">{activePinnedMessage.content}</span>
+            <span aria-hidden="true" className="messages-pinned-arrow">
+              <svg aria-hidden="true" fill="none" height="16" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" viewBox="0 0 24 24" width="16"><path d="m7 10 5 5 5-5" /></svg>
+            </span>
+          </button>
+        )}
         <div aria-live="polite" className="messages-chat-history" ref={historyRef}>
-          {messages.some((message) => message.pinned_at) && (
-            <div className="shared-pinned-strip" aria-label="Pinned messages">
-              {messages.filter((message) => message.pinned_at).sort((a, b) => Date.parse(a.pinned_at ?? "") - Date.parse(b.pinned_at ?? "")).slice(0, 3).map((message) => (
-                <button key={message.id} onClick={() => document.getElementById(`team-message-${message.id}`)?.scrollIntoView({ behavior: "smooth", block: "center" })} type="button">
-                  <span>PINNED</span>
-                  <strong>{message.content}</strong>
-                </button>
-              ))}
-            </div>
-          )}
           {messages.length > 0 ? messages.map((message) => {
             const isOwnMessage = message.sender_role
               ? currentRole === "accountant"
@@ -236,11 +336,18 @@ export default function AccountantMessagesView({
             const readBy = message.read_by.filter((name) => name !== message.sender_name);
             const isMessageRead = typeof message.is_read === "boolean" ? message.is_read : readBy.length > 0;
             const showBlueReceipt = isOwnMessage ? isMessageRead : true;
+            const replyTarget = message.reply_to_message_id
+              ? messages.find((candidate) => candidate.id === message.reply_to_message_id)
+              : null;
             return (
-              <article className={`message-row${isOwnMessage ? " sent" : " received"}${editingMessageId === message.id ? " message-editing" : ""}`} id={`team-message-${message.id}`} key={message.id}>
+              <article
+                className={`message-row${isOwnMessage ? " sent" : " received"}${message.pinned_at ? " pinned" : ""}${highlightedMessageId === message.id ? " message-pin-highlighted" : ""}${editingMessageId === message.id ? " message-editing" : ""}`}
+                id={`team-message-${message.id}`}
+                key={message.id}
+              >
                 <div className={`message-bubble-wrap${isOwnMessage ? " sent" : ""}`}>
                   {message.pinned_at && <span className="shared-message-pinned-label">Pinned</span>}
-                  <div className={`message-bubble${isOwnMessage ? " sent" : " received"}${editingMessageId === message.id ? " actions-visible" : ""}`}>
+                  <div className={`message-bubble${isOwnMessage ? " sent" : " received"}${message.pinned_at ? " pinned" : ""}${editingMessageId === message.id || openActionsId === message.id ? " actions-visible" : ""}`}>
                     {editingMessageId !== message.id && (
                       <button
                         aria-expanded={openActionsId === message.id}
@@ -248,78 +355,34 @@ export default function AccountantMessagesView({
                         aria-label="Message actions"
                         className="message-actions-trigger"
                         data-message-actions-trigger={message.id}
-                        onClick={(event) => {
-                          const bubbleRect = event.currentTarget.closest(".message-bubble")?.getBoundingClientRect();
-                          if (!bubbleRect) return;
-                          const menuWidth = 145;
-                          const left = isOwnMessage ? bubbleRect.right - menuWidth : bubbleRect.left;
-                          const nextOpen = openActionsId === message.id ? null : message.id;
-                          setActionsMenuPosition(nextOpen ? { top: Math.max(8, bubbleRect.top - 227), left: Math.max(8, Math.min(window.innerWidth - menuWidth - 8, left)) } : null);
-                          setOpenActionsId(nextOpen);
+                        onClick={() => {
+                          setConfirmDeleteId(null);
+                          setOpenMessageInfoId(null);
+                          setOpenActionsId((current) => current === message.id ? null : message.id);
                         }}
                         type="button"
                       >
                         <svg aria-hidden="true" fill="none" height="14" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" viewBox="0 0 24 24" width="14"><path d="m7 10 5 5 5-5" /></svg>
                       </button>
                     )}
-                    {openActionsId === message.id && (
-                      <div
-                        className="team-message-actions-menu"
-                        role="menu"
-                        ref={actionsMenuRef}
-                        style={{
-                          top: actionsMenuPosition?.top ?? 8,
-                          left: actionsMenuPosition?.left ?? 8,
-                          visibility: actionsMenuPosition ? "visible" : "hidden",
-                        }}
-                      >
-                        <button onClick={() => setOpenMessageInfoId((current) => current === message.id ? null : message.id)} role="menuitem" type="button">
-                          <ActionIcon name="info" />
-                          <span>Message info</span>
-                        </button>
-                        {openMessageInfoId === message.id && (
-                          <div className="message-info-details">
-                            <span>Sent at <time dateTime={message.created_at}>{new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(new Date(message.created_at))}</time></span>
-                            <span>Status <time>{isMessageRead ? "Read" : "Delivered"}</time></span>
-                          </div>
-                        )}
-                        {isOwnMessage && (
-                          <button onClick={() => { startEditingMessage(message); setOpenActionsId(null); }} role="menuitem" type="button"><ActionIcon name="edit" /><span>Edit</span></button>
-                        )}
-                        <button onClick={() => { onMessageDraftChange(`Reply: ${message.content}\n`); setOpenActionsId(null); composerRef.current?.focus(); }} role="menuitem" type="button"><ActionIcon name="reply" /><span>Reply</span></button>
-                        <button onClick={() => { onMessageDraftChange(`Forwarded: ${message.content}\n`); setOpenActionsId(null); composerRef.current?.focus(); }} role="menuitem" type="button"><ActionIcon name="forward" /><span>Forward</span></button>
-                        <button onClick={() => {
-                          void onTogglePin?.(message.id, !message.pinned_at);
-                          setOpenActionsId(null);
-                        }} role="menuitem" type="button"><ActionIcon name="pin" /><span>{message.pinned_at ? "Unpin" : "Pin"}</span></button>
-                        <button onClick={async () => {
-                          try {
-                            await navigator.clipboard.writeText(message.content);
-                          } finally {
-                            setOpenActionsId(null);
-                          }
-                        }} role="menuitem" type="button"><ActionIcon name="copy" /><span>Copy</span></button>
-                        {isOwnMessage && (
-                          confirmDeleteId === message.id ? (
-                            <div className="team-message-delete-confirm" role="group">
-                              <span>Delete this message?</span>
-                              <button onClick={() => setConfirmDeleteId(null)} type="button">Cancel</button>
-                              <button className="danger" onClick={() => {
-                                void onDeleteMessage?.(message.id);
-                                setConfirmDeleteId(null);
-                                setOpenActionsId(null);
-                              }} type="button">Delete</button>
-                            </div>
-                          ) : (
-                            <button className="danger" onClick={() => setConfirmDeleteId(message.id)} role="menuitem" type="button"><ActionIcon name="delete" /><span>Delete</span></button>
-                          )
-                        )}
-                      </div>
-                    )}
                     <div className="message-bubble-content">
+                      {message.reply_to_message_id && (
+                        <div className="message-reply-quote">
+                          <strong>Reply</strong>
+                          <span>{replyTarget?.content ?? "Original message unavailable"}</span>
+                        </div>
+                      )}
+                      {message.forwarded_from_message_id && (
+                        <span className="message-forwarded-label"><ActionIcon name="forward" />Forwarded message</span>
+                      )}
                       <div className="message-bubble-text">
                         <p>{message.content}</p>
                         <span className="message-bubble-footer">
+                          {message.pinned_at && (
+                            <span aria-hidden="true" className="message-pinned-indicator">
+                              <svg aria-hidden="true" fill="none" height={11} stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" viewBox="0 0 24 24" width={11}><path d="M12 17v5M8 3h8l-1 7 3 3H6l3-3-1-7Z" /></svg>
+                            </span>
+                          )}
                           <time dateTime={message.created_at}>{new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(message.created_at))}</time>
                           {(message.edited_at || editedMessageIds.has(message.id)) && <small className="message-edited-label">(edited)</small>}
                           <span aria-label={showBlueReceipt ? "Read" : "Sent"} aria-hidden="true" className={`message-read-receipt${showBlueReceipt ? " read" : ""}`}>
@@ -337,6 +400,143 @@ export default function AccountantMessagesView({
             );
           }) : <p className="messages-chat-empty">No messages yet. Send the first message.</p>}
         </div>
+        {openActionsMessage && typeof document !== "undefined" && (() => {
+          const isOwnOpenMessage = openActionsMessage.sender_role
+            ? currentRole === "accountant"
+              ? openActionsMessage.sender_role !== "manager" && (openActionsMessage.sender_id === currentUserId || openActionsMessage.sender_role === "accountant")
+              : openActionsMessage.sender_id === currentUserId && openActionsMessage.sender_role === currentRole
+            : openActionsMessage.sender_id === currentUserId;
+          const openReadBy = openActionsMessage.read_by.filter((name) => name !== openActionsMessage.sender_name);
+          const isOpenMessageRead = typeof openActionsMessage.is_read === "boolean"
+            ? openActionsMessage.is_read
+            : openReadBy.length > 0;
+          const infoTimeLabel = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(openActionsMessage.created_at));
+          const infoDateLabel = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" }).format(new Date(openActionsMessage.created_at));
+          return createPortal(
+            <div
+              className="team-message-actions-menu"
+              ref={actionsMenuRef}
+              role="menu"
+              style={{
+                top: actionsMenuPosition?.top ?? 8,
+                left: actionsMenuPosition?.left ?? 8,
+                visibility: actionsMenuPosition ? "visible" : "hidden",
+              }}
+            >
+              <button onClick={() => setOpenMessageInfoId((current) => current === openActionsMessage.id ? null : openActionsMessage.id)} role="menuitem" type="button">
+                <ActionIcon name="info" />
+                <span>Message info</span>
+              </button>
+              {openMessageInfoId === openActionsMessage.id && (
+                <div className="message-info-details">
+                  <div className="message-info-datetime">
+                    <time className="message-info-date" dateTime={openActionsMessage.created_at}>{infoDateLabel}</time>
+                    <time className="message-info-time" dateTime={openActionsMessage.created_at}>{infoTimeLabel}</time>
+                  </div>
+                  <div className={`message-info-status${isOpenMessageRead ? " read" : ""}`}>
+                    <span aria-hidden="true" className={`message-read-receipt${isOpenMessageRead ? " read" : ""}`}>
+                      <svg aria-hidden="true" fill="none" height={11} viewBox="0 0 16 11" width={16}>
+                        <path d="M1.5 6.2 4.3 9 10.2 2" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.6" />
+                        <path d="M6.2 7.5 7.8 9 14.5 2" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.6" />
+                      </svg>
+                    </span>
+                    <span>{isOpenMessageRead ? "Read" : "Not read yet"}</span>
+                  </div>
+                </div>
+              )}
+              <button
+                onClick={() => {
+                  setReplyingToMessageId(openActionsMessage.id);
+                  setEditingMessageId(null);
+                  setOpenActionsId(null);
+                  composerRef.current?.focus();
+                }}
+                role="menuitem"
+                type="button"
+              >
+                <ActionIcon name="reply" /><span>Reply</span>
+              </button>
+              {isOwnOpenMessage && (
+                <button onClick={() => { startEditingMessage(openActionsMessage); setOpenActionsId(null); }} role="menuitem" type="button">
+                  <ActionIcon name="edit" /><span>Edit</span>
+                </button>
+              )}
+              <button
+                onClick={() => {
+                  setOpenActionsId(null);
+                  if (onForwardMessage) {
+                    void onForwardMessage(openActionsMessage).then(() => showToast("Forwarded"));
+                  } else {
+                    onMessageDraftChange(openActionsMessage.content);
+                    composerRef.current?.focus();
+                  }
+                }}
+                role="menuitem"
+                type="button"
+              >
+                <ActionIcon name="forward" /><span>Forward</span>
+              </button>
+              <button
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(openActionsMessage.content);
+                    showToast("Copied");
+                  } finally {
+                    setOpenActionsId(null);
+                  }
+                }}
+                role="menuitem"
+                type="button"
+              >
+                <ActionIcon name="copy" /><span>Copy</span>
+              </button>
+              <button
+                onClick={() => {
+                  const nextPinned = !openActionsMessage.pinned_at;
+                  setOpenActionsId(null);
+                  if (nextPinned) setActivePinnedMessageId(openActionsMessage.id);
+                  void onTogglePin?.(openActionsMessage.id, nextPinned).then(() => {
+                    showToast(nextPinned ? "Pinned" : "Unpinned");
+                  });
+                }}
+                role="menuitem"
+                type="button"
+              >
+                <ActionIcon name="pin" /><span>{openActionsMessage.pinned_at ? "Unpin" : "Pin"}</span>
+              </button>
+              {isOwnOpenMessage && (
+                confirmDeleteId === openActionsMessage.id ? (
+                  <div className="team-message-delete-confirm" role="group">
+                    <span>Delete this message?</span>
+                    <button onClick={() => setConfirmDeleteId(null)} type="button">Cancel</button>
+                    <button
+                      className="danger"
+                      onClick={() => {
+                        void onDeleteMessage?.(openActionsMessage.id);
+                        setConfirmDeleteId(null);
+                        setOpenActionsId(null);
+                      }}
+                      type="button"
+                    >
+                      Delete
+                    </button>
+                  </div>
+                ) : (
+                  <button className="danger" onClick={() => setConfirmDeleteId(openActionsMessage.id)} role="menuitem" type="button">
+                    <ActionIcon name="delete" /><span>Delete</span>
+                  </button>
+                )
+              )}
+            </div>,
+            document.body,
+          );
+        })()}
+        {replyingToMessage && (
+          <div className="message-reply-preview">
+            <span><strong>Replying to</strong><span>{replyingToMessage.content}</span></span>
+            <button aria-label="Close" onClick={() => setReplyingToMessageId(null)} type="button">×</button>
+          </div>
+        )}
         {messageBeingEdited && (
           <div className="message-editing-bar" role="status">
             <strong>Editing message</strong>
@@ -356,7 +556,10 @@ export default function AccountantMessagesView({
                 event.currentTarget.form?.requestSubmit();
                 return;
               }
-              if (event.key === "Escape" && editingMessageId) cancelEditingMessage();
+              if (event.key === "Escape") {
+                if (editingMessageId) cancelEditingMessage();
+                else if (replyingToMessageId) setReplyingToMessageId(null);
+              }
             }}
             placeholder={editingMessageId ? "Edit message..." : "Write a message..."}
             ref={composerRef}
@@ -370,6 +573,7 @@ export default function AccountantMessagesView({
           </button>
         </form>
       </section>
+      {toastMessage && <div className="messages-toast" role="status">{toastMessage}</div>}
     </section>
   );
 }

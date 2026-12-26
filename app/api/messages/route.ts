@@ -280,17 +280,119 @@ export async function PATCH(request: Request) {
     .abortSignal(AbortSignal.timeout(messageDatabaseTimeoutMs));
   if (pinError) {
     if (pinError.code === "23514") {
-      return errorResponse(pinError.message, 409);
+      return errorResponse("PIN_LIMIT_REACHED", 409, { message: pinError.message, code: "PIN_LIMIT_REACHED" });
     }
     if (pinError.code === "P0002") {
       return errorResponse("That message is not available in this conversation.", 404);
     }
     if (isMissingSystemEventSchema(pinError)) {
-      return errorResponse(
-        "Persistent pin notifications are not installed. Apply Supabase migration 20261212000000_pinned_message_system_events.sql.",
-        503,
-        { message: pinError.message, ...(pinError.code ? { code: pinError.code } : {}) },
-      );
+      const { data: currentMsg, error: msgFetchError } = await adminClient
+        .from("client_messages")
+        .select("id, pinned_at")
+        .eq("id", message.id)
+        .eq("conversation_id", conversation.id)
+        .abortSignal(AbortSignal.timeout(messageDatabaseTimeoutMs))
+        .maybeSingle();
+      if (msgFetchError) {
+        return errorResponse("Could not load the message pin state.", 500, {
+          message: msgFetchError.message,
+          ...(msgFetchError.code ? { code: msgFetchError.code } : {}),
+        });
+      }
+      if (!currentMsg) {
+        return errorResponse("That message is not available in this conversation.", 404);
+      }
+
+      if (!pinned) {
+        const { data: unpinnedRow, error: unpinErr } = await adminClient
+          .from("client_messages")
+          .update({ pinned_at: null })
+          .eq("id", message.id)
+          .eq("conversation_id", conversation.id)
+          .select("id, pinned_at")
+          .maybeSingle();
+        if (unpinErr) {
+          return errorResponse("Could not unpin the message.", 500, {
+            message: unpinErr.message,
+            ...(unpinErr.code ? { code: unpinErr.code } : {}),
+          });
+        }
+        return Response.json({
+          data: { id: message.id, pinned_at: unpinnedRow?.pinned_at ?? null },
+          replaced_message_id: null,
+          system_event: null,
+          error: null,
+        });
+      }
+
+      if (currentMsg.pinned_at) {
+        return Response.json({
+          data: { id: message.id, pinned_at: currentMsg.pinned_at },
+          replaced_message_id: null,
+          system_event: null,
+          error: null,
+        });
+      }
+
+      const { data: existingPins, error: countErr } = await adminClient
+        .from("client_messages")
+        .select("id, pinned_at")
+        .eq("conversation_id", conversation.id)
+        .not("pinned_at", "is", null)
+        .order("pinned_at", { ascending: true })
+        .limit(4);
+      if (countErr) {
+        return errorResponse("Could not verify pinned messages count.", 500, {
+          message: countErr.message,
+          ...(countErr.code ? { code: countErr.code } : {}),
+        });
+      }
+
+      let replacedMessageId: string | null = null;
+      if ((existingPins?.length ?? 0) >= 3) {
+        if (!replaceOldest) {
+          return errorResponse("PIN_LIMIT_REACHED", 409, {
+            message: "A conversation can have at most 3 pinned messages.",
+            code: "PIN_LIMIT_REACHED",
+          });
+        }
+        const oldest = existingPins![0];
+        if (oldest) {
+          const { error: clearErr } = await adminClient
+            .from("client_messages")
+            .update({ pinned_at: null })
+            .eq("id", oldest.id)
+            .eq("conversation_id", conversation.id);
+          if (clearErr) {
+            return errorResponse("Could not replace the oldest pinned message.", 500, {
+              message: clearErr.message,
+              ...(clearErr.code ? { code: clearErr.code } : {}),
+            });
+          }
+          replacedMessageId = oldest.id;
+        }
+      }
+
+      const pinnedAt = new Date().toISOString();
+      const { data: pinnedRow, error: setPinErr } = await adminClient
+        .from("client_messages")
+        .update({ pinned_at: pinnedAt })
+        .eq("id", message.id)
+        .eq("conversation_id", conversation.id)
+        .select("id, pinned_at")
+        .maybeSingle();
+      if (setPinErr) {
+        return errorResponse("Could not pin this message.", 500, {
+          message: setPinErr.message,
+          ...(setPinErr.code ? { code: setPinErr.code } : {}),
+        });
+      }
+      return Response.json({
+        data: { id: message.id, pinned_at: pinnedRow?.pinned_at ?? pinnedAt },
+        replaced_message_id: replacedMessageId,
+        system_event: null,
+        error: null,
+      });
     }
     return errorResponse("Could not update the message pin and conversation event.", 500, {
       message: pinError.message,

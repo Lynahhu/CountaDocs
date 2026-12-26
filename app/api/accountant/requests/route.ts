@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { getRequestAuthContext } from "@/lib/manager-auth-server";
 import {
+  getConnectedAccountantWorkspaceAccess,
   getOrCreateAccountantWorkspaceAccess,
   isMissingColumnError,
 } from "@/lib/workspace-access-server";
@@ -285,7 +286,7 @@ async function loadAccountantRequests(request: Request) {
       .eq("accountant_id", user.id)
       .order("created_at", { ascending: false })
       .limit(200),
-    getOrCreateAccountantWorkspaceAccess(adminClient, user.id),
+    getConnectedAccountantWorkspaceAccess(adminClient, workspaceManagerId),
   ]);
 
   if (managerResult.error) return databaseErrorResponse("load workspace info for", managerResult.error);

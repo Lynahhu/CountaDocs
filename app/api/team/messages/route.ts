@@ -1,6 +1,11 @@
 import { after } from "next/server";
 import { checkRateLimit } from "@/lib/rate-limit";
-import { getWorkspaceTeamContext } from "@/lib/workspace-team-server";
+import {
+  ensureClientConversationId,
+  findMatchingClientsForAccountant,
+  getWorkspaceTeamContext,
+} from "@/lib/workspace-team-server";
+import { isMissingColumnError } from "@/lib/workspace-access-server";
 import { sendWorkspacePushNotifications } from "@/lib/workspace-push";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -45,6 +50,114 @@ export async function POST(request: Request) {
   const senderName = user.id === managerId && role === "accountant"
     ? `${baseName} (Accountant)`
     : baseName;
+
+  if (role === "accountant") {
+    let matchedClients: Awaited<ReturnType<typeof findMatchingClientsForAccountant>> = [];
+    try {
+      matchedClients = await findMatchingClientsForAccountant(
+        adminClient,
+        managerId,
+        user.email,
+        user.email_confirmed_at,
+      );
+    } catch (matchError: unknown) {
+      return databaseErrorResponse("match client conversation", matchError as { code?: string; message: string });
+    }
+
+    if (matchedClients.length > 0) {
+      const requestedClientId = isRecord(payload) && (typeof payload.clientId === "string" || typeof payload.clientId === "number")
+        ? String(payload.clientId)
+        : "";
+      let targetClient = matchedClients.find((client) => String(client.id) === requestedClientId);
+      if (!targetClient) {
+        const matchedClientIds = matchedClients.map((client) => client.id);
+        const { data: recentConversation } = await adminClient
+          .from("conversations")
+          .select("client_id")
+          .eq("manager_id", managerId)
+          .in("client_id", matchedClientIds)
+          .order("updated_at", { ascending: false })
+          .limit(1)
+          .maybeSingle();
+        targetClient = matchedClients.find((client) => String(client.id) === String(recentConversation?.client_id))
+          ?? matchedClients[0];
+      }
+
+      let conversationId = "";
+      try {
+        conversationId = await ensureClientConversationId(adminClient, managerId, targetClient.id);
+      } catch (convError: unknown) {
+        return databaseErrorResponse("ensure client conversation", convError as { code?: string; message: string });
+      }
+
+      const replyToMessageId = isRecord(payload) && typeof payload.replyToMessageId === "string"
+        && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(payload.replyToMessageId)
+        ? payload.replyToMessageId
+        : undefined;
+      const forwardedFromMessageId = isRecord(payload) && typeof payload.forwardedFromMessageId === "string"
+        && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(payload.forwardedFromMessageId)
+        ? payload.forwardedFromMessageId
+        : undefined;
+
+      const clientInsert: Record<string, unknown> = {
+        conversation_id: conversationId,
+        client_id: targetClient.id,
+        sender_id: user.id,
+        sender_role: "client",
+        sender_type: "client",
+        body: content,
+        content,
+        ...(replyToMessageId ? { reply_to_message_id: replyToMessageId } : {}),
+        ...(forwardedFromMessageId ? { forwarded_from_message_id: forwardedFromMessageId } : {}),
+      };
+
+      let insertClientResult = await adminClient
+        .from("client_messages")
+        .insert(clientInsert)
+        .select("id, conversation_id, client_id, sender_id, sender_role, body, content, created_at, pinned_at, reply_to_message_id, forwarded_from_message_id")
+        .single();
+      if (insertClientResult.error && isMissingColumnError(insertClientResult.error)) {
+        insertClientResult = await adminClient
+          .from("client_messages")
+          .insert({
+            conversation_id: conversationId,
+            client_id: targetClient.id,
+            sender_id: user.id,
+            sender_role: "client",
+            sender_type: "client",
+            body: content,
+            content,
+          })
+          .select("id, conversation_id, client_id, sender_id, sender_role, body, content, created_at")
+          .single() as typeof insertClientResult;
+      }
+      if (insertClientResult.error) return databaseErrorResponse("send", insertClientResult.error);
+      const insertedClientMessage = insertClientResult.data;
+      if (!insertedClientMessage) {
+        return Response.json({ error: "The database did not confirm the message." }, { status: 502 });
+      }
+
+      return Response.json({
+        data: {
+          id: insertedClientMessage.id,
+          conversation_id: insertedClientMessage.conversation_id,
+          manager_id: managerId,
+          client_id: insertedClientMessage.client_id,
+          sender_id: insertedClientMessage.sender_id,
+          sender_role: "accountant",
+          content: insertedClientMessage.body ?? insertedClientMessage.content ?? content,
+          created_at: insertedClientMessage.created_at,
+          pinned_at: insertedClientMessage.pinned_at ?? null,
+          reply_to_message_id: insertedClientMessage.reply_to_message_id ?? null,
+          forwarded_from_message_id: insertedClientMessage.forwarded_from_message_id ?? null,
+          sender_name: senderName,
+          read_by: [],
+          read_by_ids: [],
+          is_read: false,
+        },
+      }, { status: 201, headers: { "Cache-Control": "no-store" } });
+    }
+  }
 
   const { data: existingConversation, error: conversationError } = await adminClient
     .from("workspace_conversations")
@@ -122,7 +235,7 @@ export async function PUT(request: Request) {
   const authResult = await getWorkspaceTeamContext(request);
   if ("response" in authResult) return authResult.response;
 
-  const { adminClient, managerId, user } = authResult.context;
+  const { adminClient, managerId, user, role } = authResult.context;
   const rate = checkRateLimit("workspace-message-edit", user.id, 30, 60 * 60 * 1000);
   if (!rate.allowed) {
     return Response.json(
@@ -146,6 +259,39 @@ export async function PUT(request: Request) {
     return Response.json({ error: "Message must contain between 1 and 4,000 characters." }, { status: 400 });
   }
 
+  if (role === "accountant") {
+    let matchedClients: Awaited<ReturnType<typeof findMatchingClientsForAccountant>> = [];
+    try {
+      matchedClients = await findMatchingClientsForAccountant(
+        adminClient,
+        managerId,
+        user.email,
+        user.email_confirmed_at,
+      );
+    } catch (matchError: unknown) {
+      return databaseErrorResponse("match client conversation", matchError as { code?: string; message: string });
+    }
+    if (matchedClients.length > 0) {
+      const matchedClientIds = matchedClients.map((client) => client.id);
+      const { data: updatedClientMsg, error: clientUpdateError } = await adminClient
+        .from("client_messages")
+        .update({ body: content, content })
+        .eq("id", messageId)
+        .in("client_id", matchedClientIds)
+        .eq("sender_id", user.id)
+        .neq("sender_role", "manager")
+        .select("id, body, content")
+        .maybeSingle();
+      if (clientUpdateError) return databaseErrorResponse("update", clientUpdateError);
+      if (updatedClientMsg) {
+        return Response.json({
+          data: { id: updatedClientMsg.id, content: updatedClientMsg.body ?? updatedClientMsg.content ?? content },
+        }, { headers: { "Cache-Control": "no-store" } });
+      }
+      return Response.json({ error: "That message is unavailable or you cannot edit it." }, { status: 404 });
+    }
+  }
+
   const { data, error } = await adminClient
     .from("workspace_messages")
     .update({ content })
@@ -164,14 +310,84 @@ export async function PATCH(request: Request) {
   const authResult = await getWorkspaceTeamContext(request);
   if ("response" in authResult) return authResult.response;
 
-  const { adminClient, managerId, user } = authResult.context;
+  const { adminClient, managerId, user, role } = authResult.context;
   let payload: unknown = {};
   try {
     payload = await request.json();
   } catch {
     payload = {};
   }
+
+  const matchedClients = role === "accountant"
+    ? await findMatchingClientsForAccountant(adminClient, managerId, user.email, user.email_confirmed_at).catch(() => [])
+    : [];
+
   if (isRecord(payload) && payload.action === "toggle-pin" && typeof payload.messageId === "string" && typeof payload.pinned === "boolean") {
+    if (role === "accountant" && matchedClients.length > 0) {
+      const matchedClientIds = matchedClients.map((client) => client.id);
+      const { data: msgRow, error: msgError } = await adminClient
+        .from("client_messages")
+        .select("id, conversation_id, pinned_at")
+        .eq("id", payload.messageId)
+        .in("client_id", matchedClientIds)
+        .maybeSingle();
+      if (msgError) return databaseErrorResponse("verify pin", msgError);
+      if (!msgRow) return Response.json({ error: "That message is unavailable." }, { status: 404 });
+
+      if (!payload.pinned) {
+        const { data, error } = await adminClient
+          .from("client_messages")
+          .update({ pinned_at: null })
+          .eq("id", msgRow.id)
+          .eq("conversation_id", msgRow.conversation_id)
+          .select("pinned_at")
+          .maybeSingle();
+        if (error) return databaseErrorResponse("unpin", error);
+        return Response.json({ data: { pinned_at: data?.pinned_at ?? null, replaced_message_id: null } }, { headers: { "Cache-Control": "no-store" } });
+      }
+
+      if (msgRow.pinned_at) {
+        return Response.json({ data: { pinned_at: msgRow.pinned_at, replaced_message_id: null } }, { headers: { "Cache-Control": "no-store" } });
+      }
+
+      const { data: existingPins, error: pinsErr } = await adminClient
+        .from("client_messages")
+        .select("id, pinned_at")
+        .eq("conversation_id", msgRow.conversation_id)
+        .not("pinned_at", "is", null)
+        .order("pinned_at", { ascending: true })
+        .limit(4);
+      if (pinsErr) return databaseErrorResponse("count pins", pinsErr);
+
+      let replacedMessageId: string | null = null;
+      if ((existingPins?.length ?? 0) >= 3) {
+        if (payload.replaceOldest !== true) {
+          return Response.json({ error: "PIN_LIMIT_REACHED", code: "PIN_LIMIT_REACHED" }, { status: 409 });
+        }
+        const oldest = existingPins![0];
+        if (oldest) {
+          const { error: clearErr } = await adminClient
+            .from("client_messages")
+            .update({ pinned_at: null })
+            .eq("id", oldest.id)
+            .eq("conversation_id", msgRow.conversation_id);
+          if (clearErr) return databaseErrorResponse("replace oldest pin", clearErr);
+          replacedMessageId = oldest.id;
+        }
+      }
+
+      const pinnedAt = new Date().toISOString();
+      const { data, error } = await adminClient
+        .from("client_messages")
+        .update({ pinned_at: pinnedAt })
+        .eq("id", msgRow.id)
+        .eq("conversation_id", msgRow.conversation_id)
+        .select("pinned_at")
+        .maybeSingle();
+      if (error) return databaseErrorResponse("pin", error);
+      return Response.json({ data: { pinned_at: data?.pinned_at ?? pinnedAt, replaced_message_id: replacedMessageId } }, { headers: { "Cache-Control": "no-store" } });
+    }
+
     const rpcResult = await adminClient.rpc("toggle_workspace_message_pin", {
       p_message_id: payload.messageId,
       p_pinned: payload.pinned,
@@ -251,21 +467,34 @@ export async function PATCH(request: Request) {
   }
   let totalReadCount = 0;
 
-  const { data: messages, error: messagesError } = await adminClient
-    .from("workspace_messages")
-    .select("id")
-    .eq("manager_id", managerId)
-    .neq("sender_id", user.id)
-    .limit(500);
-  if (messagesError) return databaseErrorResponse("load unread", messagesError);
-  if (messages?.length) {
-    const readRows = messages.map((message) => ({ message_id: message.id, user_id: user.id }));
-    const { data, error } = await adminClient
-      .from("workspace_message_reads")
-      .upsert(readRows, { onConflict: "message_id,user_id", ignoreDuplicates: true })
-      .select("message_id");
-    if (error) return databaseErrorResponse("mark", error);
-    totalReadCount += data?.length ?? 0;
+  if (role === "accountant" && matchedClients.length > 0) {
+    const matchedClientIds = matchedClients.map((client) => client.id);
+    const { data: updatedClientReads, error: clientReadError } = await adminClient
+      .from("client_messages")
+      .update({ client_read_at: new Date().toISOString() })
+      .in("client_id", matchedClientIds)
+      .eq("sender_role", "manager")
+      .is("client_read_at", null)
+      .select("id");
+    if (clientReadError) return databaseErrorResponse("mark", clientReadError);
+    totalReadCount += updatedClientReads?.length ?? 0;
+  } else {
+    const { data: messages, error: messagesError } = await adminClient
+      .from("workspace_messages")
+      .select("id")
+      .eq("manager_id", managerId)
+      .or(`sender_id.neq.${user.id},sender_role.neq.${role}`)
+      .limit(500);
+    if (messagesError) return databaseErrorResponse("load unread", messagesError);
+    if (messages?.length) {
+      const readRows = messages.map((message) => ({ message_id: message.id, user_id: user.id }));
+      const { data, error } = await adminClient
+        .from("workspace_message_reads")
+        .upsert(readRows, { onConflict: "message_id,user_id", ignoreDuplicates: true })
+        .select("message_id");
+      if (error) return databaseErrorResponse("mark", error);
+      totalReadCount += data?.length ?? 0;
+    }
   }
 
   return Response.json({ data: { readCount: totalReadCount } });
@@ -275,7 +504,7 @@ export async function DELETE(request: Request) {
   const authResult = await getWorkspaceTeamContext(request);
   if ("response" in authResult) return authResult.response;
 
-  const { adminClient, managerId, user } = authResult.context;
+  const { adminClient, managerId, user, role } = authResult.context;
   let payload: unknown;
   try {
     payload = await request.json();
@@ -285,6 +514,32 @@ export async function DELETE(request: Request) {
   const messageId = isRecord(payload) && typeof payload.messageId === "string" ? payload.messageId : "";
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(messageId)) {
     return Response.json({ error: "A valid message ID is required." }, { status: 400 });
+  }
+
+  if (role === "accountant") {
+    const matchedClients = await findMatchingClientsForAccountant(
+      adminClient,
+      managerId,
+      user.email,
+      user.email_confirmed_at,
+    ).catch(() => []);
+    if (matchedClients.length > 0) {
+      const matchedClientIds = matchedClients.map((client) => client.id);
+      const { data: deletedClientMsg, error: clientDeleteErr } = await adminClient
+        .from("client_messages")
+        .delete()
+        .eq("id", messageId)
+        .in("client_id", matchedClientIds)
+        .eq("sender_id", user.id)
+        .neq("sender_role", "manager")
+        .select("id")
+        .maybeSingle();
+      if (clientDeleteErr) return databaseErrorResponse("delete", clientDeleteErr);
+      if (deletedClientMsg) {
+        return Response.json({ data: deletedClientMsg }, { headers: { "Cache-Control": "no-store" } });
+      }
+      return Response.json({ error: "That message is unavailable or you cannot delete it." }, { status: 404 });
+    }
   }
 
   const { data, error } = await adminClient

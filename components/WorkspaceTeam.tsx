@@ -9,7 +9,9 @@ import AccountantDocumentsView, {
   type ConnectedAccountantDocument,
   type ConnectedAccountantRequest,
 } from "@/components/AccountantDocumentsView";
-import AccountantMessagesView from "@/components/AccountantMessagesView";
+import AccountantMessagesView, {
+  type AccountantConversationMessage,
+} from "@/components/AccountantMessagesView";
 import AccountantSettingsView from "@/components/AccountantSettingsView";
 import ManagerAccountantRequests from "@/components/ManagerAccountantRequests";
 import { defaultDocumentTypes, parseDocumentTypeOptions } from "@/lib/document-types";
@@ -29,6 +31,8 @@ type TeamMessage = {
   read_by_ids: string[];
   is_read?: boolean;
   pinned_at?: string | null;
+  reply_to_message_id?: string | null;
+  forwarded_from_message_id?: string | null;
 };
 type TeamInvitation = {
   id: string;
@@ -320,6 +324,9 @@ export default function WorkspaceTeam({
   const notificationHistoryInitializedRef = useRef(false);
   const pendingMessagesRef = useRef(new Map<string, TeamMessage>());
   const recentlySavedMessagesRef = useRef(new Map<string, TeamMessage>());
+  const loadSeqRef = useRef(0);
+  const [sendingMessage, setSendingMessage] = useState(false);
+  const [pinReplacementMessageId, setPinReplacementMessageId] = useState<string | null>(null);
   const cameraStreamRef = useRef<MediaStream | null>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const messageComposerRef = useRef<HTMLTextAreaElement>(null);
@@ -373,6 +380,7 @@ export default function WorkspaceTeam({
 
   const loadData = useCallback(async (showLoading = false) => {
     if (joinOnly || !accessToken) return;
+    const requestSeq = ++loadSeqRef.current;
     if (showLoading) setLoading(true);
     try {
       let activeHeaders = workspaceHeaders;
@@ -407,6 +415,7 @@ export default function WorkspaceTeam({
       if (!teamResponse.ok || !teamResult.data) {
         throw new Error(teamResult.error || "Could not load the workspace.");
       }
+      if (requestSeq !== loadSeqRef.current) return;
 
       const loadedTeam = teamResult.data;
       setTeam(() => {
@@ -1025,11 +1034,16 @@ export default function WorkspaceTeam({
     }
   }, [accessToken, joinCode, loadData, onWorkspaceJoined, workspaceHeaders]);
 
-  async function sendMessage(event: FormEvent<HTMLFormElement>) {
+  async function sendMessage(
+    event: FormEvent<HTMLFormElement>,
+    options?: { replyToMessageId?: string | null },
+  ) {
     event.preventDefault();
     const content = messageDraft.trim();
-    if (!content || working || !team?.joined || !team.currentUserId) return;
-    setWorking(true);
+    const replyToMessageId = options?.replyToMessageId ?? null;
+    if (!content || sendingMessage || !team?.joined || !team.currentUserId) return;
+    loadSeqRef.current += 1;
+    setSendingMessage(true);
     setError("");
     const optimisticId = `pending-${Date.now()}`;
     const senderName = accountantProfile.fullName.trim() || "You";
@@ -1042,6 +1056,7 @@ export default function WorkspaceTeam({
       created_at: new Date().toISOString(),
       read_by: [senderName],
       read_by_ids: [team.currentUserId],
+      reply_to_message_id: replyToMessageId,
     };
     pendingMessagesRef.current.set(optimisticId, optimisticMessage);
     setTeam((current) => current && current.joined
@@ -1052,7 +1067,10 @@ export default function WorkspaceTeam({
       const response = await fetch("/api/team/messages", {
         method: "POST",
         headers: { "Content-Type": "application/json", ...workspaceHeaders },
-        body: JSON.stringify({ content }),
+        body: JSON.stringify({
+          content,
+          ...(replyToMessageId ? { replyToMessageId } : {}),
+        }),
       });
       const result = await response.json() as { data?: TeamMessage; error?: string };
       if (!response.ok || !result.data) {
@@ -1060,17 +1078,18 @@ export default function WorkspaceTeam({
       }
       const savedMessage = result.data;
       pendingMessagesRef.current.delete(optimisticId);
-      const confirmedMessage = {
+      const confirmedMessage: TeamMessage = {
         ...savedMessage,
         sender_role: savedMessage.sender_role || role,
         sender_name: savedMessage.sender_name || senderName,
-        read_by: [savedMessage.sender_name || senderName],
-        read_by_ids: [team.currentUserId],
+        read_by: savedMessage.read_by ?? [savedMessage.sender_name || senderName],
+        read_by_ids: savedMessage.read_by_ids ?? [team.currentUserId],
       };
       recentlySavedMessagesRef.current.set(savedMessage.id, confirmedMessage);
       window.setTimeout(() => {
         recentlySavedMessagesRef.current.delete(savedMessage.id);
       }, 30_000);
+      loadSeqRef.current += 1;
       setTeam((current) => current && current.joined
         ? {
           ...current,
@@ -1088,12 +1107,82 @@ export default function WorkspaceTeam({
       setMessageDraft((current) => current || content);
       setError(actionError instanceof Error ? actionError.message : "Could not send this message.");
     } finally {
-      setWorking(false);
+      setSendingMessage(false);
+    }
+  }
+
+  async function forwardTeamMessage(sourceMessage: AccountantConversationMessage) {
+    if (sendingMessage || !team?.joined || !team.currentUserId) return;
+    loadSeqRef.current += 1;
+    setSendingMessage(true);
+    setError("");
+    const optimisticId = `pending-forward-${Date.now()}`;
+    const senderName = accountantProfile.fullName.trim() || "You";
+    const optimisticMessage: TeamMessage = {
+      id: optimisticId,
+      sender_id: team.currentUserId,
+      sender_role: role,
+      sender_name: senderName,
+      content: sourceMessage.content,
+      created_at: new Date().toISOString(),
+      read_by: [senderName],
+      read_by_ids: [team.currentUserId],
+      forwarded_from_message_id: sourceMessage.id,
+    };
+    pendingMessagesRef.current.set(optimisticId, optimisticMessage);
+    setTeam((current) => current && current.joined
+      ? { ...current, messages: [...(current.messages ?? []), optimisticMessage] }
+      : current);
+    try {
+      const response = await fetch("/api/team/messages", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...workspaceHeaders },
+        body: JSON.stringify({
+          content: sourceMessage.content,
+          forwardedFromMessageId: sourceMessage.id,
+        }),
+      });
+      const result = await response.json() as { data?: TeamMessage; error?: string };
+      if (!response.ok || !result.data) {
+        throw new Error(result.error || "Could not forward this message.");
+      }
+      const savedMessage = result.data;
+      pendingMessagesRef.current.delete(optimisticId);
+      const confirmedMessage: TeamMessage = {
+        ...savedMessage,
+        sender_role: savedMessage.sender_role || role,
+        sender_name: savedMessage.sender_name || senderName,
+        read_by: savedMessage.read_by ?? [savedMessage.sender_name || senderName],
+        read_by_ids: savedMessage.read_by_ids ?? [team.currentUserId],
+      };
+      recentlySavedMessagesRef.current.set(savedMessage.id, confirmedMessage);
+      window.setTimeout(() => {
+        recentlySavedMessagesRef.current.delete(savedMessage.id);
+      }, 30_000);
+      loadSeqRef.current += 1;
+      setTeam((current) => current && current.joined
+        ? {
+          ...current,
+          messages: [...(current.messages ?? [])
+            .filter((message) => message.id !== optimisticId && message.id !== savedMessage.id),
+          confirmedMessage],
+        }
+        : current);
+      await loadData();
+    } catch (actionError: unknown) {
+      pendingMessagesRef.current.delete(optimisticId);
+      setTeam((current) => current && current.joined
+        ? { ...current, messages: (current.messages ?? []).filter((message) => message.id !== optimisticId) }
+        : current);
+      setError(actionError instanceof Error ? actionError.message : "Could not forward this message.");
+    } finally {
+      setSendingMessage(false);
     }
   }
 
   async function saveMessageEdit(messageId: string, content: string) {
     if (working) throw new Error("Please wait for the current workspace action to finish.");
+    loadSeqRef.current += 1;
     setWorking(true);
     setError("");
     try {
@@ -1122,33 +1211,60 @@ export default function WorkspaceTeam({
     }
   }
 
-  async function toggleTeamMessagePin(messageId: string, pinned: boolean) {
-    let response = await fetch("/api/team/messages", {
+  async function toggleTeamMessagePin(messageId: string, pinned: boolean, replaceOldest = false) {
+    loadSeqRef.current += 1;
+    setPinReplacementMessageId(null);
+    const currentPinned = (team?.messages ?? [])
+      .filter((item): item is TeamMessage & { pinned_at: string } => Boolean(item.pinned_at))
+      .sort((a, b) => Date.parse(a.pinned_at) - Date.parse(b.pinned_at));
+    if (pinned && currentPinned.length >= 3 && !replaceOldest) {
+      setPinReplacementMessageId(messageId);
+      return;
+    }
+
+    const optimisticOldestId = pinned && replaceOldest && currentPinned.length >= 3 ? currentPinned[0]?.id ?? null : null;
+    const optimisticPinnedAt = pinned ? new Date().toISOString() : null;
+    setTeam((current) => current && current.joined
+      ? {
+        ...current,
+        messages: (current.messages ?? []).map((item) => {
+          if (item.id === optimisticOldestId) return { ...item, pinned_at: null };
+          if (item.id === messageId) return { ...item, pinned_at: optimisticPinnedAt };
+          return item;
+        }),
+      }
+      : current);
+
+    const response = await fetch("/api/team/messages", {
       method: "PATCH",
       headers: { "Content-Type": "application/json", ...workspaceHeaders },
-      body: JSON.stringify({ action: "toggle-pin", messageId, pinned }),
+      body: JSON.stringify({
+        action: "toggle-pin",
+        messageId,
+        pinned,
+        ...(pinned && replaceOldest ? { replaceOldest: true } : {}),
+      }),
     });
-    let result = await response.json() as { data?: { pinned_at?: string | null }; error?: string; code?: string };
-    if (!pinned) {
-      if (!response.ok) throw new Error(result.error || "Could not update the message pin.");
-    } else if (response.status === 409 && (result.code === "PIN_LIMIT_REACHED" || result.error === "PIN_LIMIT_REACHED")) {
-      const replaceOldest = window.confirm("Three messages are already pinned. Replace the oldest pin?");
-      if (!replaceOldest) return;
-      response = await fetch("/api/team/messages", {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json", ...workspaceHeaders },
-        body: JSON.stringify({ action: "toggle-pin", messageId, pinned: true, replaceOldest: true }),
-      });
-      result = await response.json() as { data?: { pinned_at?: string | null }; error?: string; code?: string };
-    }
+    const result = await response.json() as {
+      data?: { pinned_at?: string | null; replaced_message_id?: string | null };
+      error?: string;
+      code?: string;
+    };
     if (!response.ok) {
+      if (pinned && response.status === 409 && (result.code === "PIN_LIMIT_REACHED" || result.error === "PIN_LIMIT_REACHED") && !replaceOldest) {
+        await loadData();
+        setPinReplacementMessageId(messageId);
+        return;
+      }
       setError(result.error || "Could not update the message pin.");
+      await loadData();
       return;
     }
     await loadData();
   }
 
   async function deleteTeamMessage(messageId: string) {
+    loadSeqRef.current += 1;
     const response = await fetch("/api/team/messages", {
       method: "DELETE",
       headers: { "Content-Type": "application/json", ...workspaceHeaders },
@@ -2130,12 +2246,13 @@ export default function WorkspaceTeam({
               managerName={managerName}
               messages={messages}
               onEditMessage={saveMessageEdit}
-              onTogglePin={toggleTeamMessagePin}
+              onForwardMessage={forwardTeamMessage}
+              onTogglePin={(messageId, pinned) => toggleTeamMessagePin(messageId, pinned)}
               onDeleteMessage={deleteTeamMessage}
               messageDraft={messageDraft}
               onMessageDraftChange={setMessageDraft}
-              onSend={(event) => void sendMessage(event)}
-              sending={working}
+              onSend={(event, options) => void sendMessage(event, options)}
+              sending={sendingMessage}
               workspaceName={team.workspace?.name ?? "Workspace"}
             />
           ) : (
@@ -2283,6 +2400,42 @@ export default function WorkspaceTeam({
           </div>
         </section>}
       </div>
+      {pinReplacementMessageId && (
+        <div
+          className="modal-backdrop"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) setPinReplacementMessageId(null);
+          }}
+        >
+          <section
+            aria-describedby="accountant-replace-oldest-pin-description"
+            aria-labelledby="accountant-replace-oldest-pin-title"
+            aria-modal="true"
+            className="request-modal pin-replacement-modal"
+            role="alertdialog"
+          >
+            <div className="modal-heading">
+              <div>
+                <span className="modal-icon">📌</span>
+                <h2 id="accountant-replace-oldest-pin-title">Replace oldest pin?</h2>
+                <p id="accountant-replace-oldest-pin-description">Your pin will replace the oldest one.</p>
+              </div>
+            </div>
+            <div className="modal-actions">
+              <button className="cancel-button" onClick={() => setPinReplacementMessageId(null)} type="button">
+                Cancel
+              </button>
+              <button
+                className="primary-button"
+                onClick={() => void toggleTeamMessagePin(pinReplacementMessageId, true, true)}
+                type="button"
+              >
+                Continue
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
     </section>
   );
 }
