@@ -1,12 +1,14 @@
 "use client";
 
 import type { AccountantRequestStatus } from "@/lib/accountant-request-time";
+import type { Locale } from "@/lib/locale";
 
 export default function DeadlineTimerPreview({
   deadlineAt,
   now,
   endText,
   t,
+  locale,
   onClose,
   variant = "preview",
   headingId,
@@ -17,6 +19,7 @@ export default function DeadlineTimerPreview({
   now: number;
   endText: string;
   t: (text: string) => string;
+  locale: Locale;
   onClose: () => void;
   variant?: "preview" | "accountantModal" | "accountantReadOnlyModal";
   headingId?: string;
@@ -31,9 +34,12 @@ export default function DeadlineTimerPreview({
   const totalSeconds = Number.isFinite(deadlineAt)
     ? Math.floor(Math.abs(deadlineAt - referenceNow) / 1000)
     : 0;
-  const hours = String(Math.floor(totalSeconds / 3600)).padStart(2, "0");
-  const minutes = String(Math.floor((totalSeconds % 3600) / 60)).padStart(2, "0");
-  const seconds = String(totalSeconds % 60).padStart(2, "0");
+  const localeTag = locale === "fr" ? "fr-DZ" : locale === "ar" ? "ar-DZ" : "en-DZ";
+  const numberFormat = new Intl.NumberFormat(localeTag, { useGrouping: false });
+  const twoDigitFormat = new Intl.NumberFormat(localeTag, { minimumIntegerDigits: 2, useGrouping: false });
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
   const progressPercent = isOverdue
     ? 0
     : isSubmitted
@@ -63,7 +69,7 @@ export default function DeadlineTimerPreview({
   const footerText = isReadOnlyAccountantModal
     ? endText
     : isSubmitted && Number.isFinite(submittedMs)
-    ? `Submitted on ${new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short", hourCycle: "h23" }).format(new Date(submittedMs))}`
+    ? `${t("Submitted on")} ${new Intl.DateTimeFormat(localeTag, { dateStyle: "medium", timeStyle: "short", hourCycle: "h23" }).format(new Date(submittedMs))}`
     : endText;
 
   return (
@@ -85,7 +91,7 @@ export default function DeadlineTimerPreview({
         <div className="deadline-timer-main">
           <span className="deadline-timer-status">{t(statusText)}</span>
           <span className="deadline-timer-label">{t(labelText)}</span>
-          <div aria-label={`${progressPercent}%`} className="deadline-timer-ring" role="img">
+          <div aria-label={`${numberFormat.format(progressPercent)}%`} className="deadline-timer-ring" role="img">
             <svg aria-hidden="true" viewBox="0 0 84 84">
               <circle className="deadline-timer-ring-track" cx="42" cy="42" r="34" />
               <circle
@@ -100,16 +106,16 @@ export default function DeadlineTimerPreview({
               />
               <circle className="deadline-timer-ring-knob" cx={ringKnobX} cy={ringKnobY} r="4.5" />
             </svg>
-            <strong>{progressPercent}%</strong>
+            <strong>{numberFormat.format(progressPercent)}%</strong>
           </div>
           <div className="deadline-timer-clock">
             <time
-              aria-label={`${hours} ${t("Hours")}, ${minutes} ${t("Minutes")}, ${seconds} ${t("Seconds")}`}
+              aria-label={`${twoDigitFormat.format(hours)} ${t("Hours")}, ${twoDigitFormat.format(minutes)} ${t("Minutes")}, ${twoDigitFormat.format(seconds)} ${t("Seconds")}`}
               className={`deadline-timer-digits deadline-timer-number${isOverdue ? " overdue" : ""}`}
-              dateTime={`PT${hours}H${minutes}M${seconds}S`}
+              dateTime={`PT${String(hours).padStart(2, "0")}H${String(minutes).padStart(2, "0")}M${String(seconds).padStart(2, "0")}S`}
               dir="ltr"
             >
-              {isOverdue ? "+" : ""}{hours}:{minutes}:{seconds}
+              {isOverdue ? "+" : ""}{twoDigitFormat.format(hours)}:{twoDigitFormat.format(minutes)}:{twoDigitFormat.format(seconds)}
             </time>
           </div>
         </div>

@@ -10,6 +10,7 @@ import WorkspaceTeam, {
   type AccountantWorkspaceChrome,
   type TeamNotification,
 } from "@/components/WorkspaceTeam";
+import WorkspaceNotificationPrompt from "@/components/WorkspaceNotificationPrompt";
 import {
   getServerManagedAccessToken,
   getSupabaseClient,
@@ -17,6 +18,7 @@ import {
 } from "@/lib/supabase";
 import { saveLocalePreference, useLocale } from "@/lib/locale";
 import type { Locale } from "@/lib/locale";
+import { translate } from "@/lib/translations";
 
 type PageState = "loading" | "workspace" | "switcher" | "error";
 const accountantAuthHandoffKey = "countadocs-accountant-auth-complete";
@@ -91,14 +93,16 @@ function AccountantSectionIcon({ section }: { section: AccountantView }) {
   );
 }
 
-function formatRelativeBellTime(value: string) {
+function formatRelativeBellTime(value: string, locale: Locale) {
   const timestamp = Date.parse(value);
   if (!Number.isFinite(timestamp)) return "";
   const elapsedSeconds = Math.max(0, Math.floor((Date.now() - timestamp) / 1000));
-  if (elapsedSeconds < 60) return "just now";
-  if (elapsedSeconds < 3600) return `${Math.floor(elapsedSeconds / 60)}m ago`;
-  if (elapsedSeconds < 86400) return `${Math.floor(elapsedSeconds / 3600)}h ago`;
-  return `${Math.floor(elapsedSeconds / 86400)}d ago`;
+  const localeTag = locale === "fr" ? "fr-DZ" : locale === "ar" ? "ar-DZ" : "en-DZ";
+  const relativeTime = new Intl.RelativeTimeFormat(localeTag, { numeric: "auto", style: "narrow" });
+  if (elapsedSeconds < 60) return relativeTime.format(-Math.floor(elapsedSeconds), "second");
+  if (elapsedSeconds < 3600) return relativeTime.format(-Math.floor(elapsedSeconds / 60), "minute");
+  if (elapsedSeconds < 86400) return relativeTime.format(-Math.floor(elapsedSeconds / 3600), "hour");
+  return relativeTime.format(-Math.floor(elapsedSeconds / 86400), "day");
 }
 
 function AccountantWorkspaceFrame({
@@ -106,6 +110,7 @@ function AccountantWorkspaceFrame({
   chrome,
   children,
   locale,
+  loading = false,
   onLocaleChange,
   onSectionChange,
   onFocusNotificationTarget,
@@ -116,12 +121,14 @@ function AccountantWorkspaceFrame({
   chrome: AccountantWorkspaceChrome | null;
   children: ReactNode;
   locale: Locale;
+  loading?: boolean;
   onLocaleChange: (locale: Locale) => void;
   onSectionChange: (section: AccountantView) => void;
   onFocusNotificationTarget?: (notification: TeamNotification) => void;
   onRotateAccessCode?: () => Promise<void>;
   section: AccountantView;
 }) {
+  const t = useCallback((text: string) => translate(locale, text), [locale]);
   const [showNotifications, setShowNotifications] = useState(false);
   const [showWorkspaceAccessModal, setShowWorkspaceAccessModal] = useState(false);
   const [copiedAccessCode, setCopiedAccessCode] = useState(false);
@@ -168,15 +175,17 @@ function AccountantWorkspaceFrame({
     return () => document.removeEventListener("keydown", handleEscape);
   }, [showWorkspaceAccessModal]);
 
-  const accountName = chrome?.userProfile.fullName?.trim() || accountEmail.split("@")[0] || "Accountant";
+  const accountName = chrome?.userProfile.fullName?.trim() || accountEmail.split("@")[0] || t("Accountant");
   const initials = accountName.trim().split(/\s+/).map((part) => part[0]).join("").slice(0, 2).toUpperCase() || "A";
-  const publicWorkspaceId = chrome?.publicWorkspaceId || "WS-00001";
+  const publicWorkspaceId = chrome
+    ? chrome.publicWorkspaceId || "WS-00001"
+    : loading ? "Loading…" : "WS-00001";
   const homeHref = chrome?.workspaceId
     ? `/accountant?workspaceId=${encodeURIComponent(chrome.workspaceId)}&view=messages`
     : "/accountant?view=messages";
   const accessCode = chrome?.accessCode.trim() || "";
   const accessQrCode = chrome?.qrCode || "";
-  const sectionName = section[0].toUpperCase() + section.slice(1);
+  const sectionName = t(section[0].toUpperCase() + section.slice(1));
   const sections: AccountantView[] = ["messages", "documents", "settings"];
 
   async function copyWorkspaceAccessCode() {
@@ -194,7 +203,7 @@ function AccountantWorkspaceFrame({
 
   async function rotateAccessCode() {
     if (!onRotateAccessCode || rotatingAccessCode) return;
-    if (!window.confirm("Regenerate your Accountant connection code? The current QR and code will stop working for new connections.")) {
+    if (!window.confirm(t("Regenerate your Accountant connection code? The current QR and code will stop working for new connections."))) {
       return;
     }
     setRotatingAccessCode(true);
@@ -217,34 +226,34 @@ function AccountantWorkspaceFrame({
             <span className="brand-mark"><Image alt="" height={1315} priority src="/countadocs-mark.png" unoptimized width={1600} /></span>
             <span>Counta<strong>Docs</strong></span>
           </Link>
-          <button className="hamburger-button" aria-label="Toggle sidebar" onClick={() => setSidebarOpen((open) => !open)} type="button">
+          <button className="hamburger-button" aria-label={t("Toggle sidebar")} onClick={() => setSidebarOpen((open) => !open)} type="button">
             <svg viewBox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18" /></svg>
           </button>
         </div>
-        <div className="workspace-label">WORKSPACE</div>
-        <nav aria-label="Accountant workspace sections" className="side-nav">
+        <div className="workspace-label">{t("WORKSPACE")}</div>
+        <nav aria-label={t("Accountant workspace sections")} className="side-nav">
           {sections.slice(0, 2).map((item) => (
-            <button aria-current={section === item ? "page" : undefined} className={`nav-item${section === item ? " active" : ""}`} key={item} onClick={() => onSectionChange(item)} type="button">
-              <AccountantSectionIcon section={item} /><span>{item[0].toUpperCase() + item.slice(1)}</span>
+            <button aria-current={section === item ? "page" : undefined} className={`nav-item${section === item ? " active" : ""}`} disabled={loading} key={item} onClick={() => onSectionChange(item)} type="button">
+              <AccountantSectionIcon section={item} /><span>{t(item[0].toUpperCase() + item.slice(1))}</span>
             </button>
           ))}
         </nav>
         <div className="sidebar-bottom">
-          <nav aria-label="Account settings" className="side-nav sidebar-utility">
-            <button aria-current={section === "settings" ? "page" : undefined} className={`nav-item${section === "settings" ? " active" : ""}`} onClick={() => onSectionChange("settings")} type="button">
-              <AccountantSectionIcon section="settings" /><span>Settings</span>
+          <nav aria-label={t("Account settings")} className="side-nav sidebar-utility">
+            <button aria-current={section === "settings" ? "page" : undefined} className={`nav-item${section === "settings" ? " active" : ""}`} disabled={loading} onClick={() => onSectionChange("settings")} type="button">
+              <AccountantSectionIcon section="settings" /><span>{t("Settings")}</span>
             </button>
           </nav>
           <div className="sidebar-profile">
             <span className="avatar avatar-dark">{initials}</span>
-            <div className="profile-copy"><strong>{accountName}</strong><span>Accountant</span></div>
+            <div className="profile-copy"><strong>{accountName}</strong><span>{t("Accountant")}</span></div>
           </div>
         </div>
       </aside>
-      <main className={`main-area${sidebarOpen ? "" : " collapsed"}`}>
+      <main aria-busy={loading || undefined} className={`main-area${sidebarOpen ? "" : " collapsed"}`}>
         <header className="topbar">
           <div className="breadcrumbs">
-            <span>Workspace</span>
+            <span>{t("Workspace")}</span>
             <span style={{ background: "rgba(255,255,255,0.2)", padding: "1px 7px", borderRadius: "4px", fontSize: "11px", fontWeight: 700, letterSpacing: "0.5px" }}>
               {publicWorkspaceId}
             </span>
@@ -259,6 +268,7 @@ function AccountantWorkspaceFrame({
                 aria-haspopup="true"
                 aria-label={unreadCount > 0 ? `Notifications: ${unreadCount}` : "Notifications"}
                 className="icon-button notification-button"
+                disabled={loading}
                 onClick={() => setShowNotifications((open) => !open)}
                 type="button"
               >
@@ -283,7 +293,7 @@ function AccountantWorkspaceFrame({
                     className="notification-popover-header"
                     style={{ background: "#EAF6F0", borderBottom: "1px solid #D1E7DA" }}
                   >
-                    <strong style={{ color: "#163826" }}>Notifications</strong>
+                    <strong style={{ color: "#163826" }}>{t("Notifications")}</strong>
                     {notifications.length > 0 && (
                       <button
                         disabled={unreadCount === 0}
@@ -292,7 +302,7 @@ function AccountantWorkspaceFrame({
                         }}
                         type="button"
                       >
-                        Mark all as read
+                        {t("Mark all as read")}
                       </button>
                     )}
                   </div>
@@ -317,17 +327,17 @@ function AccountantWorkspaceFrame({
                           type="button"
                         >
                           <span className="notification-item-copy">
-                            <strong>{notification.title}</strong>
-                            <span>{notification.message}</span>
+                            <strong>{t(notification.title)}</strong>
+                            <span>{t(notification.message)}</span>
                           </span>
-                          <time dateTime={notification.created_at}>{formatRelativeBellTime(notification.created_at)}</time>
+                          <time dateTime={notification.created_at}>{formatRelativeBellTime(notification.created_at, locale)}</time>
                         </button>
                       ))}
                     </div>
                   ) : (
                     <div className="notification-empty">
-                      <strong>You are all caught up!</strong>
-                      <span>Workspace notifications will show here.</span>
+                              <strong>{t("You are all caught up!")}</strong>
+                              <span>{t("Workspace notifications will show here.")}</span>
                     </div>
                   )}
                 </div>
@@ -364,9 +374,9 @@ function AccountantWorkspaceFrame({
                 <path d="M20 14v3" />
               </svg>
               <span style={{ width: "1px", height: "16px", background: "#166534", opacity: 0.35 }} />
-              <span>Workspace Access</span>
+              <span>{t("Workspace Access")}</span>
             </button>
-            <button aria-label="Open account settings" className="top-profile" onClick={() => onSectionChange("settings")} type="button">
+            <button aria-label={t("Open account settings")} className="top-profile" onClick={() => onSectionChange("settings")} type="button">
               <span className="avatar avatar-photo">{initials}</span><span className="top-profile-name">{accountName}</span><span className="down-chevron">⌄</span>
             </button>
           </div>
@@ -403,16 +413,16 @@ function AccountantWorkspaceFrame({
             <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", marginBottom: "16px", gap: "16px" }}>
               <div style={{ textAlign: "left", flex: 1 }}>
                 <h2 id="workspace-access-modal-title" style={{ margin: "0 0 6px", color: "#163826", fontSize: "26px", fontWeight: 650, letterSpacing: "-0.8px" }}>
-                  Accountant Connection
+                  {t("Accountant Connection")}
                 </h2>
                 <div style={{ margin: "0 0 4px" }}>
                   <span style={{ display: "inline-block", background: "#F2F8F4", border: "1px solid #1E6543", color: "#166534", padding: "1px 7px", borderRadius: "4px", fontSize: "11px", fontWeight: 700 }}>
-                    Accountant: {publicWorkspaceId}
+                    {t("Accountant")}: {publicWorkspaceId}
                   </span>
                 </div>
               </div>
               <button
-                aria-label="Close dialog"
+                aria-label={t("Close dialog")}
                 className="icon-button"
                 onClick={() => setShowWorkspaceAccessModal(false)}
                 style={{ flexShrink: 0, color: "#6B7280" }}
@@ -424,13 +434,13 @@ function AccountantWorkspaceFrame({
               </button>
             </div>
             <p style={{ margin: "0 0 8px", color: "#475E51", fontSize: "11px", fontWeight: 700, letterSpacing: "0.6px", textTransform: "uppercase" }}>
-              Accountant connection code
+              {t("Accountant connection code")}
             </p>
             {accessCode && accessQrCode ? (
               <>
                 <div style={{ display: "flex", justifyContent: "center", margin: "0 auto 12px" }}>
                   <Image
-                    alt="QR code for the Accountant connection code"
+                    alt={t("QR code for the Accountant connection code")}
                     height={170}
                     src={accessQrCode}
                     style={{ display: "block", width: "170px", height: "170px", border: "1.5px solid #E5E7EB", borderRadius: "10px", padding: "6px", background: "#FFFFFF" }}
@@ -443,7 +453,7 @@ function AccountantWorkspaceFrame({
                     {accessCode}
                   </span>
                   <button
-                    aria-label={copiedAccessCode ? "Accountant connection code copied" : "Copy Accountant connection code"}
+                    aria-label={t(copiedAccessCode ? "Accountant connection code copied" : "Copy Accountant connection code")}
                     onClick={() => void copyWorkspaceAccessCode()}
                     style={{
                       background: copiedAccessCode ? "#15803D" : "#1E6543",
@@ -457,19 +467,19 @@ function AccountantWorkspaceFrame({
                     }}
                     type="button"
                   >
-                    {copiedAccessCode ? "Copied!" : "Copy"}
+                    {t(copiedAccessCode ? "Copied!" : "Copy")}
                   </button>
                 </div>
                 <div style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: "8px", flexWrap: "wrap" }}>
                   <span style={{ fontSize: "11px", fontWeight: 600, color: "#1E6543", background: "#EAF6F0", padding: "5px 10px", borderRadius: "9999px" }}>
-                    Permanent · until regenerated
+                    {t("Permanent · until regenerated")}
                   </span>
                   <a
                     download={`CountaDocs-Accountant-QR-${publicWorkspaceId}-${accessCode}.png`}
                     href={accessQrCode}
                     style={{ fontSize: "11px", fontWeight: 600, color: "#1E6543", textDecoration: "none", border: "1px solid #C7E5D2", borderRadius: "6px", padding: "5px 10px", background: "#FFFFFF" }}
                   >
-                    Download QR
+                    {t("Download QR")}
                   </a>
                   {onRotateAccessCode && (
                     <button
@@ -488,24 +498,24 @@ function AccountantWorkspaceFrame({
                       }}
                       type="button"
                     >
-                      {rotatingAccessCode ? "Regenerating…" : "Regenerate code"}
+                      {t(rotatingAccessCode ? "Regenerating…" : "Regenerate code")}
                     </button>
                   )}
                 </div>
                 <p style={{ margin: "10px 0 0", color: "#6B7280", fontSize: "12px" }}>
-                  Share this QR or code with your Manager. They must enter the verified email you use to sign in. Both methods connect to this account. Regenerating invalidates this code for future connections.
+                  {t("Share this QR or code with your Manager. They must enter the verified email you use to sign in. Both methods connect to this account. Regenerating invalidates this code for future connections.")}
                 </p>
               </>
             ) : chrome ? (
               <p role="alert" style={{ margin: "0 0 16px", color: "#9B1C1C", fontSize: "13px" }}>
-                Workspace access details could not be loaded. Refresh the page to try again.
+                {t("Workspace access details could not be loaded. Refresh the page to try again.")}
               </p>
             ) : (
               <p role="status" style={{ margin: "0 0 16px", color: "#6B7280", fontSize: "13px" }}>
-                Loading Accountant connection code...
+                {t("Loading Accountant connection code...")}
               </p>
             )}
-            {copyAccessCodeError && <p role="alert" style={{ margin: "8px 0 0", color: "#B91C1C", fontSize: "12px" }}>{copyAccessCodeError}</p>}
+            {copyAccessCodeError && <p role="alert" style={{ margin: "8px 0 0", color: "#B91C1C", fontSize: "12px" }}>{t(copyAccessCodeError)}</p>}
           </section>
         </div>
       )}
@@ -522,6 +532,7 @@ export default function AccountantPage() {
   );
   const [pageState, setPageState] = useState<PageState>("loading");
   const locale = useLocale();
+  const t = useCallback((text: string) => translate(locale, text), [locale]);
   const [accessToken, setAccessToken] = useState("");
   const [accountEmail, setAccountEmail] = useState("");
   const [invite] = useState(() =>
@@ -650,6 +661,24 @@ export default function AccountantPage() {
         || window.localStorage.getItem("accountant-workspace-active") === "1";
       const selectedWorkspaceId = urlWorkspaceId || (params.get("join") === "1" ? null : storedWorkspaceId);
       const preservedWorkspace = Boolean(selectedWorkspaceId || activeWorkspaceMarker);
+      const keepPreservedWorkspaceOpen = () => {
+        if (!selectedWorkspaceId || !preservedWorkspace) return false;
+        setWorkspaceId(selectedWorkspaceId);
+        setJoinOnly(false);
+        setError("");
+        try {
+          window.sessionStorage.setItem("accountant-workspace-id", selectedWorkspaceId);
+          window.localStorage.setItem("accountant-workspace-id", selectedWorkspaceId);
+          window.sessionStorage.setItem("accountant-workspace-active", "1");
+          window.localStorage.setItem("accountant-workspace-active", "1");
+          window.sessionStorage.setItem("accountant-workspace-view", accountantView);
+          window.localStorage.setItem("accountant-workspace-view", accountantView);
+        } catch (storageError: unknown) {
+          console.warn("Could not persist the selected Accountant workspace.", storageError);
+        }
+        finishRestore("workspace");
+        return true;
+      };
       if (preservedWorkspace && params.get("join") !== "1") {
         const preservedUrl = new URL(window.location.href);
         preservedUrl.searchParams.delete("join");
@@ -734,6 +763,7 @@ export default function AccountantPage() {
           router.replace(loginUrl);
           return;
         }
+        setAccessToken(token);
         const { data: sessionData, error: sessionError } = await supabase.auth.getSession();
         if (sessionError) throw sessionError;
         setAccountEmail(sessionData.session?.user.email ?? "");
@@ -784,7 +814,6 @@ export default function AccountantPage() {
 
         const authorizedWorkspaces = Array.isArray(result.workspaces) ? result.workspaces : [];
         setWorkspaces(authorizedWorkspaces);
-        setAccessToken(token);
 
         const selectedAccountantWorkspace = authorizedWorkspaces.some((workspace) =>
           workspace.managerId === selectedWorkspaceId && workspace.role === "accountant"
@@ -804,7 +833,7 @@ export default function AccountantPage() {
         if (result.role === "manager" && !joiningInvitation && !hasPendingInvite && !selectedAccountantWorkspace) {
           if (hasAccountantMembership) {
             router.replace("/accountant?switcher=1");
-          } else {
+          } else if (!keepPreservedWorkspaceOpen()) {
             router.replace("/");
           }
           return;
@@ -831,7 +860,7 @@ export default function AccountantPage() {
         if (result.role !== "accountant" && !selectedAccountantWorkspace) {
           if (hasAccountantMembership) {
             router.replace("/accountant?switcher=1");
-          } else {
+          } else if (!keepPreservedWorkspaceOpen()) {
             router.replace("/");
           }
           return;
@@ -884,7 +913,7 @@ export default function AccountantPage() {
     return () => {
       active = false;
     };
-  }, [invite, loginUrl, router]);
+  }, [accountantView, invite, loginUrl, router]);
 
   async function signOut(destination = "/?role=accountant&mode=login") {
     setSigningOut(true);
@@ -935,7 +964,21 @@ export default function AccountantPage() {
   }
 
   if (pageState === "loading" && !immediateJoinHandoff) {
-    return null;
+    return (
+      <AccountantWorkspaceFrame
+        accountEmail={accountEmail}
+        chrome={workspaceChrome}
+        loading
+        locale={locale}
+        onLocaleChange={handleLocaleChange}
+        onSectionChange={handleAccountantViewChange}
+        section={accountantView}
+      >
+        <section aria-busy="true" className="team-workspace">
+          <p role="status">{t("Loading your workspace…")}</p>
+        </section>
+      </AccountantWorkspaceFrame>
+    );
   }
 
   if (pageState === "error") {
@@ -943,14 +986,14 @@ export default function AccountantPage() {
       <main className="accountant-gate">
         <section className="accountant-gate-card">
           <Link className="accountant-brand" href="/">Counta<strong>Docs</strong></Link>
-          <h1>Could not open your workspace</h1>
-          <p className="team-error" role="alert">{error}</p>
+          <h1>{t("Could not open your workspace")}</h1>
+          <p className="team-error" role="alert">{t(error)}</p>
           {restoreTimedOut && (
             <button className="secondary-button" onClick={() => window.location.reload()} type="button">
               Reload workspace
             </button>
           )}
-          <Link className="secondary-button" href={loginUrl}>Return to sign in</Link>
+          <Link className="secondary-button" href={loginUrl}>{t("Return to sign in")}</Link>
         </section>
       </main>
     );
@@ -964,8 +1007,8 @@ export default function AccountantPage() {
         </header>
         <main className="accountant-main">
           <section className="accountant-gate-card workspace-switcher">
-            <h1>Choose a workspace</h1>
-            <p>Only workspaces assigned to your authenticated account are shown here.</p>
+            <h1>{t("Choose a workspace")}</h1>
+            <p>{t("Only workspaces assigned to your authenticated account are shown here.")}</p>
             <div className="workspace-switcher-list">
               {workspaces.map((workspace) => (
                 <a
@@ -975,14 +1018,14 @@ export default function AccountantPage() {
                     : `/accountant?workspaceId=${encodeURIComponent(workspace.managerId)}`}
                   key={`${workspace.managerId}-${workspace.role}`}
                 >
-                  <span><strong>{workspace.name}</strong><small>{workspace.role === "manager" ? "Manager workspace" : "Accountant membership"}</small></span>
-                  <span>{workspace.plan ? `${workspace.plan === "pro" ? "Pro" : "Starter"} plan` : "No active plan"}</span>
+                  <span><strong>{workspace.name}</strong><small>{t(workspace.role === "manager" ? "Manager workspace" : "Accountant membership")}</small></span>
+                  <span>{workspace.plan ? t(workspace.plan === "pro" ? "Pro Plan" : "Starter Plan") : t("No active plan")}</span>
                 </a>
               ))}
             </div>
             {invite && (
               <a className="secondary-button workspace-switcher-join" href={`/accountant?join=1&invite=${encodeURIComponent(invite)}`}>
-                Join another workspace with this invitation
+                {t("Join another workspace with this invitation")}
               </a>
             )}
           </section>
@@ -1005,7 +1048,7 @@ export default function AccountantPage() {
         </header>
         <main className="auth-main auth-main-centered accountant-verification-main">
           <div className="auth-panel">
-            {error && <p className="team-error" role="alert">{error}</p>}
+            {error && <p className="team-error" role="alert">{t(error)}</p>}
             <WorkspaceTeam
               key={`accountant-${workspaceId ?? "join"}`}
               accessToken={accessToken}
@@ -1025,7 +1068,7 @@ export default function AccountantPage() {
             <span className="brand-mark"><Image alt="" height={1315} src="/countadocs-mark.png" unoptimized width={1600} /></span>
             <span>Counta<strong>Docs</strong></span>
           </Link>
-          <span>Secure document collection for accounting teams.</span>
+          <span>{t("Secure document collection for accounting teams.")}</span>
           <span>© 2026 CountaDocs</span>
         </footer>
       </div>
@@ -1044,15 +1087,27 @@ export default function AccountantPage() {
       section={accountantView}
     >
       <>
-        {error && <p className="team-error" role="alert">{error}</p>}
+        {!joinOnly && (
+          <WorkspaceNotificationPrompt
+            accessToken={accessToken}
+            role="accountant"
+            workspaceId={workspaceId}
+          />
+        )}
+        {error && <p className="team-error" role="alert">{t(error)}</p>}
         <WorkspaceTeam
           key={`accountant-${workspaceId ?? "join"}`}
           accessToken={accessToken}
           accountEmail={accountEmail}
           joinOnly={joinOnly}
+          onJoinAnotherWorkspace={() => {
+            setWorkspaceId(null);
+            setJoinOnly(true);
+            setPageState("workspace");
+            router.push("/accountant?join=1");
+          }}
           onSignOut={() => void signOut()}
           onSwitchAccount={() => void signOut("/?role=accountant&mode=login")}
-          onSwitchWorkspace={workspaces.length > 1 && !joinOnly ? () => router.push("/accountant?switcher=1") : undefined}
           onWorkspaceChromeChange={setWorkspaceChrome}
           onWorkspaceJoined={handleWorkspaceJoined}
           focusFileId={focusFileId}

@@ -1,6 +1,8 @@
 "use client";
 
 import { useState, type ReactNode } from "react";
+import { useLocale } from "@/lib/locale";
+import { translate } from "@/lib/translations";
 
 export default function AccountantSettingsView({
   publicWorkspaceId,
@@ -11,7 +13,7 @@ export default function AccountantSettingsView({
   signingOut = false,
   onSaveProfile,
   onSignOut,
-  onSwitchWorkspace,
+  onJoinAnotherWorkspace,
   children,
 }: {
   publicWorkspaceId: string;
@@ -22,9 +24,11 @@ export default function AccountantSettingsView({
   signingOut?: boolean;
   onSaveProfile: (values: { fullName: string; recoveryPhone: string }) => Promise<void>;
   onSignOut: () => void;
-  onSwitchWorkspace?: () => void;
+  onJoinAnotherWorkspace?: () => void;
   children?: ReactNode;
 }) {
+  const locale = useLocale();
+  const t = (text: string) => translate(locale, text);
   const [nameDraft, setNameDraft] = useState<string | null>(null);
   const [phoneDraft, setPhoneDraft] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -58,13 +62,13 @@ export default function AccountantSettingsView({
       <section className="content-card settings-card workspace-profile-card">
         <div className="card-heading">
           <div>
-            <h2>Workspace profile</h2>
-            <p>Your connected workspace and accountant details.</p>
+            <h2>{t("Workspace profile")}</h2>
+            <p>{t("Your connected workspace and accountant details.")}</p>
           </div>
         </div>
         <div className="settings-fields">
           <label>
-            Public Workspace ID
+            {t("Public Workspace ID")}
             <input
               readOnly
               style={{ fontFamily: "monospace", fontWeight: 700, color: "#163826", background: "#F9FAFB" }}
@@ -72,27 +76,27 @@ export default function AccountantSettingsView({
             />
           </label>
           <label>
-            Workspace name
+            {t("Workspace name")}
             <input readOnly value={workspaceName || "Accounting workspace"} />
           </label>
           <label>
-            Accountant name
+            {t("Accountant name")}
             <input
               onChange={(event) => {
                 setNameDraft(event.target.value);
                 setNotice("");
                 setError("");
               }}
-              placeholder="Enter your full name"
+              placeholder={t("Enter your full name")}
               value={displayedName}
             />
           </label>
           <label>
-            Email address
+            {t("Email address")}
             <input readOnly type="email" value={email} />
           </label>
           <label>
-            Recovery phone number
+            {t("Recovery phone number")}
             <input
               autoComplete="tel"
               onChange={(event) => {
@@ -100,26 +104,26 @@ export default function AccountantSettingsView({
                 setNotice("");
                 setError("");
               }}
-              placeholder="e.g. +213 555 01 23 45"
+              placeholder={t("e.g. +213 555 01 23 45")}
               type="tel"
               value={displayedPhone}
             />
             <span className="settings-help">
-              Recovery information is demo-only and isn’t connected to account recovery yet.
+              {t("Recovery information is demo-only and isn’t connected to account recovery yet.")}
             </span>
           </label>
-          {notice && <p className="settings-notice" role="status">{notice}</p>}
-          {error && <p className="team-error" role="alert">{error}</p>}
+          {notice && <p className="settings-notice" role="status">{t(notice)}</p>}
+          {error && <p className="team-error" role="alert">{t(error)}</p>}
           <div className="settings-actions">
             <button className="primary-button" disabled={saving} onClick={() => void handleSave()} type="button">
-              {saving ? "Saving…" : "Save changes"}
+              {t(saving ? "Saving…" : "Save changes")}
             </button>
             <button className="cancel-button" disabled={signingOut} onClick={onSignOut} type="button">
-              {signingOut ? "Signing out…" : "Sign out"}
+              {t(signingOut ? "Signing out…" : "Sign out")}
             </button>
-            {onSwitchWorkspace && (
-              <button className="cancel-button" onClick={onSwitchWorkspace} type="button">
-                Switch workspace
+            {onJoinAnotherWorkspace && (
+              <button className="cancel-button" onClick={onJoinAnotherWorkspace} type="button">
+                {t("Join another workspace")}
               </button>
             )}
           </div>

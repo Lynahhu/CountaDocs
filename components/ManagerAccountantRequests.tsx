@@ -3,7 +3,9 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import DeadlineTimerPreview from "@/components/DeadlineTimerPreview";
 import { getAccountantRequestTiming, type AccountantRequestStatus } from "@/lib/accountant-request-time";
+import { useLocale } from "@/lib/locale";
 import { getSupabaseClient } from "@/lib/supabase";
+import { translate } from "@/lib/translations";
 
 type Accountant = { id: string; name: string; email: string };
 type DocumentType = { value: string; label: string; description: string | null };
@@ -41,11 +43,11 @@ type RequestData = {
   requests: AccountantRequest[];
 };
 
-function formatDeadline(value: string) {
+function formatDeadline(value: string, locale?: string) {
   const date = new Date(value);
   return Number.isNaN(date.getTime())
     ? "Invalid deadline"
-    : new Intl.DateTimeFormat(undefined, {
+    : new Intl.DateTimeFormat(locale, {
       dateStyle: "medium",
       timeStyle: "short",
       hourCycle: "h23",
@@ -94,6 +96,9 @@ export default function ManagerAccountantRequests({
   refreshSignal?: number;
   onRequestsChanged?: () => void;
 }) {
+  const locale = useLocale();
+  const localeTag = locale === "fr" ? "fr-DZ" : locale === "ar" ? "ar-DZ" : "en-DZ";
+  const t = (text: string) => translate(locale, text);
   const [data, setData] = useState<RequestData>({
     accountants: [],
     documentTypes: [],
@@ -536,13 +541,14 @@ export default function ManagerAccountantRequests({
           >
             <DeadlineTimerPreview
               deadlineAt={Date.parse(trackedRequest.deadline_at)}
-              endText={`${trackedRequest.label} · Due ${formatDeadline(trackedRequest.deadline_at)}`}
+              endText={`${t(trackedRequest.label)} · ${t("Due")} ${formatDeadline(trackedRequest.deadline_at, localeTag)}`}
               headingId="manager-request-tracker-title"
+              locale={locale}
               now={now}
               onClose={() => setTrackedRequestId(null)}
               status={getRequestSubmissionState(trackedRequest).status}
               submittedAt={getRequestSubmissionState(trackedRequest).submittedAt}
-              t={(text) => text}
+              t={t}
               variant="accountantModal"
             />
           </section>

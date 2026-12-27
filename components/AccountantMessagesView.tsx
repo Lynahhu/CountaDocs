@@ -3,6 +3,9 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { FormEvent, ReactNode } from "react";
+import { useLocale } from "@/lib/locale";
+import type { Locale } from "@/lib/locale";
+import { translate } from "@/lib/translations";
 
 export type AccountantConversationMessage = {
   id: string;
@@ -20,7 +23,7 @@ export type AccountantConversationMessage = {
   edited_at?: string | null;
 };
 
-function formatConversationTime(value: string) {
+function formatConversationTime(value: string, locale: Locale) {
   const timestamp = Date.parse(value);
   if (!Number.isFinite(timestamp)) return "";
   const elapsedSeconds = Math.max(0, Math.floor((Date.now() - timestamp) / 1000));
@@ -33,7 +36,8 @@ function formatConversationTime(value: string) {
     { size: 1, unit: "second" },
   ];
   const selectedUnit = units.find(({ size }) => elapsedSeconds >= size) ?? units[units.length - 1];
-  return new Intl.RelativeTimeFormat(undefined, { numeric: "auto" }).format(
+  const localeTag = locale === "fr" ? "fr-DZ" : locale === "ar" ? "ar-DZ" : "en-DZ";
+  return new Intl.RelativeTimeFormat(localeTag, { numeric: "auto" }).format(
     -Math.floor(elapsedSeconds / selectedUnit.size),
     selectedUnit.unit,
   );
@@ -85,6 +89,9 @@ export default function AccountantMessagesView({
   sending: boolean;
   workspaceName: string;
 }) {
+  const locale = useLocale();
+  const t = (text: string) => translate(locale, text);
+  const localeTag = locale === "fr" ? "fr-DZ" : locale === "ar" ? "ar-DZ" : "en-DZ";
   const [search, setSearch] = useState("");
   const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
   const [replyingToMessageId, setReplyingToMessageId] = useState<string | null>(null);
@@ -269,15 +276,15 @@ export default function AccountantMessagesView({
   }
 
   return (
-    <section aria-label="Manager conversation" className="messages-workspace">
+    <section aria-label={t("Manager conversation")} className="messages-workspace">
       <aside className="messages-sidebar">
         <div className="messages-sidebar-heading">
-          <h2>Manager conversation</h2>
+          <h2>{t("Manager conversation")}</h2>
           <span>1</span>
         </div>
         <label className="messages-search">
           <svg aria-hidden="true" fill="none" height="16" stroke="currentColor" strokeWidth="1.8" viewBox="0 0 24 24" width="16"><circle cx="10.8" cy="10.8" r="6.8" /><path d="m16 16 4.5 4.5" /></svg>
-          <input aria-label="Search conversations" onChange={(event) => setSearch(event.target.value)} placeholder="Search conversations..." type="search" value={search} />
+          <input aria-label={t("Search conversations")} onChange={(event) => setSearch(event.target.value)} placeholder={t("Search conversations...")} type="search" value={search} />
         </label>
         <div className="messages-conversation-list">
           {conversationMatches ? (
@@ -286,12 +293,12 @@ export default function AccountantMessagesView({
               <span className="messages-conversation-copy">
                 <span className="messages-conversation-title">
                   <strong>{managerName}</strong>
-                  {lastMessage && <time dateTime={lastMessage.created_at}>{formatConversationTime(lastMessage.created_at)}</time>}
+                  {lastMessage && <time dateTime={lastMessage.created_at}>{formatConversationTime(lastMessage.created_at, locale)}</time>}
                 </span>
-                <span className="messages-conversation-preview">{lastMessage?.content ?? "No messages yet. Send the first message."}</span>
+                <span className="messages-conversation-preview">{lastMessage?.content ?? t("No messages yet. Send the first message.")}</span>
               </span>
             </button>
-          ) : <p className="messages-list-empty">No conversations match your search.</p>}
+          ) : <p className="messages-list-empty">{t("No conversations match your search.")}</p>}
         </div>
       </aside>
       <section aria-label={managerName} className="messages-chat">
@@ -301,7 +308,7 @@ export default function AccountantMessagesView({
         </header>
         {activePinnedMessage && (
           <button
-            aria-label={`${pinnedMessages.length > 1 ? "Next pinned message" : "Jump to pinned message"}: ${activePinnedMessage.content}`}
+            aria-label={`${t(pinnedMessages.length > 1 ? "Next pinned message" : "Jump to pinned message")}: ${activePinnedMessage.content}`}
             className="messages-pinned-banner"
             onClick={advancePinnedMessage}
             title={activePinnedMessage.content}
@@ -346,13 +353,13 @@ export default function AccountantMessagesView({
                 key={message.id}
               >
                 <div className={`message-bubble-wrap${isOwnMessage ? " sent" : ""}`}>
-                  {message.pinned_at && <span className="shared-message-pinned-label">Pinned</span>}
+                  {message.pinned_at && <span className="shared-message-pinned-label">{t("Pinned")}</span>}
                   <div className={`message-bubble${isOwnMessage ? " sent" : " received"}${message.pinned_at ? " pinned" : ""}${editingMessageId === message.id || openActionsId === message.id ? " actions-visible" : ""}`}>
                     {editingMessageId !== message.id && (
                       <button
                         aria-expanded={openActionsId === message.id}
                         aria-haspopup="menu"
-                        aria-label="Message actions"
+                        aria-label={t("Message actions")}
                         className="message-actions-trigger"
                         data-message-actions-trigger={message.id}
                         onClick={() => {
@@ -368,12 +375,12 @@ export default function AccountantMessagesView({
                     <div className="message-bubble-content">
                       {message.reply_to_message_id && (
                         <div className="message-reply-quote">
-                          <strong>Reply</strong>
+                          <strong>{t("Reply")}</strong>
                           <span>{replyTarget?.content ?? "Original message unavailable"}</span>
                         </div>
                       )}
                       {message.forwarded_from_message_id && (
-                        <span className="message-forwarded-label"><ActionIcon name="forward" />Forwarded message</span>
+                        <span className="message-forwarded-label"><ActionIcon name="forward" />{t("Forwarded message")}</span>
                       )}
                       <div className="message-bubble-text">
                         <p>{message.content}</p>
@@ -383,9 +390,9 @@ export default function AccountantMessagesView({
                               <svg aria-hidden="true" fill="none" height={11} stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" viewBox="0 0 24 24" width={11}><path d="M12 17v5M8 3h8l-1 7 3 3H6l3-3-1-7Z" /></svg>
                             </span>
                           )}
-                          <time dateTime={message.created_at}>{new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(message.created_at))}</time>
-                          {(message.edited_at || editedMessageIds.has(message.id)) && <small className="message-edited-label">(edited)</small>}
-                          <span aria-label={showBlueReceipt ? "Read" : "Sent"} aria-hidden="true" className={`message-read-receipt${showBlueReceipt ? " read" : ""}`}>
+                          <time dateTime={message.created_at}>{new Intl.DateTimeFormat(localeTag, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(message.created_at))}</time>
+                          {(message.edited_at || editedMessageIds.has(message.id)) && <small className="message-edited-label">{t("(edited)")}</small>}
+                          <span aria-label={t(showBlueReceipt ? "Read" : "Sent")} aria-hidden="true" className={`message-read-receipt${showBlueReceipt ? " read" : ""}`}>
                             <svg aria-hidden="true" fill="none" height={11} viewBox="0 0 16 11" width={16}>
                               <path d="M1.5 6.2 4.3 9 10.2 2" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.6" />
                               <path d="M6.2 7.5 7.8 9 14.5 2" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.6" />
@@ -398,7 +405,7 @@ export default function AccountantMessagesView({
                 </div>
               </article>
             );
-          }) : <p className="messages-chat-empty">No messages yet. Send the first message.</p>}
+          }) : <p className="messages-chat-empty">{t("No messages yet. Send the first message.")}</p>}
         </div>
         {openActionsMessage && typeof document !== "undefined" && (() => {
           const isOwnOpenMessage = openActionsMessage.sender_role
@@ -410,8 +417,8 @@ export default function AccountantMessagesView({
           const isOpenMessageRead = typeof openActionsMessage.is_read === "boolean"
             ? openActionsMessage.is_read
             : openReadBy.length > 0;
-          const infoTimeLabel = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(openActionsMessage.created_at));
-          const infoDateLabel = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" }).format(new Date(openActionsMessage.created_at));
+          const infoTimeLabel = new Intl.DateTimeFormat(localeTag, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(openActionsMessage.created_at));
+          const infoDateLabel = new Intl.DateTimeFormat(localeTag, { dateStyle: "medium" }).format(new Date(openActionsMessage.created_at));
           return createPortal(
             <div
               className="team-message-actions-menu"
@@ -425,7 +432,7 @@ export default function AccountantMessagesView({
             >
               <button onClick={() => setOpenMessageInfoId((current) => current === openActionsMessage.id ? null : openActionsMessage.id)} role="menuitem" type="button">
                 <ActionIcon name="info" />
-                <span>Message info</span>
+                <span>{t("Message info")}</span>
               </button>
               {openMessageInfoId === openActionsMessage.id && (
                 <div className="message-info-details">
@@ -440,7 +447,7 @@ export default function AccountantMessagesView({
                         <path d="M6.2 7.5 7.8 9 14.5 2" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.6" />
                       </svg>
                     </span>
-                    <span>{isOpenMessageRead ? "Read" : "Not read yet"}</span>
+                    <span>{t(isOpenMessageRead ? "Read" : "Not read yet")}</span>
                   </div>
                 </div>
               )}
@@ -454,11 +461,11 @@ export default function AccountantMessagesView({
                 role="menuitem"
                 type="button"
               >
-                <ActionIcon name="reply" /><span>Reply</span>
+                <ActionIcon name="reply" /><span>{t("Reply")}</span>
               </button>
               {isOwnOpenMessage && (
                 <button onClick={() => { startEditingMessage(openActionsMessage); setOpenActionsId(null); }} role="menuitem" type="button">
-                  <ActionIcon name="edit" /><span>Edit</span>
+                  <ActionIcon name="edit" /><span>{t("Edit")}</span>
                 </button>
               )}
               <button
@@ -474,7 +481,7 @@ export default function AccountantMessagesView({
                 role="menuitem"
                 type="button"
               >
-                <ActionIcon name="forward" /><span>Forward</span>
+                <ActionIcon name="forward" /><span>{t("Forward")}</span>
               </button>
               <button
                 onClick={async () => {
@@ -488,7 +495,7 @@ export default function AccountantMessagesView({
                 role="menuitem"
                 type="button"
               >
-                <ActionIcon name="copy" /><span>Copy</span>
+                <ActionIcon name="copy" /><span>{t("Copy")}</span>
               </button>
               <button
                 onClick={() => {
@@ -502,13 +509,13 @@ export default function AccountantMessagesView({
                 role="menuitem"
                 type="button"
               >
-                <ActionIcon name="pin" /><span>{openActionsMessage.pinned_at ? "Unpin" : "Pin"}</span>
+                <ActionIcon name="pin" /><span>{t(openActionsMessage.pinned_at ? "Unpin" : "Pin")}</span>
               </button>
               {isOwnOpenMessage && (
                 confirmDeleteId === openActionsMessage.id ? (
                   <div className="team-message-delete-confirm" role="group">
-                    <span>Delete this message?</span>
-                    <button onClick={() => setConfirmDeleteId(null)} type="button">Cancel</button>
+                    <span>{t("Delete this message?")}</span>
+                    <button onClick={() => setConfirmDeleteId(null)} type="button">{t("Cancel")}</button>
                     <button
                       className="danger"
                       onClick={() => {
@@ -518,12 +525,12 @@ export default function AccountantMessagesView({
                       }}
                       type="button"
                     >
-                      Delete
+                      {t("Delete")}
                     </button>
                   </div>
                 ) : (
                   <button className="danger" onClick={() => setConfirmDeleteId(openActionsMessage.id)} role="menuitem" type="button">
-                    <ActionIcon name="delete" /><span>Delete</span>
+                    <ActionIcon name="delete" /><span>{t("Delete")}</span>
                   </button>
                 )
               )}
@@ -533,21 +540,21 @@ export default function AccountantMessagesView({
         })()}
         {replyingToMessage && (
           <div className="message-reply-preview">
-            <span><strong>Replying to</strong><span>{replyingToMessage.content}</span></span>
-            <button aria-label="Close" onClick={() => setReplyingToMessageId(null)} type="button">×</button>
+            <span><strong>{t("Replying to")}</strong><span>{replyingToMessage.content}</span></span>
+            <button aria-label={t("Close")} onClick={() => setReplyingToMessageId(null)} type="button">×</button>
           </div>
         )}
         {messageBeingEdited && (
           <div className="message-editing-bar" role="status">
-            <strong>Editing message</strong>
+            <strong>{t("Editing message")}</strong>
             <span>{messageBeingEdited.content}</span>
-            <button aria-label="Cancel editing" onClick={cancelEditingMessage} title="Cancel editing" type="button">×</button>
+            <button aria-label={t("Cancel editing")} onClick={cancelEditingMessage} title={t("Cancel editing")} type="button">×</button>
           </div>
         )}
-        {editError && <p className="messages-error" role="alert">{editError}</p>}
+        {editError && <p className="messages-error" role="alert">{t(editError)}</p>}
         <form className="messages-composer" onSubmit={(event) => void handleSubmit(event)}>
           <textarea
-            aria-label={editingMessageId ? "Edit message" : "Write a message"}
+            aria-label={t(editingMessageId ? "Edit message" : "Write a message")}
             maxLength={4000}
             onChange={(event) => onMessageDraftChange(event.target.value)}
             onKeyDown={(event) => {
@@ -561,19 +568,19 @@ export default function AccountantMessagesView({
                 else if (replyingToMessageId) setReplyingToMessageId(null);
               }
             }}
-            placeholder={editingMessageId ? "Edit message..." : "Write a message..."}
+            placeholder={t(editingMessageId ? "Edit message..." : "Write a message...")}
             ref={composerRef}
             value={messageDraft}
           />
           <button disabled={sending || !messageDraft.trim()} type="submit">
-            {editingMessageId ? "Save" : "Send"}
+            {t(editingMessageId ? "Save" : "Send")}
             <svg aria-hidden="true" fill="none" height="15" stroke="currentColor" strokeWidth="1.8" viewBox="0 0 24 24" width="15">
               {editingMessageId ? <path d="m5 12 4 4L19 6" /> : <path d="m9 18 6-6-6-6" />}
             </svg>
           </button>
         </form>
       </section>
-      {toastMessage && <div className="messages-toast" role="status">{toastMessage}</div>}
+      {toastMessage && <div className="messages-toast" role="status">{t(toastMessage)}</div>}
     </section>
   );
 }

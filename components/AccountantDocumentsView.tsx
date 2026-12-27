@@ -4,6 +4,9 @@ import { useEffect, useRef, useState } from "react";
 import DeadlineTimerPreview from "@/components/DeadlineTimerPreview";
 import type { AccountantRequestStatus } from "@/lib/accountant-request-time";
 import type { DocumentTypeOption } from "@/lib/document-types";
+import { useLocale } from "@/lib/locale";
+import type { Locale } from "@/lib/locale";
+import { translate } from "@/lib/translations";
 
 export type ConnectedClientRequest = {
   id: string;
@@ -114,11 +117,15 @@ function formatDeadline24h(
 
 function AccountantDeadlineTracker({
   request,
+  locale,
   onClose,
 }: {
   request: ConnectedAccountantRequest;
+  locale: Locale;
   onClose: () => void;
 }) {
+  const t = (text: string) => translate(locale, text);
+  const localeTag = locale === "fr" ? "fr-DZ" : locale === "ar" ? "ar-DZ" : "en-DZ";
   const deadlineAt = Date.parse(request.deadline_at ?? "");
   const [now, setNow] = useState(() => Date.now());
 
@@ -151,18 +158,19 @@ function AccountantDeadlineTracker({
       >
         <DeadlineTimerPreview
           deadlineAt={deadlineAt}
-          endText={`Due: ${formatDeadline24h(request.deadline_at ?? "", "Africa/Algiers", "UTC+1", "en-GB")}`}
+          endText={`${t("Due")}: ${formatDeadline24h(request.deadline_at ?? "", "Africa/Algiers", "UTC+1", localeTag)}`}
           headingId="accountant-deadline-title"
+          locale={locale}
           now={now}
           onClose={onClose}
           status={request.status}
           submittedAt={request.submitted_at}
-          t={(text) => text}
+          t={t}
           variant="accountantReadOnlyModal"
         />
         <div className="accountant-deadline-footer">
           <div className="accountant-deadline-footer-actions">
-            <button className="cancel-button" onClick={onClose} type="button">Close</button>
+            <button className="cancel-button" onClick={onClose} type="button">{t("Close")}</button>
           </div>
         </div>
       </section>
@@ -221,6 +229,8 @@ export default function AccountantDocumentsView({
   onDeleteAccountantDocument: (id: string) => Promise<void>;
   focusFileId?: string | null;
 }) {
+  const locale = useLocale();
+  const t = (text: string) => translate(locale, text);
   const [selectedRequestId, setSelectedRequestId] = useState<string | null>(null);
   const [selectedDocumentType, setSelectedDocumentType] = useState<string | null>(null);
   const [queuedFiles, setQueuedFiles] = useState<QueuedUploadFile[]>([]);
@@ -403,8 +413,8 @@ export default function AccountantDocumentsView({
     <section aria-labelledby="upload-requested-documents-heading" className="accountant-upload-shell">
       <div className="accountant-upload-header">
         <div className="accountant-upload-heading-copy">
-          <h2 id="upload-requested-documents-heading">Upload Requested Documents</h2>
-          <p>Select a requested document type, then upload your files to its matching request.</p>
+          <h2 id="upload-requested-documents-heading">{t("Upload Requested Documents")}</h2>
+          <p>{t("Select a requested document type, then upload your files to its matching request.")}</p>
         </div>
       </div>
 
@@ -415,10 +425,10 @@ export default function AccountantDocumentsView({
             id="requested-documents-list-heading"
             style={{ justifyContent: "space-between" }}
           >
-            <span>Requested Documents</span>
+            <span>{t("Requested Documents")}</span>
             {headerTrackerRequest && (
               <button
-              aria-label={`View deadline for ${headerTrackerRequest.label}`}
+              aria-label={`${t("View deadline for")} ${t(headerTrackerRequest.label)}`}
                 className="client-deadline-button"
                 onClick={() => setSelectedDeadlineRequestId(headerTrackerRequest.id)}
                 type="button"
@@ -427,19 +437,19 @@ export default function AccountantDocumentsView({
                   <circle cx="12" cy="12" r="9" />
                   <path d="M12 7v5l3 2" />
                 </svg>
-              Deadline
+              {t("Deadline")}
               </button>
             )}
           </h3>
 
           {loading ? (
-            <p className="accountant-requested-empty" role="status">Loading workspace requests…</p>
+            <p className="accountant-requested-empty" role="status">{t("Loading workspace requests…")}</p>
           ) : requestRows.length > 0 ? (
             <div className="accountant-requested-list">
               {requestRows.map(({ request, accountantDocs }) => {
                 const isSelected = selectedRequest?.id === request.id;
                 const isSubmitted = accountantDocs.length > 0;
-                const rowStatus = isSubmitted ? "Uploaded" : "Pending upload";
+                const rowStatus = t(isSubmitted ? "Uploaded" : "Pending upload");
                 const statusClass = isSubmitted ? "uploaded" : "pending";
                 return (
                   <div
@@ -503,7 +513,7 @@ export default function AccountantDocumentsView({
                             )}
                             <span className="accountant-uploaded-chip-size">{formatFileSize(doc.size_bytes)}</span>
                             <button
-                              aria-label={`Remove ${doc.file_name}`}
+                              aria-label={`${t("Remove")} ${doc.file_name}`}
                               className="accountant-uploaded-chip-remove"
                               disabled={deletingId === doc.id}
                               onClick={() => void handleDeleteUploaded(doc.id)}
@@ -522,15 +532,15 @@ export default function AccountantDocumentsView({
             </div>
           ) : (
             <div className="accountant-requested-empty">
-              <strong>No requested documents yet</strong>
-              <span>{requestSyncMessage || "Requests assigned to your account will appear here."}</span>
+              <strong>{t("No requested documents yet")}</strong>
+              <span>{requestSyncMessage ? t(requestSyncMessage) : t("Requests assigned to your account will appear here.")}</span>
               {requestSyncWorkspaceOptions.map((workspace) => (
                 <a
                   className="accountant-requested-workspace-link"
                   href={`/accountant?workspaceId=${encodeURIComponent(workspace.id)}&view=documents`}
                   key={workspace.id}
                 >
-                  Open {workspace.name}
+                  {t("Open")} {workspace.name}
                 </a>
               ))}
             </div>
@@ -538,7 +548,7 @@ export default function AccountantDocumentsView({
 
           {unlinkedAccountantDocs.length > 0 && (
             <div className="accountant-other-uploads">
-              <h4>Submitted Documents</h4>
+              <h4>{t("Submitted Documents")}</h4>
               <div className="accountant-requested-files">
                 {unlinkedAccountantDocs.map((doc) => (
                   <div
@@ -580,7 +590,7 @@ export default function AccountantDocumentsView({
 
         <section className="accountant-upload-controls">
           <label className="accountant-upload-type-label" htmlFor="accountant-document-request">
-            Document Type
+            {t("Document Type")}
           </label>
           <select
             className="accountant-upload-type-select"
@@ -618,23 +628,23 @@ export default function AccountantDocumentsView({
               <path d="M12 16V8m0 0-3 3m3-3 3 3" />
               <path d="M20 16.5a4.5 4.5 0 0 0-3.5-4.39 6 6 0 1 0-11.5 1.89A3.5 3.5 0 0 0 5.5 21H16a4 4 0 0 0 4-4.5Z" />
             </svg>
-            <strong>{activeRequests.length === 0 ? "No documents requested yet" : "Drag and drop your files here"}</strong>
+            <strong>{t(activeRequests.length === 0 ? "No documents requested yet" : "Drag and drop your files here")}</strong>
             <span>
               {activeRequests.length === 0
-                ? "Your manager's requests will appear here."
+                ? t("Your manager's requests will appear here.")
                 : !selectedRequest
                   ? selectedDocumentTypeValue && selectedTypeRequests.length === 0
-                    ? "This type is in the Manager's workspace list, but has not been requested for your account yet."
+                    ? t("This type is in the Manager's workspace list, but has not been requested for your account yet.")
                     : selectedDocumentTypeValue
-                      ? "Select the exact matching request in the list before adding files."
-                      : "Choose a request from the list before adding files."
-                  : "Or browse your device to upload multiple files."}
+                      ? t("Select the exact matching request in the list before adding files.")
+                      : t("Choose a request from the list before adding files.")
+                  : t("Or browse your device to upload multiple files.")}
             </span>
             <label className="accountant-upload-choose-btn">
               <svg aria-hidden="true" fill="none" height="15" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" viewBox="0 0 24 24" width="15">
                 <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
               </svg>
-              Choose Files
+              {t("Choose Files")}
               <input
                 accept=".pdf,.png,.jpg,.jpeg,.webp,.heic,.csv,.xls,.xlsx,.doc,.docx,application/pdf,image/jpeg,image/png"
                 disabled={!selectedRequest}
@@ -647,7 +657,7 @@ export default function AccountantDocumentsView({
                 type="file"
               />
             </label>
-            <small>PDF, JPEG, PNG • Max 20 MB per file</small>
+            <small>{t("PDF, JPEG, PNG • Max 20 MB per file")}</small>
           </div>
 
           <div className="accountant-upload-info">
@@ -657,7 +667,7 @@ export default function AccountantDocumentsView({
                   ? selectedTypeRequests.length === 0
                     ? "The Manager must create a request for this type before you can upload it."
                     : "Choose the exact matching request from the list before uploading."
-                : `Files will be attached to ${selectedRequest.label}${selectedRequest.client_name ? ` for ${selectedRequest.client_name}` : ""} (${typeLabelByValue.get(selectedRequest.document_type) ?? selectedRequest.document_type}).`}
+                : `${t("Files will be attached to")} ${t(selectedRequest.label)}${selectedRequest.client_name ? ` ${t("for")} ${selectedRequest.client_name}` : ""} (${t(typeLabelByValue.get(selectedRequest.document_type) ?? selectedRequest.document_type)}).`}
             </span>
             {(selectedRequest || selectedDocumentType) && (
               <button
@@ -669,7 +679,7 @@ export default function AccountantDocumentsView({
                 }}
                 type="button"
               >
-                Clear
+                {t("Clear")}
               </button>
             )}
           </div>
@@ -694,8 +704,8 @@ export default function AccountantDocumentsView({
             </div>
           )}
 
-          {localError && <p className="accountant-document-feedback error" role="alert">{localError}</p>}
-          {submittedNotice && <p className="accountant-document-feedback" role="status">{submittedNotice}</p>}
+          {localError && <p className="accountant-document-feedback error" role="alert">{t(localError)}</p>}
+          {submittedNotice && <p className="accountant-document-feedback" role="status">{t(submittedNotice)}</p>}
 
           <button
             className="accountant-upload-submit-btn"
@@ -704,15 +714,16 @@ export default function AccountantDocumentsView({
             type="button"
           >
             {submitting
-              ? "Submitting Documents…"
+              ? t("Submitting Documents…")
               : queuedFiles.length > 0
-                ? `Submit Documents (${queuedFiles.length})`
-                : "Submit Documents"}
+                ? `${t("Submit Documents")} (${queuedFiles.length})`
+                : t("Submit Documents")}
           </button>
         </section>
       </div>
       {selectedDeadlineRequest && (
         <AccountantDeadlineTracker
+          locale={locale}
           onClose={() => setSelectedDeadlineRequestId(null)}
           request={selectedDeadlineRequest}
         />

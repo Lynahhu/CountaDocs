@@ -16,6 +16,14 @@ import AccountantSettingsView from "@/components/AccountantSettingsView";
 import ManagerAccountantRequests from "@/components/ManagerAccountantRequests";
 import { defaultDocumentTypes, parseDocumentTypeOptions } from "@/lib/document-types";
 import type { DocumentTypeOption } from "@/lib/document-types";
+import { useLocale } from "@/lib/locale";
+import type { Locale } from "@/lib/locale";
+import { translate } from "@/lib/translations";
+import {
+  disableWorkspacePushNotifications,
+  enableWorkspacePushNotifications,
+  loadWorkspacePushStatus,
+} from "@/lib/workspace-push-client";
 import { getServerManagedAccessToken, getSupabaseClient, restoreServerManagedSession } from "@/lib/supabase";
 
 type TeamRole = "manager" | "accountant";
@@ -182,8 +190,9 @@ function isActiveInvitation(invitation: TeamInvitation) {
     && invitation.uses_count < invitation.max_uses;
 }
 
-function formatTime(value: string) {
-  return new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(new Date(value));
+function formatTime(value: string, locale: Locale) {
+  const localeTag = locale === "fr" ? "fr-DZ" : locale === "ar" ? "ar-DZ" : "en-DZ";
+  return new Intl.DateTimeFormat(localeTag, { dateStyle: "medium", timeStyle: "short" }).format(new Date(value));
 }
 
 function formatFileSize(size: number) {
@@ -192,15 +201,9 @@ function formatFileSize(size: number) {
     : `${(size / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-function decodeVapidPublicKey(value: string) {
-  const normalized = value.replace(/-/g, "+").replace(/_/g, "/");
-  const decoded = window.atob(normalized.padEnd(Math.ceil(normalized.length / 4) * 4, "="));
-  const buffer = new ArrayBuffer(decoded.length);
-  const bytes = new Uint8Array(buffer);
-  for (let index = 0; index < decoded.length; index += 1) {
-    bytes[index] = decoded.charCodeAt(index);
-  }
-  return buffer;
+function isWorkspaceRequestTimeout(error: unknown) {
+  if (error instanceof DOMException && error.name === "TimeoutError") return true;
+  return error instanceof Error && /timed out|timeout/i.test(error.message);
 }
 
 export default function WorkspaceTeam({
@@ -212,8 +215,8 @@ export default function WorkspaceTeam({
   accountEmail,
   onSwitchAccount,
   onSignOut,
+  onJoinAnotherWorkspace,
   signingOut = false,
-  onSwitchWorkspace,
   focusMessageId,
   focusFileId,
   accountantView: controlledAccountantView,
@@ -228,14 +231,16 @@ export default function WorkspaceTeam({
   accountEmail?: string;
   onSwitchAccount?: () => void;
   onSignOut?: () => void;
+  onJoinAnotherWorkspace?: () => void;
   signingOut?: boolean;
-  onSwitchWorkspace?: () => void;
   focusMessageId?: string | null;
   focusFileId?: string | null;
   accountantView?: AccountantView;
   onAccountantViewChange?: (view: AccountantView) => void;
   onWorkspaceChromeChange?: (chrome: AccountantWorkspaceChrome) => void;
 }) {
+  const locale = useLocale();
+  const t = useCallback((text: string) => translate(locale, text), [locale]);
   const [accessToken, setAccessToken] = useState(initialAccessToken ?? "");
   const [team, setTeam] = useState<TeamData | null>(null);
   const [notifications, setNotifications] = useState<TeamNotification[]>([]);
@@ -286,7 +291,6 @@ export default function WorkspaceTeam({
     getServerMobileQrSnapshot,
   );
   const [joinMethod, setJoinMethod] = useState<"scan" | "code">("code");
-  const [joinAnotherOpen, setJoinAnotherOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [internalAccountantView, setInternalAccountantView] = useState<AccountantView>("messages");
   const accountantView = controlledAccountantView ?? internalAccountantView;
@@ -384,33 +388,47 @@ export default function WorkspaceTeam({
     if (showLoading) setLoading(true);
     try {
       let activeHeaders = workspaceHeaders;
-      let teamResponse = await fetch("/api/team", {
-        cache: "no-store",
-        headers: activeHeaders,
-        signal: AbortSignal.timeout(15_000),
-      });
-      if (teamResponse.status === 401) {
+      const fetchWithSessionRetry = async (url: string, init: RequestInit) => {
+        const request = (baseHeaders: Record<string, string>) => {
+          const headers = new Headers(baseHeaders);
+          new Headers(init.headers).forEach((value, key) => headers.set(key, value));
+          return fetch(url, { ...init, headers });
+        };
+        const response = await request(activeHeaders);
+        if (response.status !== 401) return response;
+
         const supabase = getSupabaseClient();
-        if (supabase) {
-          const restored = await restoreServerManagedSession(supabase);
-          if (restored.authenticated) {
-            const freshToken = await getServerManagedAccessToken(supabase);
-            if (freshToken) {
-              setAccessToken(freshToken);
-              activeHeaders = {
-                Authorization: `Bearer ${freshToken}`,
-                ...(workspaceId ? { "x-workspace-id": workspaceId } : {}),
-                "x-workspace-role": role,
-              };
-              teamResponse = await fetch("/api/team", {
-                cache: "no-store",
-                headers: activeHeaders,
-                signal: AbortSignal.timeout(15_000),
-              });
-            }
+        if (!supabase) return response;
+        const restored = await restoreServerManagedSession(supabase);
+        if (!restored.authenticated) return response;
+
+        const freshToken = await getServerManagedAccessToken(supabase);
+        if (!freshToken) return response;
+        setAccessToken(freshToken);
+        activeHeaders = {
+          ...activeHeaders,
+          Authorization: `Bearer ${freshToken}`,
+        };
+        return request(activeHeaders);
+      };
+      const fetchWithTimeoutRetry = async (url: string, init: RequestInit) => {
+        let attempt = 0;
+        while (true) {
+          try {
+            return await fetchWithSessionRetry(url, init);
+          } catch (requestError: unknown) {
+            if (!isWorkspaceRequestTimeout(requestError) || attempt >= 1) throw requestError;
+            attempt += 1;
+            await new Promise((resolve) => window.setTimeout(resolve, 300));
+            if (requestSeq !== loadSeqRef.current) throw requestError;
           }
         }
-      }
+      };
+
+      const teamResponse = await fetchWithTimeoutRetry("/api/team", {
+        cache: "no-store",
+        signal: AbortSignal.timeout(15_000),
+      });
       const teamResult = await teamResponse.json() as { data?: TeamData; error?: string };
       if (!teamResponse.ok || !teamResult.data) {
         throw new Error(teamResult.error || "Could not load the workspace.");
@@ -432,6 +450,7 @@ export default function WorkspaceTeam({
         setAccountantProfile(loadedTeam.userProfile);
       }
       setError("");
+      if (role === "accountant") setLoading(false);
       if (!loadedTeam.joined) {
         setNotifications([]);
         setFiles([]);
@@ -439,13 +458,12 @@ export default function WorkspaceTeam({
       }
 
       const [notificationResponse, fileResponse] = await Promise.all([
-        fetch("/api/team/notifications", {
+        fetchWithTimeoutRetry("/api/team/notifications", {
           cache: "no-store",
-          headers: activeHeaders,
           signal: AbortSignal.timeout(15_000),
         }),
         role === "manager"
-          ? fetch("/api/team/files", { cache: "no-store", headers: activeHeaders, signal: AbortSignal.timeout(15_000) })
+          ? fetchWithTimeoutRetry("/api/team/files", { cache: "no-store", signal: AbortSignal.timeout(15_000) })
           : Promise.resolve(null),
       ]);
       const notificationResult = await notificationResponse.json() as { data?: TeamNotification[]; error?: string };
@@ -462,12 +480,9 @@ export default function WorkspaceTeam({
         notification.type === "message" && !notification.is_read
       );
       if (unreadMessageNotifications) {
-        const readResponse = await fetch("/api/team/notifications", {
+        const readResponse = await fetchWithTimeoutRetry("/api/team/notifications", {
           method: "PATCH",
-          headers: {
-            "Content-Type": "application/json",
-            ...activeHeaders,
-          },
+          headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ type: "message" }),
         });
         const readResult = await readResponse.json() as { error?: string };
@@ -495,12 +510,9 @@ export default function WorkspaceTeam({
                 : message),
           }
           : current);
-        const readResponse = await fetch("/api/team/messages", {
+        const readResponse = await fetchWithTimeoutRetry("/api/team/messages", {
           method: "PATCH",
-          headers: {
-            "Content-Type": "application/json",
-            ...activeHeaders,
-          },
+          headers: { "Content-Type": "application/json" },
           body: JSON.stringify({}),
         });
         const readResult = await readResponse.json() as { error?: string };
@@ -520,11 +532,15 @@ export default function WorkspaceTeam({
           : current);
       }
     } catch (loadError: unknown) {
-      setError(loadError instanceof Error ? loadError.message : "Could not load the workspace.");
+      if (requestSeq === loadSeqRef.current) {
+        setError(isWorkspaceRequestTimeout(loadError)
+          ? "Workspace connection timed out. Check your connection and try again."
+          : loadError instanceof Error ? loadError.message : "Could not load the workspace.");
+      }
     } finally {
-      setLoading(false);
+      if (requestSeq === loadSeqRef.current) setLoading(false);
     }
-  }, [accessToken, accountantView, joinOnly, role, workspaceHeaders, workspaceId]);
+  }, [accessToken, accountantView, joinOnly, role, workspaceHeaders]);
 
   const fetchConnectedAccountantRequests = useCallback(async () => {
     const response = await fetch("/api/accountant/requests", {
@@ -851,28 +867,12 @@ export default function WorkspaceTeam({
   useEffect(() => {
     if (!settingsVisible || !team?.joined || !team.workspace?.id || !accessToken) return;
     let active = true;
-    void fetch("/api/team/push-subscriptions", {
-      cache: "no-store",
-      headers: workspaceHeaders,
-    }).then(async (response) => {
-      const result = await response.json() as {
-        pushAvailable?: boolean;
-        vapidPublicKey?: string | null;
-        endpoints?: string[];
-        error?: string;
-      };
-      if (!response.ok) throw new Error(result.error || "Could not load push notification settings.");
+    void loadWorkspacePushStatus(workspaceHeaders).then((status) => {
       if (!active) return;
-      const registration = "serviceWorker" in navigator
-        ? await navigator.serviceWorker.getRegistration()
-        : undefined;
-      const subscription = await registration?.pushManager.getSubscription();
-      if (!active) return;
-      const endpoint = subscription?.endpoint ?? "";
-      setPushEnabled(Boolean(endpoint && result.endpoints?.includes(endpoint)));
-      setPushAvailable(Boolean(result.pushAvailable));
-      setPushPublicKey(result.vapidPublicKey ?? "");
-      setPushEndpoint(endpoint);
+      setPushEnabled(status.enabled);
+      setPushAvailable(status.pushAvailable);
+      setPushPublicKey(status.vapidPublicKey);
+      setPushEndpoint(status.endpoint);
     }).catch((settingsError: unknown) => {
       if (active) setPushError(settingsError instanceof Error ? settingsError.message : "Could not load push notification settings.");
     });
@@ -1445,33 +1445,9 @@ export default function WorkspaceTeam({
     setPushBusy(true);
     setPushError("");
     try {
-      if (!pushAvailable || !pushPublicKey) {
-        throw new Error("Background push is not configured for this website yet.");
-      }
-      if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) {
-        throw new Error("This browser does not support background push notifications.");
-      }
-      const permission = Notification.permission === "granted"
-        ? "granted"
-        : await Notification.requestPermission();
-      if (permission !== "granted") {
-        throw new Error("Allow notifications in your browser settings to enable push.");
-      }
-      const registration = await navigator.serviceWorker.register("/sw.js");
-      const subscription = await registration.pushManager.getSubscription()
-        ?? await registration.pushManager.subscribe({
-          userVisibleOnly: true,
-          applicationServerKey: decodeVapidPublicKey(pushPublicKey),
-        });
-      const response = await fetch("/api/team/push-subscriptions", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", ...workspaceHeaders },
-        body: JSON.stringify({ subscription: subscription.toJSON() }),
-      });
-      const result = await response.json() as { enabled?: boolean; error?: string };
-      if (!response.ok || !result.enabled) throw new Error(result.error || "Could not enable push notifications.");
+      const endpoint = await enableWorkspacePushNotifications(workspaceHeaders, pushPublicKey);
       setPushEnabled(true);
-      setPushEndpoint(subscription.endpoint);
+      setPushEndpoint(endpoint);
     } catch (pushActionError: unknown) {
       setPushError(pushActionError instanceof Error ? pushActionError.message : "Could not enable push notifications.");
     } finally {
@@ -1484,13 +1460,7 @@ export default function WorkspaceTeam({
     setPushBusy(true);
     setPushError("");
     try {
-      const response = await fetch("/api/team/push-subscriptions", {
-        method: "DELETE",
-        headers: { "Content-Type": "application/json", ...workspaceHeaders },
-        body: JSON.stringify({ endpoint: pushEndpoint }),
-      });
-      const result = await response.json() as { error?: string };
-      if (!response.ok) throw new Error(result.error || "Could not disable push notifications.");
+      await disableWorkspacePushNotifications(workspaceHeaders, pushEndpoint);
       setPushEnabled(false);
       setPushEndpoint("");
     } catch (pushActionError: unknown) {
@@ -1738,7 +1708,7 @@ export default function WorkspaceTeam({
     && "serviceWorker" in navigator;
 
   if (loading) {
-    return <section aria-busy="true" className="team-workspace"><p role="status">Loading workspace…</p></section>;
+    return <section aria-busy="true" className="team-workspace"><p role="status">{t("Loading workspace…")}</p></section>;
   }
 
   if (!team?.joined) {
@@ -1746,12 +1716,31 @@ export default function WorkspaceTeam({
       return (
         <section className="team-workspace">
           <div className="team-heading">
-            <div><div className="date-eyebrow">WORKSPACE TEAM</div><h1>Manage Accountants</h1><p className="page-subtitle">Invite accountants and keep your team’s messages and files together.</p></div>
+            <div><div className="date-eyebrow">{t("WORKSPACE TEAM")}</div><h1>{t("Manage Accountants")}</h1><p className="page-subtitle">{t("Invite accountants and keep your team’s messages and files together.")}</p></div>
           </div>
           {error
-            ? <p className="team-error" role="alert">{error}</p>
-            : <p className="team-error" role="alert">Your Manager workspace could not be loaded. Sign in with an authorized Manager account and try again.</p>}
-          <button className="secondary-button" onClick={() => void loadData(true)} type="button">Retry</button>
+            ? <p className="team-error" role="alert">{t(error)}</p>
+            : <p className="team-error" role="alert">{t("Your Manager workspace could not be loaded. Sign in with an authorized Manager account and try again.")}</p>}
+          <button className="secondary-button" onClick={() => void loadData(true)} type="button">{t("Retry")}</button>
+        </section>
+      );
+    }
+
+    if (workspaceId && !joinOnly) {
+      return (
+        <section className="team-workspace">
+          <div className="team-heading">
+            <div>
+              <div className="date-eyebrow">{t("YOUR WORKSPACE")}</div>
+              <h1>{t("Workspace")}</h1>
+              <p className="page-subtitle">{t("Your selected workspace is saved. Sign in again to restore access without joining again.")}</p>
+            </div>
+          </div>
+          {error && <p className="team-error" role="alert">{t(error)}</p>}
+          <div className="team-action-row">
+            <button className="secondary-button" onClick={() => window.location.reload()} type="button">{t("Retry")}</button>
+            <a className="primary-button" href={`/?role=accountant&mode=login&workspaceId=${encodeURIComponent(workspaceId)}`}>{t("Sign in again")}</a>
+          </div>
         </section>
       );
     }
@@ -1759,20 +1748,20 @@ export default function WorkspaceTeam({
     return (
       <section className="team-workspace team-accountant-join">
         <div className="team-join-account-row">
-          <span>Signed in as <strong>{accountEmail || "your verified email"}</strong></span>
-          {onSwitchAccount && <button className="team-text-button" onClick={onSwitchAccount} type="button">Switch</button>}
+          <span>{t("Signed in as")} <strong>{accountEmail || t("your verified email")}</strong></span>
+          {onSwitchAccount && <button className="team-text-button" onClick={onSwitchAccount} type="button">{t("Switch")}</button>}
         </div>
         <div className="team-join-heading">
-          <div><div className="date-eyebrow">ACCOUNTANT ACCESS</div><h1>Verify Workspace Access</h1><p className="page-subtitle">Verify with the QR code or 8-character code provided by your manager.</p></div>
-          <span className="team-join-step">Step 2 of 3</span>
+          <div><div className="date-eyebrow">{t("ACCOUNTANT ACCESS")}</div><h1>{t("Verify Workspace Access")}</h1><p className="page-subtitle">{t("Verify with the QR code or 8-character code provided by your manager.")}</p></div>
+          <span className="team-join-step">{t("Step 2 of 3")}</span>
         </div>
-        {error && <p className="team-error" role="alert">{error}</p>}
-        {joinNotice && <p className="team-success" role="status">{joinNotice}</p>}
+        {error && <p className="team-error" role="alert">{t(error)}</p>}
+        {joinNotice && <p className="team-success" role="status">{t(joinNotice)}</p>}
         <form className="team-card team-join-card" onSubmit={(event) => { event.preventDefault(); void joinWorkspace(); }}>
           <div className="team-mobile-qr-options">
-              <div aria-label="Workspace invitation method" className="team-join-method-tabs" role="tablist">
-                <button aria-selected={joinMethod === "scan"} onClick={() => setJoinMethod("scan")} role="tab" type="button">Scan QR Photo</button>
-                <button aria-selected={joinMethod === "code"} onClick={() => { stopCamera(); setJoinMethod("code"); }} role="tab" type="button">Enter Code</button>
+              <div aria-label={t("Workspace invitation method")} className="team-join-method-tabs" role="tablist">
+                <button aria-selected={joinMethod === "scan"} onClick={() => setJoinMethod("scan")} role="tab" type="button">{t("Scan QR Photo")}</button>
+                <button aria-selected={joinMethod === "code"} onClick={() => { stopCamera(); setJoinMethod("code"); }} role="tab" type="button">{t("Enter Code")}</button>
               </div>
               {joinMethod === "scan" && (
                 <div className="team-mobile-qr-panel">
@@ -1788,33 +1777,33 @@ export default function WorkspaceTeam({
                     <svg aria-hidden="true" fill="none" height="36" viewBox="0 0 24 24" width="36">
                       <path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h2v2h-2zM18 14h2v2h-2zM14 18h2v2h-2zM18 18h2v2h-2z" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" />
                     </svg>
-                    <strong>Drop a QR image here or browse</strong>
-                    <small>Supports PNG, JPG, screenshots, and camera photos</small>
-                    <input accept="image/png,image/jpeg" aria-label="Browse for a QR invitation image" onChange={(event) => { const file = event.target.files?.[0]; if (file) void scanUploadedQr(file); event.currentTarget.value = ""; }} type="file" />
+                    <strong>{t("Drop a QR image here or browse")}</strong>
+                    <small>{t("Supports PNG, JPG, screenshots, and camera photos")}</small>
+                    <input accept="image/png,image/jpeg" aria-label={t("Browse for a QR invitation image")} onChange={(event) => { const file = event.target.files?.[0]; if (file) void scanUploadedQr(file); event.currentTarget.value = ""; }} type="file" />
                   </label>
                   <div className="team-qr-actions">
                     <label className="primary-button team-file-picker">
-                      Upload QR Picture
+                      {t("Upload QR Picture")}
                       <input accept="image/png,image/jpeg" onChange={(event) => { const file = event.target.files?.[0]; if (file) void scanUploadedQr(file); event.currentTarget.value = ""; }} type="file" />
                     </label>
                     {showMobileQrOptions && supportsQrCamera() && (
                       <button className="secondary-button" disabled={working || cameraActive} onClick={() => void scanWithCamera()} type="button">
-                        {cameraActive ? "Camera active" : "Take Photo"}
+                        {t(cameraActive ? "Camera active" : "Take Photo")}
                       </button>
                     )}
                   </div>
-                  {cameraActive && <div className="team-camera"><video autoPlay muted playsInline ref={videoRef} /><button className="secondary-button" onClick={stopCamera} type="button">Stop camera</button></div>}
-                  {isCompleteInvitationCode(joinCode) && <button className="primary-button" disabled={working} type="submit">{working ? "Joining…" : "Join Workspace"}</button>}
+                  {cameraActive && <div className="team-camera"><video autoPlay muted playsInline ref={videoRef} /><button className="secondary-button" onClick={stopCamera} type="button">{t("Stop camera")}</button></div>}
+                  {isCompleteInvitationCode(joinCode) && <button className="primary-button" disabled={working} type="submit">{t(working ? "Joining…" : "Join Workspace")}</button>}
                 </div>
               )}
               {joinMethod === "code" && (
                 <div className="team-code-panel">
-                  <label>Manager&apos;s Workspace Code
+                  <label>{t("Manager's Workspace Code")}
                     <input autoCapitalize="characters" autoComplete="off" inputMode="text" maxLength={9} onChange={(event) => setJoinCode(formatInvitationCode(event.target.value))} placeholder="XXXX-XXXX" spellCheck={false} value={joinCode} />
-                    <small>Enter the 8-character workspace code your manager shared with you.</small>
+                    <small>{t("Enter the 8-character workspace code your manager shared with you.")}</small>
                   </label>
                   <div className="team-action-row">
-                    <button className="primary-button" disabled={working || !isCompleteInvitationCode(joinCode)} type="submit">{working ? "Joining…" : "Join Workspace"}</button>
+                    <button className="primary-button" disabled={working || !isCompleteInvitationCode(joinCode)} type="submit">{t(working ? "Joining…" : "Join Workspace")}</button>
                   </div>
                 </div>
               )}
@@ -1824,12 +1813,12 @@ export default function WorkspaceTeam({
           <div className="team-card team-join-card" style={{ textAlign: "center", alignItems: "center" }}>
             <div className="team-card-heading" style={{ justifyContent: "center", textAlign: "center" }}>
               <div>
-                <h2>Share your Accountant QR or Access Code</h2>
-                <p>Or share this code with your Manager so they can connect you directly. Once connected, you will enter the workspace automatically.</p>
+                <h2>{t("Share your Accountant QR or Access Code")}</h2>
+                <p>{t("Or share this code with your Manager so they can connect you directly. Once connected, you will enter the workspace automatically.")}</p>
               </div>
             </div>
             <Image
-              alt="QR code for your Accountant connection code"
+              alt={t("QR code for your Accountant connection code")}
               height={160}
               src={accountantSelfAccess.qrCode}
               style={{ border: "1.5px solid #E5E7EB", borderRadius: "10px", padding: "6px", background: "#FFFFFF" }}
@@ -1851,7 +1840,7 @@ export default function WorkspaceTeam({
                 }}
                 type="button"
               >
-                {copiedSelfAccessCode ? "Copied!" : "Copy"}
+                {t(copiedSelfAccessCode ? "Copied!" : "Copy")}
               </button>
             </div>
           </div>
@@ -1872,27 +1861,27 @@ export default function WorkspaceTeam({
       <div className="team-heading">
         <div>
           <div className="date-eyebrow">
-            {role === "manager" ? "WORKSPACE TEAM" : accountantView === "settings" ? "WORKSPACE PREFERENCES" : "YOUR WORKSPACE"}
+            {t(role === "manager" ? "WORKSPACE TEAM" : accountantView === "settings" ? "WORKSPACE PREFERENCES" : "YOUR WORKSPACE")}
           </div>
           <h1 className={role === "accountant" && (accountantView === "messages" || accountantView === "documents") ? "accountant-workspace-title" : undefined}>
             {role === "manager"
-              ? "Manage Accountants"
+              ? t("Manage Accountants")
               : accountantView === "settings"
-                ? "Settings"
+                ? t("Settings")
                 : accountantView === "documents"
-                  ? "Documents"
+                  ? t("Documents")
                   : accountantView === "messages"
-                    ? "Messages"
-                    : team.workspace?.name ?? "Workspace"}
+                    ? t("Messages")
+                    : team.workspace?.name ?? t("Workspace")}
           </h1>
           <p className="page-subtitle">
             {role === "manager"
-              ? "Invite accountants and keep your team’s messages and files together."
+              ? t("Invite accountants and keep your team’s messages and files together.")
               : accountantView === "settings"
-                ? "Manage your CountaDocs workspace and profile."
+                ? t("Manage your CountaDocs workspace and profile.")
                 : accountantView === "documents"
-                  ? "Browse and submit requested documents connected to your workspace."
-                  : "Keep client conversations and document coordination together."}
+                  ? t("Browse and submit requested documents connected to your workspace.")
+                  : t("Keep client conversations and document coordination together.")}
           </p>
         </div>
         <div className="team-heading-actions">
@@ -1906,22 +1895,22 @@ export default function WorkspaceTeam({
               }}
               type="button"
             >
-              {settingsOpen ? "Close settings" : "Settings"}
+              {t(settingsOpen ? "Close settings" : "Settings")}
             </button>
           )}
-          {role === "manager" && <span className="team-member-count">{members.length} {members.length === 1 ? "member" : "members"}</span>}
+          {role === "manager" && <span className="team-member-count">{members.length} {t(members.length === 1 ? "member" : "members")}</span>}
         </div>
       </div>
 
-      {error && <p className="team-error" role="alert">{error}</p>}
-      {joinNotice && <p className="team-success" role="status">{joinNotice}</p>}
+      {error && <p className="team-error" role="alert">{t(error)}</p>}
+      {joinNotice && <p className="team-success" role="status">{t(joinNotice)}</p>}
 
       <div className={`team-grid${showAccountantNavigation ? " team-grid-accountant" : role === "accountant" ? " team-grid-accountant-content" : ""}`}>
         {showAccountantNavigation && (
-          <nav aria-label="Accountant workspace sections" className="team-accountant-nav">
-            <button aria-pressed={accountantView === "messages"} className={accountantView === "messages" ? "active" : ""} onClick={() => setAccountantView("messages")} type="button">Messages</button>
-            <button aria-pressed={accountantView === "documents"} className={accountantView === "documents" ? "active" : ""} onClick={() => { setAccountantDocumentsLoading(true); setAccountantView("documents"); }} type="button">Documents</button>
-            <button aria-pressed={accountantView === "settings"} className={accountantView === "settings" ? "active" : ""} onClick={() => { setPushError(""); setAccountantView("settings"); }} type="button">Settings</button>
+          <nav aria-label={t("Accountant workspace sections")} className="team-accountant-nav">
+            <button aria-pressed={accountantView === "messages"} className={accountantView === "messages" ? "active" : ""} onClick={() => setAccountantView("messages")} type="button">{t("Messages")}</button>
+            <button aria-pressed={accountantView === "documents"} className={accountantView === "documents" ? "active" : ""} onClick={() => { setAccountantDocumentsLoading(true); setAccountantView("documents"); }} type="button">{t("Documents")}</button>
+            <button aria-pressed={accountantView === "settings"} className={accountantView === "settings" ? "active" : ""} onClick={() => { setPushError(""); setAccountantView("settings"); }} type="button">{t("Settings")}</button>
           </nav>
         )}
         {settingsVisible && (
@@ -1931,7 +1920,7 @@ export default function WorkspaceTeam({
               fullName={accountantProfile.fullName}
               onSaveProfile={saveAccountantProfile}
               onSignOut={() => onSignOut?.()}
-              onSwitchWorkspace={onSwitchWorkspace}
+              onJoinAnotherWorkspace={onJoinAnotherWorkspace}
               publicWorkspaceId={team.workspace?.publicWorkspaceId || "WS-00001"}
               recoveryPhone={accountantProfile.recoveryPhone}
               signingOut={signingOut}
@@ -1940,15 +1929,16 @@ export default function WorkspaceTeam({
               <section aria-labelledby="team-settings-heading" className="content-card settings-card" style={{ marginTop: "20px" }}>
                 <div className="card-heading">
                   <div>
-                    <h2 id="team-settings-heading">Notification preferences</h2>
-                    <p>Notification preferences for this device and workspace.</p>
+                    <h2 id="team-settings-heading">{t("Notifications")}</h2>
+                    <p>{t("Choose how you receive workspace updates.")}</p>
                   </div>
                 </div>
                 <div className="settings-fields">
                   <div className="team-settings-grid">
-                    <label className="team-setting-option">
-                      <span><strong>In-app notification sound</strong><small>Plays only while this website is open.</small></span>
+                    <label className="team-setting-option team-setting-toggle">
+                      <span><strong>{t("In-app sound")}</strong><small>{t("Play a sound for activity while this site is open.")}</small></span>
                       <input
+                        aria-label={t("In-app sound")}
                         checked={soundEnabled}
                         onChange={(event) => {
                           const enabled = event.target.checked;
@@ -1962,33 +1952,10 @@ export default function WorkspaceTeam({
                         type="checkbox"
                       />
                     </label>
-                    <div className="team-setting-option team-setting-sound">
-                      <span><strong>Custom sound</strong><small>Choose an audio file up to 512 KB. Browser playback rules apply.</small></span>
-                      <div>
-                        <label className="secondary-button team-file-picker">Choose sound<input accept="audio/*" onChange={(event) => { saveCustomSound(event.target.files?.[0]); event.currentTarget.value = ""; }} type="file" /></label>
-                        {customSound && (
-                          <button
-                            className="team-text-button"
-                            onClick={() => {
-                              try {
-                                window.localStorage.removeItem("countadocs-workspace-custom-sound");
-                                setCustomSound("");
-                                setPushError("");
-                              } catch (storageError: unknown) {
-                                setPushError(storageError instanceof Error ? storageError.message : "Could not remove the custom sound.");
-                              }
-                            }}
-                            type="button"
-                          >
-                            Use default sound
-                          </button>
-                        )}
-                      </div>
-                    </div>
                     <div className="team-setting-option team-setting-push">
                       <span>
-                        <strong>Browser push notifications</strong>
-                        <small>Receive workspace alerts when the website is closed, if your browser and device support it.</small>
+                        <strong>{t("Push alerts")}</strong>
+                        <small>{t("Receive workspace alerts when the site is closed, if supported.")}</small>
                       </span>
                       {pushAvailable && browserPushSupported ? (
                         <button
@@ -1997,24 +1964,15 @@ export default function WorkspaceTeam({
                           onClick={() => void (pushEnabled ? disablePushNotifications() : enablePushNotifications())}
                           type="button"
                         >
-                          {pushBusy ? "Saving…" : pushEnabled ? "Disable for this workspace" : "Enable on this device"}
+                          {t(pushBusy ? "Saving…" : pushEnabled ? "Disable for this workspace" : "Enable on this device")}
                         </button>
                       ) : (
                         <span className="team-muted">
-                          {browserPushSupported ? "Push service is not configured." : "This browser does not support background push."}
+                          {t(browserPushSupported ? "Push service is not configured." : "This browser does not support background push.")}
                         </span>
                       )}
                     </div>
-                    {pushError && <p className="team-error" role="alert">{pushError}</p>}
-                  </div>
-                  <div>
-                    <button
-                      className="secondary-button"
-                      onClick={() => setJoinAnotherOpen((open) => !open)}
-                      type="button"
-                    >
-                      {joinAnotherOpen ? "Close invitation" : "Join another workspace"}
-                    </button>
+                    {pushError && <p className="team-error" role="alert">{t(pushError)}</p>}
                   </div>
                 </div>
               </section>
@@ -2022,17 +1980,18 @@ export default function WorkspaceTeam({
           ) : (
             <section aria-labelledby="team-settings-heading" className="team-card team-settings-card">
               <div className="team-card-heading">
-                <div><h2 id="team-settings-heading">Account settings</h2><p>Notification preferences for this device and workspace.</p></div>
+                <div><h2 id="team-settings-heading">{t("Notifications")}</h2><p>{t("Choose how you receive workspace updates.")}</p></div>
               </div>
               <div className="team-settings-grid">
                 <div className="team-settings-summary">
-                  <strong>{team.workspace?.name ?? "Workspace"}</strong>
-                  <span>Signed in as {role}</span>
-                  <span>{members.length} workspace {members.length === 1 ? "member" : "members"}</span>
+                  <strong>{team.workspace?.name ?? t("Workspace")}</strong>
+                  <span>{t("Signed in as")} {t(role)}</span>
+                  <span>{members.length} {t("workspace")} {t(members.length === 1 ? "member" : "members")}</span>
                 </div>
-                <label className="team-setting-option">
-                  <span><strong>In-app notification sound</strong><small>Plays only while this website is open.</small></span>
+                <label className="team-setting-option team-setting-toggle">
+                  <span><strong>{t("In-app sound")}</strong><small>{t("Play a sound for activity while this site is open.")}</small></span>
                   <input
+                    aria-label={t("In-app sound")}
                     checked={soundEnabled}
                     onChange={(event) => {
                       const enabled = event.target.checked;
@@ -2047,9 +2006,9 @@ export default function WorkspaceTeam({
                   />
                 </label>
                 <div className="team-setting-option team-setting-sound">
-                  <span><strong>Custom sound</strong><small>Choose an audio file up to 512 KB. Browser playback rules apply.</small></span>
+                  <span><strong>{t("Custom sound")}</strong><small>{t("Choose an audio file up to 512 KB. Browser playback rules apply.")}</small></span>
                   <div>
-                    <label className="secondary-button team-file-picker">Choose sound<input accept="audio/*" onChange={(event) => { saveCustomSound(event.target.files?.[0]); event.currentTarget.value = ""; }} type="file" /></label>
+                    <label className="secondary-button team-file-picker">{t("Choose sound")}<input accept="audio/*" onChange={(event) => { saveCustomSound(event.target.files?.[0]); event.currentTarget.value = ""; }} type="file" /></label>
                     {customSound && (
                       <button
                         className="team-text-button"
@@ -2064,15 +2023,15 @@ export default function WorkspaceTeam({
                         }}
                         type="button"
                       >
-                        Use default sound
+                        {t("Use default sound")}
                       </button>
                     )}
                   </div>
                 </div>
                 <div className="team-setting-option team-setting-push">
                   <span>
-                    <strong>Browser push notifications</strong>
-                    <small>Receive workspace alerts when the website is closed, if your browser and device support it.</small>
+                    <strong>{t("Push alerts")}</strong>
+                    <small>{t("Receive workspace alerts when the site is closed, if supported.")}</small>
                   </span>
                   {pushAvailable && browserPushSupported ? (
                     <button
@@ -2081,57 +2040,36 @@ export default function WorkspaceTeam({
                       onClick={() => void (pushEnabled ? disablePushNotifications() : enablePushNotifications())}
                       type="button"
                     >
-                      {pushBusy ? "Saving…" : pushEnabled ? "Disable for this workspace" : "Enable on this device"}
+                      {t(pushBusy ? "Saving…" : pushEnabled ? "Disable for this workspace" : "Enable on this device")}
                     </button>
                   ) : (
                     <span className="team-muted">
-                      {browserPushSupported ? "Push service is not configured." : "This browser does not support background push."}
+                      {t(browserPushSupported ? "Push service is not configured." : "This browser does not support background push.")}
                     </span>
                   )}
                 </div>
-                {pushError && <p className="team-error" role="alert">{pushError}</p>}
+                {pushError && <p className="team-error" role="alert">{t(pushError)}</p>}
               </div>
             </section>
           )
         )}
 
-        {role === "accountant" && accountantView === "settings" && joinAnotherOpen && (
-          <section className="team-card team-join-card">
-            <div className="team-card-heading"><div><h2>Join another workspace</h2><p>Use an invitation from another manager to add another authorized workspace.</p></div></div>
-            <form onSubmit={(event) => { event.preventDefault(); void joinWorkspace(); }}>
-              <label>8-character workspace access code
-                <input autoCapitalize="characters" autoComplete="off" inputMode="text" maxLength={9} onChange={(event) => setJoinCode(formatInvitationCode(event.target.value))} placeholder="XXXX-XXXX" spellCheck={false} value={joinCode} />
-              </label>
-              <div className="team-action-row">
-                <button className="primary-button" disabled={working || !isCompleteInvitationCode(joinCode)} type="submit">{working ? "Joining…" : "Join workspace"}</button>
-                {showMobileQrOptions && <div className="team-mobile-qr-options">
-                  <>
-                    {supportsQrCamera() && <button className="secondary-button" disabled={working || cameraActive} onClick={() => void scanWithCamera()} type="button">Scan QR</button>}
-                    <label className="secondary-button team-file-picker">Upload QR image<input accept="image/png,image/jpeg" onChange={(event) => { const file = event.target.files?.[0]; if (file) void scanUploadedQr(file); event.currentTarget.value = ""; }} type="file" /></label>
-                  </>
-                </div>}
-              </div>
-              {cameraActive && <div className="team-camera"><video autoPlay muted playsInline ref={videoRef} /><button className="secondary-button" onClick={stopCamera} type="button">Stop camera</button></div>}
-            </form>
-          </section>
-        )}
-
         {role === "manager" && (
           <section className="team-card team-invitation-card">
-            <div className="team-card-heading"><div><h2>Accountant invitations</h2><p>Generate one permanent XXXX-XXXX code and QR code for a specific accountant. It stays saved and can be revoked anytime.</p></div></div>
+            <div className="team-card-heading"><div><h2>{t("Accountant invitations")}</h2><p>{t("Generate one permanent XXXX-XXXX code and QR code for a specific accountant. It stays saved and can be revoked anytime.")}</p></div></div>
             <form className="team-invitation-form" onSubmit={(event) => { event.preventDefault(); void createInvitation(); }}>
-              <label htmlFor="accountant-invitation-email">Accountant email</label>
+              <label htmlFor="accountant-invitation-email">{t("Accountant email")}</label>
               <div>
                 <input autoComplete="email" id="accountant-invitation-email" onChange={(event) => setInvitationEmail(event.target.value)} placeholder="accountant@example.com" required type="email" value={invitationEmail} />
-                <button className="primary-button" disabled={working} type="submit">{working ? "Working…" : "Generate invitation"}</button>
+                <button className="primary-button" disabled={working} type="submit">{t(working ? "Working…" : "Generate invitation")}</button>
               </div>
             </form>
             {invitationCode && (
               <div className="team-new-invitation">
-                {invitationQr && <Image alt="QR code for the accountant invitation" height={160} src={invitationQr} unoptimized width={160} />}
-                <div className="team-invitation-code"><strong>{invitationCode}</strong><button className="secondary-button" onClick={() => void copyInvitationCode()} type="button">Copy code</button></div>
-                {invitationQr && <a className="secondary-button" download="accountant-invitation.png" href={invitationQr}>Download QR</a>}
-                <p>Share this permanent QR code or code only with the accountant you want to add.</p>
+                {invitationQr && <Image alt={t("QR code for the accountant invitation")} height={160} src={invitationQr} unoptimized width={160} />}
+                <div className="team-invitation-code"><strong>{invitationCode}</strong><button className="secondary-button" onClick={() => void copyInvitationCode()} type="button">{t("Copy code")}</button></div>
+                {invitationQr && <a className="secondary-button" download="accountant-invitation.png" href={invitationQr}>{t("Download QR")}</a>}
+                <p>{t("Share this permanent QR code or code only with the accountant you want to add.")}</p>
               </div>
             )}
             <div className="team-invitation-list">
@@ -2142,34 +2080,34 @@ export default function WorkspaceTeam({
                       {invitation.invitee_email ?? "Unassigned invitation"}
                       {invitation.access_code ? ` · ${invitation.access_code}` : ""}
                     </strong>
-                    <small>{invitation.uses_count}/{invitation.max_uses} verified · Permanent</small>
+                    <small>{invitation.uses_count}/{invitation.max_uses} {t("verified")} · {t("Permanent")}</small>
                   </span>
                   <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
                     {invitation.qr_code && (
                       <a className="team-text-button" download={`accountant-invitation-${invitation.access_code || invitation.id}.png`} href={invitation.qr_code}>
-                        Download QR
+                        {t("Download QR")}
                       </a>
                     )}
-                    <button className="team-text-button" disabled={working} onClick={() => void revokeInvitation(invitation.id)} type="button">Revoke</button>
+                    <button className="team-text-button" disabled={working} onClick={() => void revokeInvitation(invitation.id)} type="button">{t("Revoke")}</button>
                   </div>
                 </div>
               ))}
-              {activeInvitations.length === 0 && <p className="team-muted">No active invitations.</p>}
+              {activeInvitations.length === 0 && <p className="team-muted">{t("No active invitations.")}</p>}
             </div>
             <div className="manager-accountant-connect">
-              <h3>Connect an Accountant using their code</h3>
-              <p>Scan or upload the Accountant’s QR code, or enter their written access code. Both methods connect to the exact same Accountant workspace.</p>
+              <h3>{t("Connect an Accountant using their code")}</h3>
+              <p>{t("Scan or upload the Accountant’s QR code, or enter their written access code. Both methods connect to the exact same Accountant workspace.")}</p>
               <form onSubmit={(event) => { event.preventDefault(); void connectAccountantByCode(); }}>
-                <label htmlFor="connect-accountant-email">Accountant email (optional verification)</label>
+                <label htmlFor="connect-accountant-email">{t("Accountant email (optional verification)")}</label>
                 <input
                   autoComplete="email"
                   id="connect-accountant-email"
                   onChange={(event) => setConnectAccountantEmail(event.target.value)}
-                  placeholder="accountant@example.com (optional)"
+                  placeholder={t("accountant@example.com (optional)")}
                   type="email"
                   value={connectAccountantEmail}
                 />
-                <label htmlFor="accountant-connection-code">Accountant access code or pasted QR content</label>
+                <label htmlFor="accountant-connection-code">{t("Accountant access code or pasted QR content")}</label>
                 <input
                   autoCapitalize="characters"
                   autoComplete="off"
@@ -2182,15 +2120,15 @@ export default function WorkspaceTeam({
                 />
                 <div className="team-action-row">
                   <button className="primary-button" disabled={working || !isCompleteInvitationCode(connectAccountantCode)} type="submit">
-                    {working ? "Connecting…" : "Connect Accountant"}
+                    {t(working ? "Connecting…" : "Connect Accountant")}
                   </button>
                   {supportsQrCamera() && (
                     <button className="secondary-button" disabled={working || cameraActive} onClick={() => void scanWithCamera("connect")} type="button">
-                      Scan QR
+                      {t("Scan QR")}
                     </button>
                   )}
                   <label className="secondary-button team-file-picker">
-                    Upload QR image
+                    {t("Upload QR image")}
                     <input
                       accept="image/png,image/jpeg"
                       onChange={(event) => {
@@ -2205,26 +2143,26 @@ export default function WorkspaceTeam({
                 {cameraActive && (
                   <div className="team-camera">
                     <video autoPlay muted playsInline ref={videoRef} />
-                    <button className="secondary-button" onClick={stopCamera} type="button">Stop camera</button>
+                    <button className="secondary-button" onClick={stopCamera} type="button">{t("Stop camera")}</button>
                   </div>
                 )}
               </form>
-              {connectAccountantNotice && <p className="team-success" role="status">{connectAccountantNotice}</p>}
+              {connectAccountantNotice && <p className="team-success" role="status">{t(connectAccountantNotice)}</p>}
             </div>
           </section>
         )}
 
         {role === "manager" && (
           <section className="team-card">
-            <div className="team-card-heading"><div><h2>Accountants</h2><p>People who can access this workspace.</p></div></div>
+            <div className="team-card-heading"><div><h2>{t("Accountants")}</h2><p>{t("People who can access this workspace.")}</p></div></div>
             <div className="team-member-list">
               {members.filter((member) => member.role === "accountant").map((member) => (
                 <div className="team-member-row" key={member.userId}>
                   <span className="team-member-avatar">{member.name.slice(0, 1).toUpperCase()}</span>
-                  <span><strong>{member.name}</strong><small>{member.email || "Accountant"}{member.joinedAt ? ` · Joined ${formatTime(member.joinedAt)}` : ""}</small></span>
+                  <span><strong>{member.name}</strong><small>{member.email || t("Accountant")}{member.joinedAt ? ` · ${t("Joined")} ${formatTime(member.joinedAt, locale)}` : ""}</small></span>
                 </div>
               ))}
-              {members.filter((member) => member.role === "accountant").length === 0 && <p className="team-muted">Accountants who accept an invitation will appear here.</p>}
+              {members.filter((member) => member.role === "accountant").length === 0 && <p className="team-muted">{t("Accountants who accept an invitation will appear here.")}</p>}
             </div>
           </section>
         )}
@@ -2257,7 +2195,7 @@ export default function WorkspaceTeam({
             />
           ) : (
             <section className="team-card team-messages-card" id="team-messages-card">
-              <div className="team-card-heading"><div><h2>Workspace messages</h2><p>One shared conversation for your team. {unreadNotifications > 0 ? `${unreadNotifications} unread notification(s).` : ""}</p></div></div>
+              <div className="team-card-heading"><div><h2>{t("Workspace messages")}</h2><p>{t("One shared conversation for your team.")} {unreadNotifications > 0 ? `${unreadNotifications} ${t("unread notification(s).")}` : ""}</p></div></div>
               <div aria-live="polite" className="team-message-list">
                 {messages.map((message) => {
                   const isOwnMessage = message.sender_role
@@ -2269,44 +2207,44 @@ export default function WorkspaceTeam({
                     : readBy.length > 0;
                   return (
                     <article className={`team-message${isOwnMessage ? " own" : ""}${editingMessageId === message.id ? " message-editing" : ""}`} id={`team-message-${message.id}`} key={message.id}>
-                      <div className="team-message-meta"><strong>{message.sender_name}</strong><time dateTime={message.created_at}>{formatTime(message.created_at)}</time></div>
+                      <div className="team-message-meta"><strong>{message.sender_name}</strong><time dateTime={message.created_at}>{formatTime(message.created_at, locale)}</time></div>
                       {isOwnMessage && (
                         <button
                           className="team-message-edit-button"
                           onClick={() => startEditingTeamMessage(message)}
                           type="button"
                         >
-                          Edit
+                          {t("Edit")}
                         </button>
                       )}
                       <p>{message.content}</p>
                       {!isOwnMessage && (
-                        <span aria-label="Read" className="team-read-status read">
+                        <span aria-label={t("Read")} className="team-read-status read">
                           <span aria-hidden="true">✓✓</span>
                         </span>
                       )}
-                      {editedMessageIds.has(message.id) && <small className="message-edited-label">(edited)</small>}
+                      {editedMessageIds.has(message.id) && <small className="message-edited-label">{t("(edited)")}</small>}
                       {isOwnMessage && (
-                        <span aria-label={isMessageRead ? "Read" : "Sent"} className={`team-read-status${isMessageRead ? " read" : ""}`}>
+                        <span aria-label={t(isMessageRead ? "Read" : "Sent")} className={`team-read-status${isMessageRead ? " read" : ""}`}>
                           <span aria-hidden="true">✓✓</span>
-                          {readBy.length > 0 ? ` Read by ${readBy.join(", ")}` : ""}
+                          {readBy.length > 0 ? ` ${t("Read by")} ${readBy.join(", ")}` : ""}
                         </span>
                       )}
                     </article>
                   );
                 })}
-                {messages.length === 0 && <p className="team-muted">No team messages yet. Send the first message.</p>}
+                {messages.length === 0 && <p className="team-muted">{t("No team messages yet. Send the first message.")}</p>}
               </div>
               {editingMessageId && (
                 <div className="message-editing-bar" role="status">
-                  <strong>Editing message</strong>
+                  <strong>{t("Editing message")}</strong>
                   <span>{messages.find((message) => message.id === editingMessageId)?.content}</span>
-                  <button aria-label="Cancel editing" onClick={cancelEditingTeamMessage} title="Cancel editing" type="button">×</button>
+                  <button aria-label={t("Cancel editing")} onClick={cancelEditingTeamMessage} title={t("Cancel editing")} type="button">×</button>
                 </div>
               )}
               <form className="team-compose" onSubmit={(event) => void submitTeamMessage(event)}>
                 <textarea
-                  aria-label={editingMessageId ? "Edit message" : "Write a message to your team"}
+                  aria-label={t(editingMessageId ? "Edit message" : "Write a message to your team")}
                   maxLength={4000}
                   onChange={(event) => setMessageDraft(event.target.value)}
                   onKeyDown={(event) => {
@@ -2317,12 +2255,12 @@ export default function WorkspaceTeam({
                     }
                     if (event.key === "Escape" && editingMessageId) cancelEditingTeamMessage();
                   }}
-                  placeholder={editingMessageId ? "Edit message…" : "Write a message to your team…"}
+                  placeholder={t(editingMessageId ? "Edit message…" : "Write a message to your team…")}
                   ref={messageComposerRef}
                   value={messageDraft}
                 />
                 <button className="primary-button" disabled={working || !messageDraft.trim()} type="submit">
-                  {editingMessageId ? "Save edit" : "Send message"}
+                  {t(editingMessageId ? "Save edit" : "Send message")}
                 </button>
               </form>
             </section>
@@ -2331,27 +2269,27 @@ export default function WorkspaceTeam({
 
         {role === "manager" && (
           <section className="team-card">
-            <div className="team-card-heading"><div><h2>Send a nudge</h2><p>Send an immediate notification to every accountant in this workspace.</p></div></div>
+            <div className="team-card-heading"><div><h2>{t("Send a nudge")}</h2><p>{t("Send an immediate notification to every accountant in this workspace.")}</p></div></div>
             <form className="team-nudge-form" onSubmit={(event) => void sendNudge(event)}>
-              <textarea maxLength={500} onChange={(event) => setNudgeDraft(event.target.value)} placeholder="Add a short message…" value={nudgeDraft} />
+              <textarea maxLength={500} onChange={(event) => setNudgeDraft(event.target.value)} placeholder={t("Add a short message…")} value={nudgeDraft} />
               <div className="team-nudge-controls">
                 <select onChange={(event) => setNotificationType(event.target.value as "nudge" | "reminder" | "update")} value={notificationType}>
-                  <option value="nudge">Nudge</option>
-                  <option value="reminder">Reminder</option>
-                  <option value="update">Important update</option>
+                  <option value="nudge">{t("Nudge")}</option>
+                  <option value="reminder">{t("Reminder")}</option>
+                  <option value="update">{t("Important update")}</option>
                 </select>
                 <select onChange={(event) => setNotificationRecipientId(event.target.value)} value={notificationRecipientId}>
-                  <option value="">All accountants</option>
+                  <option value="">{t("All accountants")}</option>
                   {members.filter((member) => member.role === "accountant").map((member) => (
                     <option key={member.userId} value={member.userId}>{member.name}</option>
                   ))}
                 </select>
               </div>
               <button className="secondary-button" disabled={working || !nudgeDraft.trim()} type="submit">
-                {working ? "Sending…" : notificationType === "reminder" ? "Send reminder" : notificationType === "update" ? "Send update" : "Send nudge"}
+                {t(working ? "Sending…" : notificationType === "reminder" ? "Send reminder" : notificationType === "update" ? "Send update" : "Send nudge")}
               </button>
             </form>
-            {nudgeNotice && <p className="team-success" role="status">{nudgeNotice}</p>}
+            {nudgeNotice && <p className="team-success" role="status">{t(nudgeNotice)}</p>}
           </section>
         )}
 
@@ -2370,33 +2308,33 @@ export default function WorkspaceTeam({
             />
           ) : (
             <section className="team-card team-files-card">
-              <div className="team-card-heading"><div><h2>Shared workspace files</h2><p>Private files available only to this workspace.</p></div>
-                <label className={`secondary-button team-file-picker${uploadProgress !== null ? " disabled" : ""}`}>Upload file<input accept={Array.from(allowedTypes).join(",")} disabled={uploadProgress !== null} onChange={(event) => { const file = event.target.files?.[0]; if (file) uploadFile(file); event.currentTarget.value = ""; }} type="file" /></label>
+              <div className="team-card-heading"><div><h2>{t("Shared workspace files")}</h2><p>{t("Private files available only to this workspace.")}</p></div>
+                <label className={`secondary-button team-file-picker${uploadProgress !== null ? " disabled" : ""}`}>{t("Upload file")}<input accept={Array.from(allowedTypes).join(",")} disabled={uploadProgress !== null} onChange={(event) => { const file = event.target.files?.[0]; if (file) uploadFile(file); event.currentTarget.value = ""; }} type="file" /></label>
               </div>
-              {uploadProgress !== null && <div aria-label={`Upload progress: ${uploadProgress}%`} aria-valuemax={100} aria-valuemin={0} aria-valuenow={uploadProgress} className="team-progress" role="progressbar"><span style={{ width: `${uploadProgress}%` }} /></div>}
+              {uploadProgress !== null && <div aria-label={`${t("Upload progress")}: ${uploadProgress}%`} aria-valuemax={100} aria-valuemin={0} aria-valuenow={uploadProgress} className="team-progress" role="progressbar"><span style={{ width: `${uploadProgress}%` }} /></div>}
               <div className="team-file-list">
                 {files.map((file) => (
                   <div className="team-file-row" id={`team-file-${file.id}`} key={file.id}>
                     <span className="team-file-icon" aria-hidden="true">▤</span>
-                    <span><strong>{file.file_name}</strong><small>{messageName(file.uploaded_by)} · {formatFileSize(Number(file.size_bytes))} · {formatTime(file.created_at)}</small></span>
-                    {file.signed_url && <a className="team-text-button" href={file.signed_url} rel="noreferrer" target="_blank">Download</a>}
+                    <span><strong>{file.file_name}</strong><small>{messageName(file.uploaded_by)} · {formatFileSize(Number(file.size_bytes))} · {formatTime(file.created_at, locale)}</small></span>
+                    {file.signed_url && <a className="team-text-button" href={file.signed_url} rel="noreferrer" target="_blank">{t("Download")}</a>}
                   </div>
                 ))}
-                {files.length === 0 && <p className="team-muted">No shared workspace files yet.</p>}
+                {files.length === 0 && <p className="team-muted">{t("No shared workspace files yet.")}</p>}
               </div>
             </section>
           )
         )}
 
         {role === "manager" && <section className="team-card">
-          <div className="team-card-heading"><div><h2>Notifications</h2><p>Messages, nudges, and file updates for this account.</p></div></div>
+          <div className="team-card-heading"><div><h2>{t("Notifications")}</h2><p>{t("Messages, nudges, and file updates for this account.")}</p></div></div>
           <div className="team-notification-list">
             {notifications.map((notification) => (
               <button className={`team-notification${notification.is_read ? "" : " unread"}`} key={notification.id} onClick={() => void markNotificationRead(notification)} type="button">
-                <strong>{notification.title}</strong><span>{notification.message}</span><time dateTime={notification.created_at}>{formatTime(notification.created_at)}</time>
+                <strong>{t(notification.title)}</strong><span>{t(notification.message)}</span><time dateTime={notification.created_at}>{formatTime(notification.created_at, locale)}</time>
               </button>
             ))}
-            {notifications.length === 0 && <p className="team-muted">No workspace notifications.</p>}
+            {notifications.length === 0 && <p className="team-muted">{t("No workspace notifications.")}</p>}
           </div>
         </section>}
       </div>
@@ -2417,20 +2355,20 @@ export default function WorkspaceTeam({
             <div className="modal-heading">
               <div>
                 <span className="modal-icon">📌</span>
-                <h2 id="accountant-replace-oldest-pin-title">Replace oldest pin?</h2>
-                <p id="accountant-replace-oldest-pin-description">Your pin will replace the oldest one.</p>
+                <h2 id="accountant-replace-oldest-pin-title">{t("Replace oldest pin?")}</h2>
+                <p id="accountant-replace-oldest-pin-description">{t("Your pin will replace the oldest one.")}</p>
               </div>
             </div>
             <div className="modal-actions">
               <button className="cancel-button" onClick={() => setPinReplacementMessageId(null)} type="button">
-                Cancel
+                {t("Cancel")}
               </button>
               <button
                 className="primary-button"
                 onClick={() => void toggleTeamMessagePin(pinReplacementMessageId, true, true)}
                 type="button"
               >
-                Continue
+                {t("Continue")}
               </button>
             </div>
           </section>
