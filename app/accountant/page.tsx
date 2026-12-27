@@ -16,6 +16,7 @@ import {
   getServerManagedAccessToken,
   getSupabaseClient,
 } from "@/lib/supabase";
+import { isOverdueWorkspaceNotification } from "@/lib/workspace-notifications";
 import { saveLocalePreference, useLocale } from "@/lib/locale";
 import type { Locale } from "@/lib/locale";
 import { translate } from "@/lib/translations";
@@ -111,7 +112,7 @@ function getAccountantNotificationClassName(notification: TeamNotification) {
   if (notification.type === "nudge" || notification.type === "reminder") {
     classes.push("deadline-reminder");
   }
-  if (/\b(?:action needed|overdue|past due)\b/i.test(`${notification.title} ${notification.message}`)) {
+  if (isOverdueWorkspaceNotification(notification)) {
     classes.push("deadline-overdue");
   }
   return classes.join(" ");

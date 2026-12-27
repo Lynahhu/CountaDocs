@@ -267,6 +267,23 @@ async function processDueDeadlines(admin: ReturnType<typeof createClient>, now: 
   };
 }
 
+async function processOverdueAccountantRequestNotifications(
+  admin: ReturnType<typeof createClient>,
+  now: Date,
+) {
+  const { data, error } = await admin.rpc("create_overdue_accountant_request_notifications", {
+    p_now: now.toISOString(),
+    p_limit: 50,
+  });
+  if (error) {
+    throw new Error(`Could not create overdue Accountant request notifications: ${error.message}`);
+  }
+  if (typeof data !== "number" || !Number.isInteger(data) || data < 0) {
+    throw new Error("The overdue Accountant request notification dispatcher returned an invalid count.");
+  }
+  return data;
+}
+
 Deno.serve(async (request) => {
   if (request.method !== "POST") return jsonResponse(405, { error: "Use POST to run the deadline dispatcher." });
 
@@ -286,10 +303,12 @@ Deno.serve(async (request) => {
     auth: { persistSession: false, autoRefreshToken: false },
   });
   try {
-    const result = await processDueDeadlines(admin, new Date());
-    return jsonResponse(200, result);
+    const now = new Date();
+    const result = await processDueDeadlines(admin, now);
+    const overdueAccountantNotifications = await processOverdueAccountantRequestNotifications(admin, now);
+    return jsonResponse(200, { ...result, overdueAccountantNotifications });
   } catch (error) {
-    console.error("Could not process client deadlines:", error);
-    return jsonResponse(500, { error: "Could not process client deadlines." });
+    console.error("Could not process scheduled deadlines:", error);
+    return jsonResponse(500, { error: "Could not process scheduled deadlines." });
   }
 });

@@ -2164,6 +2164,7 @@ h1, h2, h3, p { margin-top: 0; }
 .team-compose, .team-nudge-form { display: grid; justify-items: end; gap: 9px; }
 .team-compose textarea, .team-nudge-form textarea { width: 100%; min-height: 64px; padding: 10px 11px; border: 1px solid #dce8df; border-radius: 7px; color: #35413c; background: #fff; font: inherit; font-size: 11px; resize: vertical; }
 .team-nudge-controls { display: grid; width: 100%; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.team-nudge-controls .team-nudge-request-select { grid-column: 1 / -1; }
 .team-nudge-controls select { min-width: 0; height: 38px; padding: 0 10px; border: 1px solid #dce8df; border-radius: 7px; color: #35413c; background: #fff; font: inherit; font-size: 11px; }
 .team-settings-grid { display: grid; gap: 10px; }
 .team-settings-summary, .team-setting-option { display: flex; min-width: 0; align-items: center; justify-content: space-between; gap: 12px; padding: 11px 12px; border: 1px solid #e0ebe3; border-radius: 8px; background: #fff; }
@@ -2189,6 +2190,12 @@ h1, h2, h3, p { margin-top: 0; }
 .team-progress span { display: block; height: 100%; border-radius: inherit; background: #218557; transition: width .15s ease; }
 .team-notification { display: grid; gap: 5px; padding: 10px; border: 1px solid #e1ebe4; border-radius: 7px; color: #35413c; background: #fff; cursor: pointer; text-align: left; }
 .team-notification.unread { border-color: #b7d9c2; background: #eaf6f0; }
+.team-notification.deadline-reminder { border-color: #e5e7eb; background: #fff; }
+.team-notification.deadline-overdue { border-color: #f0d1d1; border-left: 3px solid #bd6b6b; background: #FEF2F2; color: #1f2937; }
+.team-notification.deadline-overdue strong { color: #111827; }
+.team-notification.deadline-overdue span { color: #1f2937; }
+.team-notification.deadline-overdue time { color: #4b5563; }
+.team-notification.deadline-overdue:hover { background: #FEE2E2; }
 .team-notification strong { font-size: 10px; }
 .team-notification span { font-size: 10px; line-height: 1.45; }
 .team-notification time { color: #87918d; font-size: 8px; }

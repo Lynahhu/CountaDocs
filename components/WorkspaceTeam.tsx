@@ -19,6 +19,7 @@ import type { DocumentTypeOption } from "@/lib/document-types";
 import { useLocale } from "@/lib/locale";
 import type { Locale } from "@/lib/locale";
 import { translate } from "@/lib/translations";
+import { isOverdueWorkspaceNotification } from "@/lib/workspace-notifications";
 import {
   disableWorkspacePushNotifications,
   enableWorkspacePushNotifications,
@@ -75,6 +76,16 @@ export type TeamNotification = {
   target_url: string | null;
   is_read: boolean;
   created_at: string;
+};
+type NudgeRequestOption = {
+  id: string;
+  accountant_id: string;
+  label: string;
+  required_document_count: number;
+  uploaded_count: number;
+  deadline_at: string | null;
+  status: "pending" | "submitted" | "cancelled";
+  client: { name: string | null; company_name: string | null } | null;
 };
 const managerOnlyDocumentNotificationTitles = new Set([
   "Document submitted",
@@ -241,6 +252,15 @@ function formatTime(value: string, locale: Locale) {
   return new Intl.DateTimeFormat(localeTag, { dateStyle: "medium", timeStyle: "short" }).format(new Date(value));
 }
 
+async function playWorkspaceAudio(source: string, soundLabel: string) {
+  try {
+    const audio = new Audio(source);
+    await audio.play();
+  } catch (audioError: unknown) {
+    console.warn(`The browser blocked the ${soundLabel}:`, audioError);
+  }
+}
+
 function formatFileSize(size: number) {
   return size < 1024 * 1024
     ? `${Math.max(1, Math.round(size / 1024))} KB`
@@ -336,6 +356,8 @@ export default function WorkspaceTeam({
   const [editedMessageIds, setEditedMessageIds] = useState<Set<string>>(() => new Set());
   const [nudgeDraft, setNudgeDraft] = useState("");
   const [nudgeNotice, setNudgeNotice] = useState("");
+  const [nudgeRequestId, setNudgeRequestId] = useState("");
+  const [nudgeRequestOptions, setNudgeRequestOptions] = useState<NudgeRequestOption[]>([]);
   const [notificationType, setNotificationType] = useState<"nudge" | "reminder" | "update">("nudge");
   const [notificationRecipientId, setNotificationRecipientId] = useState("");
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
@@ -389,6 +411,7 @@ export default function WorkspaceTeam({
   const cameraStreamRef = useRef<MediaStream | null>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const messageComposerRef = useRef<HTMLTextAreaElement>(null);
+  const nudgeRequestOptionsLoadingRef = useRef(false);
   const workspaceHeaders = useMemo(() => {
     const headers: Record<string, string> = {};
     if (accessToken) headers.Authorization = `Bearer ${accessToken}`;
@@ -931,28 +954,21 @@ export default function WorkspaceTeam({
     }
     if (!soundEnabled || incomingNotifications.length === 0) return;
 
-    if (customSound) {
-      const audio = new Audio(customSound);
-      void audio.play().catch((audioError: unknown) => {
-        console.warn("The browser blocked the workspace notification sound:", audioError);
-      });
-      return;
-    }
-
-    try {
-      const context = new AudioContext();
-      const oscillator = context.createOscillator();
-      const gain = context.createGain();
-      oscillator.frequency.value = 740;
-      gain.gain.value = 0.06;
-      oscillator.connect(gain);
-      gain.connect(context.destination);
-      oscillator.start();
-      oscillator.stop(context.currentTime + 0.14);
-      oscillator.onended = () => void context.close();
-    } catch (soundError: unknown) {
-      console.warn("Could not play the workspace notification sound:", soundError);
-    }
+    const hasOverdueNotification = incomingNotifications.some(isOverdueWorkspaceNotification);
+    const hasStandardNotification = incomingNotifications.some(
+      (notification) => !isOverdueWorkspaceNotification(notification),
+    );
+    void (async () => {
+      if (hasOverdueNotification) {
+        await playWorkspaceAudio("/sounds/overdue.mp3", "overdue notification sound");
+      }
+      if (!hasStandardNotification) return;
+      if (customSound) {
+        await playWorkspaceAudio(customSound, "workspace notification sound");
+      } else {
+        await playWorkspaceAudio("/sounds/notification.mp3", "workspace notification sound");
+      }
+    })();
   }, [customSound, loading, notifications, soundEnabled]);
 
   useEffect(() => {
@@ -1398,10 +1414,39 @@ export default function WorkspaceTeam({
     if (editingMessageId) messageComposerRef.current?.focus();
   }, [editingMessageId]);
 
+  async function loadNudgeRequestOptions() {
+    if (role !== "manager" || !team?.joined || nudgeRequestOptionsLoadingRef.current) return;
+    nudgeRequestOptionsLoadingRef.current = true;
+    try {
+      const response = await fetch("/api/team/accountant-requests", {
+        cache: "no-store",
+        headers: workspaceHeaders,
+      });
+      const result = await response.json() as {
+        data?: { requests?: NudgeRequestOption[] };
+        error?: string;
+      };
+      if (!response.ok || !Array.isArray(result.data?.requests)) {
+        throw new Error(result.error || "Could not load Accountant requests for nudges.");
+      }
+      setNudgeRequestOptions(result.data.requests.filter((request) =>
+        request.status !== "cancelled"
+        && request.uploaded_count < request.required_document_count
+      ));
+    } catch (requestError: unknown) {
+      setError(requestError instanceof Error
+        ? requestError.message
+        : "Could not load Accountant requests for nudges.");
+    } finally {
+      nudgeRequestOptionsLoadingRef.current = false;
+    }
+  }
+
   async function sendNudge(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const message = nudgeDraft.trim();
     if (!message || working) return;
+    const requestId = nudgeRequestId || undefined;
     setWorking(true);
     setError("");
     setNudgeNotice("");
@@ -1413,11 +1458,16 @@ export default function WorkspaceTeam({
           message,
           type: notificationType,
           recipientId: notificationRecipientId || undefined,
+          requestId,
         }),
       });
       const result = await response.json() as { data?: { sentCount?: number }; error?: string };
       if (!response.ok) throw new Error(result.error || "Could not send the nudge.");
       setNudgeDraft("");
+      if (requestId) {
+        setNudgeRequestId("");
+        setNotificationRecipientId("");
+      }
       setNudgeNotice(`Notification sent to ${result.data?.sentCount ?? 0} accountant(s).`);
       await loadData();
     } catch (actionError: unknown) {
@@ -2380,16 +2430,46 @@ export default function WorkspaceTeam({
 
         {role === "manager" && (
           <section className="team-card">
-            <div className="team-card-heading"><div><h2>{t("Send a nudge")}</h2><p>{t("Send an immediate notification to every accountant in this workspace.")}</p></div></div>
+            <div className="team-card-heading"><div><h2>{t("Send a nudge")}</h2><p>{t("Send an immediate notification to accountants in this workspace, or link it to a document request.")}</p></div></div>
             <form className="team-nudge-form" onSubmit={(event) => void sendNudge(event)}>
               <textarea maxLength={500} onChange={(event) => setNudgeDraft(event.target.value)} placeholder={t("Add a short message…")} value={nudgeDraft} />
               <div className="team-nudge-controls">
+                <select
+                  aria-label={t("Document request")}
+                  className="team-nudge-request-select"
+                  onChange={(event) => {
+                    const selectedRequestId = event.target.value;
+                    const selectedRequest = nudgeRequestOptions.find((request) => request.id === selectedRequestId);
+                    setNudgeRequestId(selectedRequestId);
+                    setNotificationRecipientId(selectedRequest?.accountant_id ?? "");
+                  }}
+                  onFocus={() => void loadNudgeRequestOptions()}
+                  value={nudgeRequestId}
+                >
+                  <option value="">{t("General nudge (not linked to a request)")}</option>
+                  {nudgeRequestOptions.map((request) => {
+                    const accountantName = team?.members?.find((member) => member.userId === request.accountant_id)?.name
+                      ?? t("Accountant");
+                    const clientName = request.client?.company_name || request.client?.name || "";
+                    const clientLabel = clientName ? ` · ${clientName}` : "";
+                    const deadline = request.deadline_at ? ` · ${formatTime(request.deadline_at, locale)}` : "";
+                    return (
+                      <option key={request.id} value={request.id}>
+                        {`${request.label}${clientLabel} · ${accountantName}${deadline}`}
+                      </option>
+                    );
+                  })}
+                </select>
                 <select onChange={(event) => setNotificationType(event.target.value as "nudge" | "reminder" | "update")} value={notificationType}>
                   <option value="nudge">{t("Nudge")}</option>
                   <option value="reminder">{t("Reminder")}</option>
                   <option value="update">{t("Important update")}</option>
                 </select>
-                <select onChange={(event) => setNotificationRecipientId(event.target.value)} value={notificationRecipientId}>
+                <select
+                  disabled={Boolean(nudgeRequestId)}
+                  onChange={(event) => setNotificationRecipientId(event.target.value)}
+                  value={notificationRecipientId}
+                >
                   <option value="">{t("All accountants")}</option>
                   {members.filter((member) => member.role === "accountant").map((member) => (
                     <option key={member.userId} value={member.userId}>{member.name}</option>
@@ -2441,7 +2521,12 @@ export default function WorkspaceTeam({
           <div className="team-card-heading"><div><h2>{t("Notifications")}</h2><p>{t("Messages, nudges, and file updates for this account.")}</p></div></div>
           <div className="team-notification-list">
             {notifications.map((notification) => (
-              <button className={`team-notification${notification.is_read ? "" : " unread"}`} key={notification.id} onClick={() => void markNotificationRead(notification)} type="button">
+              <button
+                className={`team-notification${notification.is_read ? "" : " unread"}${notification.type === "nudge" || notification.type === "reminder" ? " deadline-reminder" : ""}${isOverdueWorkspaceNotification(notification) ? " deadline-overdue" : ""}`}
+                key={notification.id}
+                onClick={() => void markNotificationRead(notification)}
+                type="button"
+              >
                 <strong>{t(notification.title)}</strong><span>{t(notification.message)}</span><time dateTime={notification.created_at}>{formatTime(notification.created_at, locale)}</time>
               </button>
             ))}

@@ -32,12 +32,16 @@ export async function POST(request: Request) {
   const message = isRecord(payload) && typeof payload.message === "string" ? payload.message.trim() : "";
   const typeValue = isRecord(payload) ? payload.type : undefined;
   const recipientValue = isRecord(payload) ? payload.recipientId : undefined;
+  const requestIdValue = isRecord(payload) ? payload.requestId : undefined;
   const targetViewValue = isRecord(payload) ? payload.targetView : undefined;
   const type = typeValue === undefined ? "nudge" : typeValue;
   const targetView = targetViewValue === undefined ? null : targetViewValue;
   const recipientId = recipientValue === undefined || recipientValue === ""
     ? null
     : recipientValue;
+  const requestId = requestIdValue === undefined || requestIdValue === ""
+    ? null
+    : requestIdValue;
   if (!message || message.length > 500) {
     return Response.json({ error: "Enter a notification message of 1 to 500 characters." }, { status: 400 });
   }
@@ -50,6 +54,56 @@ export async function POST(request: Request) {
   if (recipientId !== null && (typeof recipientId !== "string" || !uuidPattern.test(recipientId))) {
     return Response.json({ error: "Choose a valid accountant recipient." }, { status: 400 });
   }
+  if (requestId !== null && (typeof requestId !== "string" || !uuidPattern.test(requestId))) {
+    return Response.json({ error: "Choose a valid document request." }, { status: 400 });
+  }
+
+  let linkedRequest: {
+    id: string;
+    accountant_id: string;
+    label: string;
+    required_document_count: number;
+    deadline_at: string | null;
+    status: string;
+  } | null = null;
+  let uploadedCount = 0;
+  if (typeof requestId === "string") {
+    const requestResult = await adminClient
+      .from("accountant_document_requests")
+      .select("id, accountant_id, label, required_document_count, deadline_at, status")
+      .eq("id", requestId)
+      .eq("manager_id", managerId)
+      .maybeSingle();
+    if (requestResult.error) {
+      console.error("Could not load the Accountant request for a nudge:", requestResult.error);
+      return Response.json({ error: "Could not verify the selected document request." }, { status: 500 });
+    }
+    if (!requestResult.data) {
+      return Response.json({ error: "That document request was not found in this workspace." }, { status: 404 });
+    }
+    linkedRequest = requestResult.data;
+    if (linkedRequest.status === "cancelled") {
+      return Response.json({ error: "A cancelled document request cannot receive a nudge." }, { status: 409 });
+    }
+
+    const documentsResult = await adminClient
+      .from("accountant_private_documents")
+      .select("id", { count: "exact", head: true })
+      .eq("accountant_request_id", linkedRequest.id)
+      .eq("manager_id", managerId)
+      .eq("accountant_id", linkedRequest.accountant_id);
+    if (documentsResult.error) {
+      console.error("Could not check the selected Accountant request's uploads:", documentsResult.error);
+      return Response.json({ error: "Could not verify the selected request's upload status." }, { status: 500 });
+    }
+    uploadedCount = documentsResult.count ?? 0;
+    if (uploadedCount >= linkedRequest.required_document_count) {
+      return Response.json({ error: "That document request is already complete." }, { status: 409 });
+    }
+    if (recipientId && recipientId !== linkedRequest.accountant_id) {
+      return Response.json({ error: "A request-specific nudge must go to its assigned Accountant." }, { status: 400 });
+    }
+  }
 
   const { data: members, error: membersError } = await adminClient
     .from("workspace_members")
@@ -61,10 +115,11 @@ export async function POST(request: Request) {
     console.error("Could not load accountants for a workspace nudge:", membersError);
     return Response.json({ error: "Could not load workspace accountants." }, { status: 500 });
   }
-  const recipients = recipientId
-    ? (members ?? []).filter((member) => member.user_id === recipientId)
+  const effectiveRecipientId = linkedRequest?.accountant_id ?? recipientId;
+  const recipients = effectiveRecipientId
+    ? (members ?? []).filter((member) => member.user_id === effectiveRecipientId)
     : members ?? [];
-  if (recipientId && !recipients.length) {
+  if (effectiveRecipientId && !recipients.length) {
     return Response.json({ error: "That accountant is not a member of this workspace." }, { status: 404 });
   }
   if (!recipients.length) {
@@ -82,8 +137,15 @@ export async function POST(request: Request) {
   }
 
   const managerName = managerProfile?.full_name || user.email?.split("@")[0] || "Your manager";
-  const titlePrefix = type === "update" ? "Important update" : type === "reminder" ? "Reminder" : "Nudge";
-  const targetUrl = targetView === "documents"
+  const requestIsOverdue = linkedRequest
+    && (type === "nudge" || type === "reminder")
+    && linkedRequest.deadline_at !== null
+    && Date.parse(linkedRequest.deadline_at) < Date.now()
+    && uploadedCount < linkedRequest.required_document_count;
+  const titlePrefix = requestIsOverdue
+    ? `Overdue ${type === "reminder" ? "reminder" : "nudge"}`
+    : type === "update" ? "Important update" : type === "reminder" ? "Reminder" : "Nudge";
+  const targetUrl = targetView === "documents" || linkedRequest
     ? `/accountant?workspaceId=${encodeURIComponent(managerId)}&view=documents`
     : null;
   const notificationRows = (includeTargetUrl: boolean) => recipients.map((member) => ({

@@ -35,6 +35,7 @@ import type { DocumentTypeOption } from "@/lib/document-types";
 import { saveLocalePreference, useLocale } from "@/lib/locale";
 import type { Locale } from "@/lib/locale";
 import { translate } from "@/lib/translations";
+import { isOverdueWorkspaceNotification } from "@/lib/workspace-notifications";
 import {
   getClientRequestNudgeMessage,
   getRequiredDocumentCount,
@@ -366,7 +367,7 @@ function getManagerNotificationClassName(notification: NotificationItem) {
   ) {
     classes.push("deadline-reminder");
   }
-  if (/\b(?:action needed|overdue|past due)\b/i.test(`${notification.title} ${notification.body}`)) {
+  if (isOverdueWorkspaceNotification(notification)) {
     classes.push("deadline-overdue");
   }
   return classes.join(" ");

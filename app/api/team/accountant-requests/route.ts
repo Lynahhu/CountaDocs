@@ -311,9 +311,21 @@ export async function PATCH(request: Request) {
     return Response.json({ error: "Choose a valid deadline or clear the deadline." }, { status: 400 });
   }
 
+  const deadlineUpdate: {
+    deadline_at: string | null;
+    updated_at: string;
+    overdue_notified_at?: null;
+  } = {
+    deadline_at: deadlineAt,
+    updated_at: new Date().toISOString(),
+  };
+  if (deadlineAt && Date.parse(deadlineAt) > Date.now()) {
+    deadlineUpdate.overdue_notified_at = null;
+  }
+
   const { data, error } = await adminClient
     .from("accountant_document_requests")
-    .update({ deadline_at: deadlineAt, updated_at: new Date().toISOString() })
+    .update(deadlineUpdate)
     .eq("id", payload.id)
     .eq("manager_id", managerId)
     .eq("status", "pending")
