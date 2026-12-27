@@ -1,6 +1,7 @@
 /// <reference lib="deno.ns" />
 
 import { createClient } from "npm:@supabase/supabase-js@2";
+import { getRequiredDocumentCount } from "../_shared/client-request-progress.ts";
 import { sendClientPush } from "../_shared/send-client-push.ts";
 
 type DeadlineRow = {
@@ -116,14 +117,21 @@ async function deliverDeadlineBatch(
 
   for (const deadline of deadlines) {
     try {
-      const { data: existingDocuments, error: documentError } = await admin
+      const { data: client, error: clientError } = await admin
+        .from("clients")
+        .select("document_set")
+        .eq("id", deadline.client_id)
+        .maybeSingle();
+      if (clientError) throw new Error(`Could not load the client request: ${clientError.message}`);
+      if (!client) throw new Error("Could not find the client request.");
+
+      const { count: uploadedCount, error: documentError } = await admin
         .from("client_documents")
-        .select("id")
-        .eq("client_id", deadline.client_id)
-        .limit(1);
+        .select("id", { count: "exact", head: true })
+        .eq("client_id", deadline.client_id);
       if (documentError) throw new Error(`Could not check submitted documents: ${documentError.message}`);
 
-      if (existingDocuments?.length) {
+      if ((uploadedCount ?? 0) >= getRequiredDocumentCount(client.document_set)) {
         await updateDeadlineColumns(admin, deadline, statusColumn, {
           [statusColumn]: "skipped",
           [claimedColumn]: null,

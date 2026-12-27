@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { ReactNode } from "react";
 import WorkspaceTeam, {
+  clearAccountantWorkspaceCache,
   type AccountantView,
   type AccountantWorkspaceChrome,
   type TeamNotification,
@@ -14,7 +15,6 @@ import WorkspaceNotificationPrompt from "@/components/WorkspaceNotificationPromp
 import {
   getServerManagedAccessToken,
   getSupabaseClient,
-  restoreServerManagedSession,
 } from "@/lib/supabase";
 import { saveLocalePreference, useLocale } from "@/lib/locale";
 import type { Locale } from "@/lib/locale";
@@ -105,6 +105,18 @@ function formatRelativeBellTime(value: string, locale: Locale) {
   return relativeTime.format(-Math.floor(elapsedSeconds / 86400), "day");
 }
 
+function getAccountantNotificationClassName(notification: TeamNotification) {
+  const classes = ["notification-item"];
+  if (!notification.is_read) classes.push("unread");
+  if (notification.type === "nudge" || notification.type === "reminder") {
+    classes.push("deadline-reminder");
+  }
+  if (/\b(?:action needed|overdue|past due)\b/i.test(`${notification.title} ${notification.message}`)) {
+    classes.push("deadline-overdue");
+  }
+  return classes.join(" ");
+}
+
 function AccountantWorkspaceFrame({
   accountEmail,
   chrome,
@@ -183,6 +195,9 @@ function AccountantWorkspaceFrame({
   const homeHref = chrome?.workspaceId
     ? `/accountant?workspaceId=${encodeURIComponent(chrome.workspaceId)}&view=messages`
     : "/accountant?view=messages";
+  const contactReturnHref = chrome?.workspaceId
+    ? `/accountant?workspaceId=${encodeURIComponent(chrome.workspaceId)}&view=${section}`
+    : `/accountant?view=${section}`;
   const accessCode = chrome?.accessCode.trim() || "";
   const accessQrCode = chrome?.qrCode || "";
   const sectionName = t(section[0].toUpperCase() + section.slice(1));
@@ -243,6 +258,17 @@ function AccountantWorkspaceFrame({
             <button aria-current={section === "settings" ? "page" : undefined} className={`nav-item${section === "settings" ? " active" : ""}`} disabled={loading} onClick={() => onSectionChange("settings")} type="button">
               <AccountantSectionIcon section="settings" /><span>{t("Settings")}</span>
             </button>
+            <Link
+              aria-label={t("Contact")}
+              className="nav-item"
+              href={`/contact?returnTo=${encodeURIComponent(contactReturnHref)}`}
+            >
+              <svg aria-hidden="true" fill="none" height="18" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" viewBox="0 0 24 24" width="18">
+                <circle cx="12" cy="12" r="9" />
+                <path d="M3 12h18M12 3a14.5 14.5 0 0 1 0 18M12 3a14.5 14.5 0 0 0 0 18" />
+              </svg>
+              <span>{t("Contact")}</span>
+            </Link>
           </nav>
           <div className="sidebar-profile">
             <span className="avatar avatar-dark">{initials}</span>
@@ -310,13 +336,27 @@ function AccountantWorkspaceFrame({
                     <div className="notification-list">
                       {notifications.map((notification) => (
                         <button
-                          className={`notification-item${notification.is_read ? "" : " unread"}`}
+                          className={getAccountantNotificationClassName(notification)}
                           key={notification.id}
                           onClick={() => {
                             if (chrome?.onMarkNotificationsRead && !notification.is_read) {
                               void chrome.onMarkNotificationsRead(notification.id);
                             }
-                            if (notification.related_file_id) {
+                            let opensDocumentsTarget = notification.type === "nudge" || notification.type === "reminder";
+                            if (notification.target_url) {
+                              try {
+                                const targetUrl = new URL(notification.target_url, window.location.origin);
+                                opensDocumentsTarget = targetUrl.origin === window.location.origin
+                                  && targetUrl.pathname === "/accountant"
+                                  && targetUrl.searchParams.get("view") === "documents";
+                              } catch (targetError: unknown) {
+                                console.warn("Ignoring an invalid workspace notification destination:", targetError);
+                              }
+                            }
+                            if (
+                              notification.related_file_id
+                              || opensDocumentsTarget
+                            ) {
                               onSectionChange("documents");
                             } else {
                               onSectionChange("messages");
@@ -327,10 +367,12 @@ function AccountantWorkspaceFrame({
                           type="button"
                         >
                           <span className="notification-item-copy">
-                            <strong>{t(notification.title)}</strong>
+                            <span className="notification-item-heading">
+                              <strong>{t(notification.title)}</strong>
+                              <time dateTime={notification.created_at}>{formatRelativeBellTime(notification.created_at, locale)}</time>
+                            </span>
                             <span>{t(notification.message)}</span>
                           </span>
-                          <time dateTime={notification.created_at}>{formatRelativeBellTime(notification.created_at, locale)}</time>
                         </button>
                       ))}
                     </div>
@@ -548,19 +590,15 @@ export default function AccountantPage() {
     setFocusMessageId(notification.related_message_id ?? "");
     setFocusFileId(notification.related_file_id ?? "");
   }, []);
+
   const [workspaces, setWorkspaces] = useState<WorkspaceOption[]>([]);
   const [workspaceId, setWorkspaceId] = useState<string | null>(null);
   const [joinOnly, setJoinOnly] = useState(false);
-  const [accountantView, setAccountantView] = useState<AccountantView>(() => {
-    if (typeof window === "undefined") return "messages";
-    const fromUrl = new URLSearchParams(window.location.search).get("view");
-    if (fromUrl === "documents" || fromUrl === "settings" || fromUrl === "messages") return fromUrl;
-    const fromStorage = window.sessionStorage.getItem("accountant-workspace-view")
-      || window.localStorage.getItem("accountant-workspace-view");
-    return fromStorage === "documents" || fromStorage === "settings" || fromStorage === "messages"
-      ? fromStorage
-      : "messages";
-  });
+  const [joiningAdditionalWorkspace, setJoiningAdditionalWorkspace] = useState(() =>
+    typeof window !== "undefined" && new URLSearchParams(window.location.search).get("addAnother") === "1"
+  );
+  const [accountantView, setAccountantView] = useState<AccountantView>("messages");
+  const accountantViewRef = useRef(accountantView);
   const [error, setError] = useState("");
   const [restoreTimedOut, setRestoreTimedOut] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
@@ -592,6 +630,7 @@ export default function AccountantPage() {
   }
 
   function handleAccountantViewChange(nextView: AccountantView) {
+    accountantViewRef.current = nextView;
     setAccountantView(nextView);
     if (typeof window !== "undefined") {
       window.sessionStorage.setItem("accountant-workspace-view", nextView);
@@ -630,6 +669,7 @@ export default function AccountantPage() {
     setWorkspaces(authorizedWorkspaces);
     setWorkspaceId(managerId);
     setJoinOnly(false);
+    setJoiningAdditionalWorkspace(false);
     setPageState("workspace");
     window.sessionStorage.setItem("accountant-workspace-id", managerId);
     window.sessionStorage.setItem("accountant-workspace-view", accountantView);
@@ -646,6 +686,49 @@ export default function AccountantPage() {
     window.history.replaceState(null, "", `${url.pathname}?${url.searchParams.toString()}`);
   }
 
+  async function openJoinAnotherWorkspace() {
+    setError("");
+    try {
+      const supabase = getSupabaseClient();
+      const token = accessToken || (supabase ? await getServerManagedAccessToken(supabase) : null);
+      if (!token) {
+        setError("Sign in again to access the workspace team.");
+        return;
+      }
+
+      setAccessToken(token);
+      setWorkspaceId(null);
+      setJoiningAdditionalWorkspace(true);
+      setJoinOnly(true);
+      setPageState("workspace");
+      router.push("/accountant?join=1&addAnother=1");
+    } catch (joinError: unknown) {
+      setError(joinError instanceof Error ? joinError.message : "Could not restore your sign-in session.");
+    }
+  }
+
+  function returnToAccountantWorkspace() {
+    const savedWorkspaceId = window.sessionStorage.getItem("accountant-workspace-id")
+      || window.localStorage.getItem("accountant-workspace-id");
+    if (!savedWorkspaceId) {
+      setError("Could not find your saved workspace. Please reload and try again.");
+      return;
+    }
+
+    const url = new URL(window.location.href);
+    url.pathname = "/accountant";
+    url.search = "";
+    url.searchParams.set("workspaceId", savedWorkspaceId);
+    url.searchParams.set("view", accountantView);
+    window.history.replaceState(null, "", `${url.pathname}?${url.searchParams.toString()}`);
+    clearAccountantAuthHandoff();
+    setError("");
+    setWorkspaceId(savedWorkspaceId);
+    setJoinOnly(false);
+    setJoiningAdditionalWorkspace(false);
+    setPageState("workspace");
+  }
+
   useEffect(() => {
     let active = true;
     const finishRestore = (state: Exclude<PageState, "loading">) => {
@@ -654,6 +737,16 @@ export default function AccountantPage() {
 
     async function restoreAccountant() {
       const params = new URLSearchParams(window.location.search);
+      const requestedView = params.get("view");
+      const storedView = window.sessionStorage.getItem("accountant-workspace-view")
+        || window.localStorage.getItem("accountant-workspace-view");
+      if (requestedView === "documents" || requestedView === "settings" || requestedView === "messages") {
+        accountantViewRef.current = requestedView;
+        setAccountantView(requestedView);
+      } else if (storedView === "documents" || storedView === "settings" || storedView === "messages") {
+        accountantViewRef.current = storedView;
+        setAccountantView(storedView);
+      }
       const urlWorkspaceId = params.get("workspaceId");
       const storedWorkspaceId = window.sessionStorage.getItem("accountant-workspace-id")
         || window.localStorage.getItem("accountant-workspace-id");
@@ -671,8 +764,8 @@ export default function AccountantPage() {
           window.localStorage.setItem("accountant-workspace-id", selectedWorkspaceId);
           window.sessionStorage.setItem("accountant-workspace-active", "1");
           window.localStorage.setItem("accountant-workspace-active", "1");
-          window.sessionStorage.setItem("accountant-workspace-view", accountantView);
-          window.localStorage.setItem("accountant-workspace-view", accountantView);
+          window.sessionStorage.setItem("accountant-workspace-view", accountantViewRef.current);
+          window.localStorage.setItem("accountant-workspace-view", accountantViewRef.current);
         } catch (storageError: unknown) {
           console.warn("Could not persist the selected Accountant workspace.", storageError);
         }
@@ -707,10 +800,10 @@ export default function AccountantPage() {
       }
 
       try {
-        let restored = { authenticated: false, expiresAt: null as number | null };
+        let token: string | null = null;
         for (let attempt = 0; attempt < 3; attempt += 1) {
           try {
-            restored = await restoreServerManagedSession(supabase);
+            token = await getServerManagedAccessToken(supabase);
             break;
           } catch (attemptError) {
             if (attempt === 2) throw attemptError;
@@ -718,33 +811,13 @@ export default function AccountantPage() {
             if (!active) return;
           }
         }
-        if (!restored.authenticated && (joiningInvitation || hasPendingInvite)) {
-          for (let attempt = 0; attempt < 2 && !restored.authenticated; attempt += 1) {
+        if (!token && (joiningInvitation || hasPendingInvite)) {
+          for (let attempt = 0; attempt < 2 && !token; attempt += 1) {
             await new Promise((resolve) => window.setTimeout(resolve, 50));
             if (!active) return;
-            restored = await restoreServerManagedSession(supabase);
+            token = await getServerManagedAccessToken(supabase);
           }
         }
-        if (!active) return;
-        if (!restored.authenticated) {
-          if (preservedWorkspace) {
-            setJoinOnly(false);
-            setWorkspaceId(selectedWorkspaceId);
-            finishRestore("workspace");
-            return;
-          }
-          if (joiningInvitation || hasPendingInvite) {
-            const inviteParam = hasPendingInvite
-              ? `&invite=${encodeURIComponent(invite)}`
-              : "&join=1";
-            router.replace(`/?role=accountant&mode=login${inviteParam}`);
-            return;
-          }
-          router.replace(loginUrl);
-          return;
-        }
-
-        const token = await getServerManagedAccessToken(supabase);
         if (!active) return;
         if (!token) {
           if (preservedWorkspace) {
@@ -819,8 +892,8 @@ export default function AccountantPage() {
           workspace.managerId === selectedWorkspaceId && workspace.role === "accountant"
         );
         const hasAccountantMembership = authorizedWorkspaces.some((workspace) => workspace.role === "accountant");
-        const requestedView = params.get("view");
         if (requestedView === "documents" || requestedView === "settings" || requestedView === "messages") {
+          accountantViewRef.current = requestedView;
           setAccountantView(requestedView);
           window.sessionStorage.setItem("accountant-workspace-view", requestedView);
           window.localStorage.setItem("accountant-workspace-view", requestedView);
@@ -843,7 +916,11 @@ export default function AccountantPage() {
           setJoinOnly(true);
           setWorkspaceId(null);
           finishRestore("workspace");
-          window.history.replaceState(null, "", "/accountant?join=1");
+          window.history.replaceState(
+            null,
+            "",
+            params.get("addAnother") === "1" ? "/accountant?join=1&addAnother=1" : "/accountant?join=1",
+          );
           return;
         }
         const shouldShowJoinGate = !selectedAccountantWorkspace
@@ -913,11 +990,12 @@ export default function AccountantPage() {
     return () => {
       active = false;
     };
-  }, [accountantView, invite, loginUrl, router]);
+  }, [invite, loginUrl, router]);
 
   async function signOut(destination = "/?role=accountant&mode=login") {
     setSigningOut(true);
     setError("");
+    clearAccountantWorkspaceCache();
     clearAccountantAuthHandoff();
     window.sessionStorage.removeItem("accountant-workspace-active");
     window.sessionStorage.removeItem("accountant-workspace-id");
@@ -1049,11 +1127,27 @@ export default function AccountantPage() {
         <main className="auth-main auth-main-centered accountant-verification-main">
           <div className="auth-panel">
             {error && <p className="team-error" role="alert">{t(error)}</p>}
+            {joiningAdditionalWorkspace && (
+              <Link
+                className="accountant-join-back"
+                href={`/accountant?view=${accountantView}`}
+                onClick={(event) => {
+                  event.preventDefault();
+                  returnToAccountantWorkspace();
+                }}
+              >
+                <svg aria-hidden="true" fill="none" height="16" viewBox="0 0 24 24" width="16">
+                  <path d="M19 12H5m7 7-7-7 7-7" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" />
+                </svg>
+                {t("Back to workspace")}
+              </Link>
+            )}
             <WorkspaceTeam
               key={`accountant-${workspaceId ?? "join"}`}
               accessToken={accessToken}
               accountEmail={accountEmail}
               joinOnly
+              joiningAdditionalWorkspace={joiningAdditionalWorkspace}
               onSwitchAccount={() => void signOut("/?role=accountant")}
               onWorkspaceJoined={handleWorkspaceJoined}
               focusFileId={focusFileId}
@@ -1100,12 +1194,7 @@ export default function AccountantPage() {
           accessToken={accessToken}
           accountEmail={accountEmail}
           joinOnly={joinOnly}
-          onJoinAnotherWorkspace={() => {
-            setWorkspaceId(null);
-            setJoinOnly(true);
-            setPageState("workspace");
-            router.push("/accountant?join=1");
-          }}
+          onJoinAnotherWorkspace={openJoinAnotherWorkspace}
           onSignOut={() => void signOut()}
           onSwitchAccount={() => void signOut("/?role=accountant&mode=login")}
           onWorkspaceChromeChange={setWorkspaceChrome}

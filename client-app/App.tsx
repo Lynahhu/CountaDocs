@@ -51,6 +51,17 @@ type ClientNotification = {
 type ClientMembership = { client_id: string; clients: ClientAccount[] | null };
 type SupabaseClientInstance = NonNullable<typeof supabase>;
 
+const requiredDocumentCounts: Record<string, number> = {
+  "Monthly bookkeeping": 8,
+  "Year-end tax preparation": 12,
+  "Monthly payroll": 5,
+  "New client onboarding": 7,
+};
+
+function getRequiredDocumentCount(requestName: string) {
+  return requiredDocumentCounts[requestName.trim()] ?? 1;
+}
+
 const documentMimeTypes: Record<string, string> = {
   pdf: "application/pdf",
   csv: "text/csv",
@@ -135,7 +146,8 @@ export default function App() {
   const [workspaceCode, setWorkspaceCode] = useState("");
   const [notice, setNotice] = useState("");
   const [clients, setClients] = useState<ClientAccount[]>([]);
-  const [submittedClientIds, setSubmittedClientIds] = useState<Set<string>>(() => new Set());
+  const [uploadedCountsByClient, setUploadedCountsByClient] = useState<Record<string, number>>({});
+  const [uploadedCountsByRequest, setUploadedCountsByRequest] = useState<Record<string, number>>({});
   const [sharedRequests, setSharedRequests] = useState<SharedDocumentRequest[]>([]);
   const [notifications, setNotifications] = useState<ClientNotification[]>([]);
   const [focusedClientId, setFocusedClientId] = useState<string | null>(null);
@@ -282,6 +294,7 @@ export default function App() {
       const managerIds = Array.from(new Set(linkedClients
         .map((client) => client.manager_id)
         .filter((managerId): managerId is string => typeof managerId === "string")));
+      let workspaceRequests: SharedDocumentRequest[] = [];
       if (managerIds.length > 0) {
         const { data: requests, error: requestsError } = await activeClient
           .from("workspace_document_requests")
@@ -290,7 +303,8 @@ export default function App() {
           .eq("is_enabled", true)
           .order("sort_order", { ascending: true });
         if (requestsError) throw new Error(requestsError.message);
-        if (!disposed) setSharedRequests((requests ?? []) as SharedDocumentRequest[]);
+        workspaceRequests = (requests ?? []) as SharedDocumentRequest[];
+        if (!disposed) setSharedRequests(workspaceRequests);
       } else if (!disposed) {
         setSharedRequests([]);
       }
@@ -308,18 +322,36 @@ export default function App() {
       if (preferredSound) setSoundKey(preferredSound.key);
 
       if (clientIds.length === 0) {
-        setSubmittedClientIds(new Set());
+        setUploadedCountsByClient({});
+        setUploadedCountsByRequest({});
         setNotifications([]);
         return;
       }
 
       const { data: uploadedDocuments, error: documentsError } = await activeClient
         .from("client_documents")
-        .select("client_id")
+        .select("client_id, request_id, category")
         .in("client_id", clientIds);
       if (documentsError) throw new Error(documentsError.message);
       if (!disposed) {
-        setSubmittedClientIds(new Set((uploadedDocuments ?? []).map((document) => String(document.client_id))));
+        const clientCounts: Record<string, number> = {};
+        const requestCounts: Record<string, number> = {};
+        const requestIdsByManagerAndType = new Map(
+          workspaceRequests.map((request) => [`${request.manager_id}:${request.document_type}`, request.id]),
+        );
+        const managerIdsByClient = new Map(linkedClients.map((linkedClient) => [linkedClient.id, linkedClient.manager_id]));
+        for (const document of uploadedDocuments ?? []) {
+          const clientId = String(document.client_id);
+          clientCounts[clientId] = (clientCounts[clientId] ?? 0) + 1;
+          const requestId = document.request_id
+            || requestIdsByManagerAndType.get(`${managerIdsByClient.get(clientId)}:${document.category}`);
+          if (requestId) {
+            const progressKey = `${clientId}:${requestId}`;
+            requestCounts[progressKey] = (requestCounts[progressKey] ?? 0) + 1;
+          }
+        }
+        setUploadedCountsByClient(clientCounts);
+        setUploadedCountsByRequest(requestCounts);
       }
 
       const { data: inboxItems, error: inboxError } = await activeClient
@@ -393,7 +425,7 @@ export default function App() {
           const incoming = payload.new;
           const clientId = incoming.client_id;
           if (typeof clientId === "string" && clientIds.includes(clientId)) {
-            setSubmittedClientIds((current) => new Set(current).add(clientId));
+            setInboxRefreshKey((current) => current + 1);
           }
         })
         .subscribe((status, error) => {
@@ -713,7 +745,7 @@ export default function App() {
           : recordError.message);
       }
       setNotice(`${asset.name} uploaded successfully.`);
-      setSubmittedClientIds((current) => new Set(current).add(clientId));
+      setInboxRefreshKey((current) => current + 1);
     } catch (error) {
       setNotice(error instanceof Error ? error.message : "Could not upload this document.");
     } finally {
@@ -956,28 +988,35 @@ export default function App() {
                 style={styles.panel}
               >
                 <Text style={styles.sectionTitle}>Your client workspaces</Text>
-                {clients.map((client) => (
-                  <View
-                    accessibilityLiveRegion={focusedClientId === client.id ? "polite" : "none"}
-                    key={client.id}
-                    onLayout={(event) => {
-                      clientCardOffsetsRef.current[client.id] = event.nativeEvent.layout.y;
-                    }}
-                    style={[styles.clientItem, focusedClientId === client.id && styles.clientItemFocused]}
-                  >
-                    <Text style={styles.clientName}>{client.company_name}</Text>
-                    <Text style={styles.muted}>{client.document_set}</Text>
+                {clients.map((client) => {
+                  const uploadedCount = uploadedCountsByClient[client.id] ?? 0;
+                  const requiredCount = getRequiredDocumentCount(client.document_set);
+                  const isComplete = uploadedCount >= requiredCount;
+                  return (
+                    <View
+                      accessibilityLiveRegion={focusedClientId === client.id ? "polite" : "none"}
+                      key={client.id}
+                      onLayout={(event) => {
+                        clientCardOffsetsRef.current[client.id] = event.nativeEvent.layout.y;
+                      }}
+                      style={[styles.clientItem, focusedClientId === client.id && styles.clientItemFocused]}
+                    >
+                      <Text style={styles.clientName}>{client.company_name}</Text>
+                      <Text style={styles.muted}>{client.document_set}</Text>
+                    <Text style={[styles.uploadProgress, isComplete && styles.uploadProgressComplete]}>
+                      {Math.min(uploadedCount, requiredCount)} / {requiredCount} uploaded · {isComplete ? "Complete" : uploadedCount > 0 ? "Incomplete" : "Pending"}
+                    </Text>
                     {client.deadline_at ? (
                       <View accessibilityLiveRegion="polite" style={styles.deadlineNotice}>
                         <Text style={styles.deadlineLabel}>Submission deadline</Text>
                         <Text style={styles.deadlineDate}>{formatDateTime24(client.deadline_at)}</Text>
                         <Text style={[
                           styles.deadlineCountdown,
-                          !submittedClientIds.has(client.id)
+                          !isComplete
                             && Date.parse(client.deadline_at) <= now
                             && styles.deadlineOverdue,
                         ]}>
-                          {submittedClientIds.has(client.id)
+                          {isComplete
                             ? "Documents submitted"
                             : deadlineCountdown(client.deadline_at, now)}
                         </Text>
@@ -986,24 +1025,44 @@ export default function App() {
                     {focusedClientId === client.id && (
                       <Text style={styles.requestFocusNotice}>Submission deadline alert — upload your required documents below.</Text>
                     )}
-                    {sharedRequests.filter((request) => request.manager_id === client.manager_id).map((request) => (
-                      <Pressable
-                        accessibilityRole="button"
-                        disabled={uploadingClientId !== null}
-                        key={request.id}
-                        onPress={() => {
-                          setFocusedClientId(null);
-                          void uploadClientDocument(client.id, request);
-                        }}
-                        style={({ pressed }) => [styles.uploadButton, pressed && styles.pressed, uploadingClientId !== null && styles.disabled]}
-                      >
-                        {uploadingClientId === client.id
-                          ? <ActivityIndicator color="#0d716b" size="small" />
-                          : <Text style={styles.uploadButtonText}>Upload {request.label}</Text>}
-                      </Pressable>
-                    ))}
-                  </View>
-                ))}
+                      {sharedRequests.filter((request) => request.manager_id === client.manager_id).map((request) => {
+                      const progressKey = `${client.id}:${request.id}`;
+                      const requestUploadedCount = uploadedCountsByRequest[progressKey] ?? 0;
+                      const requestRequiredCount = getRequiredDocumentCount(request.label);
+                      const requestComplete = requestUploadedCount >= requestRequiredCount;
+                      return (
+                        <Pressable
+                          accessibilityRole="button"
+                          disabled={uploadingClientId !== null || requestComplete}
+                          key={request.id}
+                          onPress={() => {
+                            setFocusedClientId(null);
+                            void uploadClientDocument(client.id, request);
+                          }}
+                          style={({ pressed }) => [
+                            styles.uploadButton,
+                            pressed && styles.pressed,
+                            (uploadingClientId !== null || requestComplete) && styles.disabled,
+                          ]}
+                        >
+                          {uploadingClientId === client.id
+                            ? <ActivityIndicator color="#0d716b" size="small" />
+                            : (
+                              <View>
+                                <Text style={styles.uploadButtonText}>
+                                  {requestComplete ? `Complete ${request.label}` : `Upload ${request.label}`}
+                                </Text>
+                                <Text style={[styles.uploadProgress, requestComplete && styles.uploadProgressComplete]}>
+                                  {Math.min(requestUploadedCount, requestRequiredCount)} / {requestRequiredCount} uploaded · {requestComplete ? "Complete" : requestUploadedCount > 0 ? "Incomplete" : "Pending"}
+                                </Text>
+                              </View>
+                            )}
+                        </Pressable>
+                      );
+                      })}
+                    </View>
+                  );
+                })}
               </View>
             )}
             <View style={styles.panel}>
@@ -1148,6 +1207,8 @@ const styles = StyleSheet.create({
   deadlineOverdue: { color: "#b42318" },
   uploadButton: { alignSelf: "flex-start", marginTop: 10, paddingVertical: 9, paddingHorizontal: 12, borderWidth: 1, borderColor: "#cfe5db", borderRadius: 7, backgroundColor: "#f3faf6" },
   uploadButtonText: { color: "#0d716b", fontSize: 13, fontWeight: "600" },
+  uploadProgress: { marginTop: 3, color: "#718078", fontSize: 11 },
+  uploadProgressComplete: { color: "#17613e", fontWeight: "600" },
   messageClientList: { gap: 7, paddingVertical: 10 },
   messageClientButton: { maxWidth: 180, paddingVertical: 7, paddingHorizontal: 10, borderWidth: 1, borderColor: "#e1e9e5", borderRadius: 18, backgroundColor: "#fff" },
   messageClientButtonSelected: { borderColor: "#c8e3d1", backgroundColor: "#edf7f0" },

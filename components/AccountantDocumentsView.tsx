@@ -288,13 +288,23 @@ export default function AccountantDocumentsView({
       document.accountant_request_id === selectedDeadlineRequestData.id
     )
     : [];
+  const selectedRequestComplete = Boolean(
+    selectedRequest
+    && accountantDocuments.some((document) => document.accountant_request_id === selectedRequest.id),
+  );
+  const selectedDeadlineComplete = selectedDeadlineDocuments.length > 0;
+  const completionDocument = selectedDeadlineComplete
+    ? selectedDeadlineDocuments
+      .slice()
+      .sort((left, right) => Date.parse(left.created_at) - Date.parse(right.created_at))[0]
+    : null;
   const selectedDeadlineRequest = selectedDeadlineRequestData
     ? {
       ...selectedDeadlineRequestData,
-      status: selectedDeadlineDocuments.length > 0 ? "submitted" as const : "pending" as const,
-      submitted_at: selectedDeadlineDocuments
-        .map((document) => document.created_at)
-        .sort((left, right) => Date.parse(left) - Date.parse(right))[0] ?? null,
+      status: selectedDeadlineComplete ? "submitted" as const : "pending" as const,
+      submitted_at: selectedDeadlineComplete
+        ? selectedDeadlineRequestData.submitted_at ?? completionDocument?.created_at ?? null
+        : null,
     }
     : null;
   const requestsWithDeadline = activeRequests.filter((request) =>
@@ -448,9 +458,9 @@ export default function AccountantDocumentsView({
             <div className="accountant-requested-list">
               {requestRows.map(({ request, accountantDocs }) => {
                 const isSelected = selectedRequest?.id === request.id;
-                const isSubmitted = accountantDocs.length > 0;
-                const rowStatus = t(isSubmitted ? "Uploaded" : "Pending upload");
-                const statusClass = isSubmitted ? "uploaded" : "pending";
+                const isComplete = accountantDocs.length > 0;
+                const rowStatus = t(isComplete ? "Complete" : "Pending upload");
+                const statusClass = isComplete ? "uploaded" : "pending";
                 return (
                   <div
                     className={`accountant-requested-item${isSelected ? " selected" : ""}`}
@@ -477,7 +487,7 @@ export default function AccountantDocumentsView({
                         role="img"
                         title={rowStatus}
                       >
-                        {isSubmitted ? (
+                        {isComplete ? (
                           <svg aria-hidden="true" fill="none" height="12" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.4" viewBox="0 0 24 24" width="12">
                             <polyline points="20 6 9 17 4 12" />
                           </svg>
@@ -628,17 +638,21 @@ export default function AccountantDocumentsView({
               <path d="M12 16V8m0 0-3 3m3-3 3 3" />
               <path d="M20 16.5a4.5 4.5 0 0 0-3.5-4.39 6 6 0 1 0-11.5 1.89A3.5 3.5 0 0 0 5.5 21H16a4 4 0 0 0 4-4.5Z" />
             </svg>
-            <strong>{t(activeRequests.length === 0 ? "No documents requested yet" : "Drag and drop your files here")}</strong>
+            <strong>{t(activeRequests.length === 0
+              ? "No documents requested yet"
+                : "Drag and drop your files here")}</strong>
             <span>
               {activeRequests.length === 0
                 ? t("Your manager's requests will appear here.")
+                : selectedRequestComplete
+                    ? t("This request is complete. You can still add files.")
                 : !selectedRequest
                   ? selectedDocumentTypeValue && selectedTypeRequests.length === 0
                     ? t("This type is in the Manager's workspace list, but has not been requested for your account yet.")
                     : selectedDocumentTypeValue
                       ? t("Select the exact matching request in the list before adding files.")
                       : t("Choose a request from the list before adding files.")
-                  : t("Or browse your device to upload multiple files.")}
+                  : t("Or browse your device to upload a file.")}
             </span>
             <label className="accountant-upload-choose-btn">
               <svg aria-hidden="true" fill="none" height="15" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" viewBox="0 0 24 24" width="15">
@@ -667,6 +681,8 @@ export default function AccountantDocumentsView({
                   ? selectedTypeRequests.length === 0
                     ? "The Manager must create a request for this type before you can upload it."
                     : "Choose the exact matching request from the list before uploading."
+                : selectedRequestComplete
+                  ? t("Additional files are allowed for this request.")
                 : `${t("Files will be attached to")} ${t(selectedRequest.label)}${selectedRequest.client_name ? ` ${t("for")} ${selectedRequest.client_name}` : ""} (${t(typeLabelByValue.get(selectedRequest.document_type) ?? selectedRequest.document_type)}).`}
             </span>
             {(selectedRequest || selectedDocumentType) && (
@@ -713,11 +729,7 @@ export default function AccountantDocumentsView({
             onClick={() => void handleSubmitDocuments()}
             type="button"
           >
-            {submitting
-              ? t("Submitting Documents…")
-              : queuedFiles.length > 0
-                ? `${t("Submit Documents")} (${queuedFiles.length})`
-                : t("Submit Documents")}
+            {submitting ? t("Submitting Documents…") : t("Submit Documents")}
           </button>
         </section>
       </div>

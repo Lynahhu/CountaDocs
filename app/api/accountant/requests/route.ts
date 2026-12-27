@@ -175,6 +175,7 @@ async function loadAccountantRequests(request: Request) {
         id: string;
         document_type: string;
         label: string;
+        required_document_count: number;
         deadline_at: string | null;
       }> = [];
       for (const client of matchingClients) {
@@ -191,6 +192,7 @@ async function loadAccountantRequests(request: Request) {
               id: requestId,
               document_type: getRequestDocumentType(label),
               label,
+              required_document_count: 1,
               deadline_at: typeof client.deadline_at === "string" ? client.deadline_at : null,
             });
           }
@@ -205,6 +207,7 @@ async function loadAccountantRequests(request: Request) {
           client_id: clientId,
           document_type: getRequestDocumentType(label),
           label,
+          required_document_count: 1,
           description: null,
           deadline_at: typeof client.deadline_at === "string" ? client.deadline_at : null,
           status: "pending",
@@ -218,6 +221,7 @@ async function loadAccountantRequests(request: Request) {
           .update({
             document_type: update.document_type,
             label: update.label,
+            required_document_count: update.required_document_count,
             deadline_at: update.deadline_at,
             updated_at: new Date().toISOString(),
           })
@@ -281,7 +285,7 @@ async function loadAccountantRequests(request: Request) {
       .limit(100),
     adminClient
       .from("accountant_document_requests")
-      .select("id, manager_id, accountant_id, client_id, document_type, label, description, deadline_at, status, submitted_at, created_at")
+      .select("id, manager_id, accountant_id, client_id, document_type, label, description, required_document_count, deadline_at, status, submitted_at, created_at")
       .eq("manager_id", workspaceManagerId)
       .eq("accountant_id", user.id)
       .order("created_at", { ascending: false })
@@ -380,6 +384,42 @@ async function loadAccountantRequests(request: Request) {
       signed_url: data.signedUrl,
     };
   }));
+  const uploadedAtByRequestId = new Map<string, string>();
+  for (const document of signedAccountantDocs) {
+    const requestId = document.accountant_request_id;
+    const currentFirstUpload = requestId ? uploadedAtByRequestId.get(requestId) : null;
+    if (requestId && (!currentFirstUpload || Date.parse(document.created_at) < Date.parse(currentFirstUpload))) {
+      uploadedAtByRequestId.set(requestId, document.created_at);
+    }
+  }
+  const requestUpdates = (accountantRequestsResult.data ?? [])
+    .filter((request) => {
+      if (request.status === "cancelled") return false;
+      const submittedAt = uploadedAtByRequestId.get(request.id) ?? null;
+      return request.required_document_count !== 1
+        || request.status !== (submittedAt ? "submitted" : "pending")
+        || request.submitted_at !== submittedAt;
+    })
+    .map((request) => {
+      const submittedAt = uploadedAtByRequestId.get(request.id) ?? null;
+      return adminClient
+        .from("accountant_document_requests")
+        .update({
+          required_document_count: 1,
+          status: submittedAt ? "submitted" : "pending",
+          submitted_at: submittedAt,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", request.id)
+        .eq("manager_id", workspaceManagerId)
+        .eq("accountant_id", user.id);
+    });
+  const requestUpdateResults = await Promise.all(requestUpdates);
+  const failedRequestUpdate = requestUpdateResults.find((result) => result.error);
+  if (failedRequestUpdate?.error) {
+    return databaseErrorResponse("synchronize Accountant request completion for", failedRequestUpdate.error);
+  }
+
   const persistedAccountantRequests = (accountantRequestsResult.data ?? [])
     .filter((request) =>
       request.document_type !== "other"
@@ -396,8 +436,8 @@ async function loadAccountantRequests(request: Request) {
       client_name: client?.name ?? null,
       client_company_name: client?.company_name ?? null,
       deadline_at: request.deadline_at,
-      status: request.status,
-      submitted_at: request.submitted_at,
+      status: uploadedAtByRequestId.has(request.id) ? "submitted" : request.status,
+      submitted_at: uploadedAtByRequestId.get(request.id) ?? request.submitted_at,
       created_at: request.created_at,
     };
   });

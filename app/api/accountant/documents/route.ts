@@ -190,7 +190,7 @@ export async function POST(request: Request) {
   }
   const { data: requestedDocument, error: requestError } = await adminClient
     .from("accountant_document_requests")
-    .select("id, document_type, label, client_id, status, submitted_at")
+    .select("id, document_type, label, client_id, status, submitted_at, required_document_count")
     .eq("id", accountantRequestId)
     .eq("manager_id", managerId)
     .eq("accountant_id", user.id)
@@ -272,23 +272,20 @@ export async function POST(request: Request) {
     return databaseErrorResponse("save metadata for", error ?? { message: "No row returned." });
   }
 
-  const submittedAt = requestedDocument.submitted_at ?? data.created_at;
   const { data: updatedRequest, error: requestUpdateError } = await adminClient
     .from("accountant_document_requests")
-    .update({
-      status: "submitted",
-      submitted_at: submittedAt,
-      updated_at: new Date().toISOString(),
-    })
+    .select("id, status, submitted_at, required_document_count")
     .eq("id", requestedDocument.id)
     .eq("manager_id", managerId)
     .eq("accountant_id", user.id)
-    .in("status", ["pending", "submitted"])
-    .select("id, status, submitted_at")
     .maybeSingle();
   if (requestUpdateError) {
-    console.error("Could not mark Accountant document request submitted:", requestUpdateError);
+    return databaseErrorResponse("load the updated Accountant request for", requestUpdateError);
   }
+
+  const requiredCount = Math.max(1, requestedDocument.required_document_count);
+  const requestComplete = updatedRequest?.status === "submitted";
+  const submittedAt = requestComplete ? updatedRequest?.submitted_at ?? data.created_at : null;
 
   const accountantName = typeof user.user_metadata?.full_name === "string" && user.user_metadata.full_name.trim()
     ? user.user_metadata.full_name.trim()
@@ -300,8 +297,10 @@ export async function POST(request: Request) {
       recipient_id: managerId,
       sender_id: user.id,
       type: "file",
-      title: "Document submitted",
-      message: `${accountantName} submitted ${requestedDocument.label} (${safeName}).`,
+      title: requestComplete ? "Request complete" : "Document uploaded",
+      message: requestComplete
+        ? `${accountantName} completed ${requestedDocument.label} (${requiredCount} ${requiredCount === 1 ? "document" : "documents"} required).`
+        : `${accountantName} uploaded ${safeName} for ${requestedDocument.label}; the request is still incomplete.`,
     })
     .select("id, recipient_id, title, message, related_message_id, related_file_id");
   if (!managerNotifError && managerNotifs?.length) {
@@ -313,7 +312,7 @@ export async function POST(request: Request) {
       data: { ...data, signed_url: signedData.signedUrl },
       request: updatedRequest ?? {
         id: requestedDocument.id,
-        status: "submitted",
+        status: requestComplete ? "submitted" : "pending",
         submitted_at: submittedAt,
       },
     },
@@ -385,33 +384,17 @@ export async function DELETE(request: Request) {
   if (existing.accountant_request_id) {
     const remainingDocumentsResult = await adminClient
       .from("accountant_private_documents")
-      .select("id")
+      .select("id", { count: "exact", head: true })
       .eq("manager_id", managerId)
       .eq("accountant_id", user.id)
-      .eq("accountant_request_id", existing.accountant_request_id)
-      .limit(1);
+      .eq("accountant_request_id", existing.accountant_request_id);
     if (remainingDocumentsResult.error) {
       return databaseErrorResponse("check remaining files for", remainingDocumentsResult.error);
     }
 
-    if (remainingDocumentsResult.data.length === 0) {
-      const { error: reopenError } = await adminClient
-        .from("accountant_document_requests")
-        .update({
-          status: "pending",
-          submitted_at: null,
-          updated_at: new Date().toISOString(),
-        })
-        .eq("id", existing.accountant_request_id)
-        .eq("manager_id", managerId)
-        .eq("accountant_id", user.id)
-        .eq("status", "submitted");
-      if (reopenError) return databaseErrorResponse("reopen the document request for", reopenError);
-    }
-
     const requestResult = await adminClient
       .from("accountant_document_requests")
-      .select("id, status, submitted_at")
+      .select("id, status, submitted_at, required_document_count")
       .eq("id", existing.accountant_request_id)
       .eq("manager_id", managerId)
       .eq("accountant_id", user.id)
@@ -419,7 +402,25 @@ export async function DELETE(request: Request) {
     if (requestResult.error) {
       return databaseErrorResponse("load the request status after removing", requestResult.error);
     }
-    updatedRequest = requestResult.data;
+    if (requestResult.data && requestResult.data.status !== "cancelled") {
+      const requestComplete = (remainingDocumentsResult.count ?? 0) >= Math.max(1, requestResult.data.required_document_count);
+      const { data: refreshedRequest, error: updateError } = await adminClient
+        .from("accountant_document_requests")
+        .update({
+          status: requestComplete ? "submitted" : "pending",
+          submitted_at: requestComplete ? requestResult.data.submitted_at : null,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", existing.accountant_request_id)
+        .eq("manager_id", managerId)
+        .eq("accountant_id", user.id)
+        .select("id, status, submitted_at")
+        .single();
+      if (updateError) return databaseErrorResponse("update the request after removing", updateError);
+      updatedRequest = refreshedRequest;
+    } else {
+      updatedRequest = requestResult.data;
+    }
   }
 
   return Response.json({

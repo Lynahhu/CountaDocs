@@ -73,7 +73,7 @@ export async function GET(request: Request) {
       .limit(500),
     adminClient
       .from("accountant_document_requests")
-      .select("id, manager_id, accountant_id, client_id, document_type, label, description, deadline_at, status, submitted_at, created_at, updated_at")
+      .select("id, manager_id, accountant_id, client_id, document_type, label, description, required_document_count, deadline_at, status, submitted_at, created_at, updated_at")
       .eq("manager_id", managerId)
       .order("created_at", { ascending: false })
       .limit(1000),
@@ -166,6 +166,10 @@ export async function GET(request: Request) {
       clients: clientsResult.data ?? [],
       requests: requestRows.map((row) => ({
         ...row,
+        uploaded_count: Math.min(
+          (documentsByRequest.get(row.id) ?? []).length,
+          row.required_document_count,
+        ),
         client: row.client_id ? clientsById.get(row.client_id) ?? null : null,
         files: documentsByRequest.get(row.id) ?? [],
       })),
@@ -255,11 +259,12 @@ export async function POST(request: Request) {
       client_id: clientId,
       document_type: typeResult.data.value,
       label: typeResult.data.label,
+      required_document_count: 1,
       description: typeResult.data.description,
       deadline_at: deadlineAt,
       created_by: user.id,
     })
-    .select("id, accountant_id, client_id, document_type, label, description, deadline_at, status, submitted_at, created_at, updated_at")
+    .select("id, accountant_id, client_id, document_type, label, description, required_document_count, deadline_at, status, submitted_at, created_at, updated_at")
     .single();
   if (error) return databaseErrorResponse("create", error);
 
@@ -276,7 +281,7 @@ export async function POST(request: Request) {
       title: "New document request",
       message: `Requested ${typeResult.data.label}${dueText}.`,
     })
-    .select("id, recipient_id, title, message, related_message_id, related_file_id");
+    .select("id, recipient_id, title, message, related_message_id, related_file_id, type");
   if (createdNotifs?.length) {
     void sendWorkspacePushNotifications(adminClient, managerId, createdNotifs).catch(() => {});
   }
@@ -330,7 +335,7 @@ export async function PATCH(request: Request) {
       title: "Request deadline updated",
       message: `${data.label} deadline: ${dueText}.`,
     })
-    .select("id, recipient_id, title, message, related_message_id, related_file_id");
+    .select("id, recipient_id, title, message, related_message_id, related_file_id, type");
   if (updatedNotifs?.length) {
     void sendWorkspacePushNotifications(adminClient, managerId, updatedNotifs).catch(() => {});
   }

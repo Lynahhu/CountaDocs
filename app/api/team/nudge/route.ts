@@ -1,6 +1,7 @@
 import { checkRateLimit } from "@/lib/rate-limit";
 import { getWorkspaceTeamContext } from "@/lib/workspace-team-server";
-import { sendWorkspacePushNotifications } from "@/lib/workspace-push";
+import { isMissingWorkspaceNotificationTargetUrl } from "@/lib/workspace-notification-schema";
+import { sendWorkspacePushNotifications, type WorkspaceNotification } from "@/lib/workspace-push";
 
 const notificationTypes = new Set(["nudge", "reminder", "update"]);
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -31,7 +32,9 @@ export async function POST(request: Request) {
   const message = isRecord(payload) && typeof payload.message === "string" ? payload.message.trim() : "";
   const typeValue = isRecord(payload) ? payload.type : undefined;
   const recipientValue = isRecord(payload) ? payload.recipientId : undefined;
+  const targetViewValue = isRecord(payload) ? payload.targetView : undefined;
   const type = typeValue === undefined ? "nudge" : typeValue;
+  const targetView = targetViewValue === undefined ? null : targetViewValue;
   const recipientId = recipientValue === undefined || recipientValue === ""
     ? null
     : recipientValue;
@@ -41,6 +44,9 @@ export async function POST(request: Request) {
   if (typeof type !== "string" || !notificationTypes.has(type)) {
     return Response.json({ error: "Choose a valid notification type." }, { status: 400 });
   }
+  if (targetView !== null && targetView !== "documents") {
+    return Response.json({ error: "Choose a valid workspace notification destination." }, { status: 400 });
+  }
   if (recipientId !== null && (typeof recipientId !== "string" || !uuidPattern.test(recipientId))) {
     return Response.json({ error: "Choose a valid accountant recipient." }, { status: 400 });
   }
@@ -49,6 +55,7 @@ export async function POST(request: Request) {
     .from("workspace_members")
     .select("user_id")
     .eq("manager_id", managerId)
+    .eq("role", "accountant")
     .limit(100);
   if (membersError) {
     console.error("Could not load accountants for a workspace nudge:", membersError);
@@ -76,22 +83,46 @@ export async function POST(request: Request) {
 
   const managerName = managerProfile?.full_name || user.email?.split("@")[0] || "Your manager";
   const titlePrefix = type === "update" ? "Important update" : type === "reminder" ? "Reminder" : "Nudge";
+  const targetUrl = targetView === "documents"
+    ? `/accountant?workspaceId=${encodeURIComponent(managerId)}&view=documents`
+    : null;
+  const notificationRows = (includeTargetUrl: boolean) => recipients.map((member) => ({
+    manager_id: managerId,
+    recipient_id: member.user_id,
+    sender_id: user.id,
+    type,
+    title: `${titlePrefix} from ${managerName}`,
+    message,
+    ...(includeTargetUrl ? { target_url: targetUrl } : {}),
+  }));
+  const notificationFields = "id, recipient_id, title, message, type";
   const { data, error } = await adminClient
     .from("workspace_notifications")
-    .insert(recipients.map((member) => ({
-      manager_id: managerId,
-      recipient_id: member.user_id,
-      sender_id: user.id,
-      type,
-      title: `${titlePrefix} from ${managerName}`,
-      message,
-    })))
-    .select("id, recipient_id, title, message");
+    .insert(notificationRows(true))
+    .select(`${notificationFields}, target_url`);
+  let notifications: WorkspaceNotification[];
   if (error) {
-    console.error("Could not send workspace accountant nudges:", error);
-    return Response.json({ error: "Could not send the nudge to workspace accountants." }, { status: 500 });
+    if (!isMissingWorkspaceNotificationTargetUrl(error)) {
+      console.error("Could not send workspace accountant nudges:", error);
+      return Response.json({ error: "Could not send the nudge to workspace accountants." }, { status: 500 });
+    }
+
+    const fallback = await adminClient
+      .from("workspace_notifications")
+      .insert(notificationRows(false))
+      .select(notificationFields);
+    if (fallback.error) {
+      console.error("Could not send workspace accountant nudges:", fallback.error);
+      return Response.json({ error: "Could not send the nudge to workspace accountants." }, { status: 500 });
+    }
+    notifications = (fallback.data ?? []).map((notification) => ({
+      ...notification,
+      target_url: null,
+    }));
+  } else {
+    notifications = data ?? [];
   }
 
-  await sendWorkspacePushNotifications(adminClient, managerId, data ?? []);
-  return Response.json({ data: { sentCount: data?.length ?? 0 } }, { status: 201 });
+  await sendWorkspacePushNotifications(adminClient, managerId, notifications);
+  return Response.json({ data: { sentCount: notifications.length } }, { status: 201 });
 }

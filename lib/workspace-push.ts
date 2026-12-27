@@ -2,13 +2,15 @@ import { createHash } from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { sendNotification, setVapidDetails, WebPushError, type PushSubscription } from "web-push";
 
-type WorkspaceNotification = {
+export type WorkspaceNotification = {
   id: string;
   recipient_id: string;
   title: string;
   message: string;
+  type?: string;
   related_message_id?: string | null;
   related_file_id?: string | null;
+  target_url?: string | null;
 };
 
 type PushSubscriptionRow = {
@@ -86,12 +88,30 @@ export async function sendWorkspacePushNotifications(
         : notification.related_file_id ? "fileId" : null;
       const url = new URLSearchParams({ workspaceId: managerId });
       if (targetId && targetParam) url.set(targetParam, targetId);
+      if (notification.type === "nudge" || notification.type === "reminder") {
+        url.set("view", "documents");
+      }
+      let targetUrl = `/accountant?${url.toString()}`;
+      if (notification.target_url && notification.target_url.startsWith("/accountant?")) {
+        try {
+          const parsedTarget = new URL(notification.target_url, "https://workspace.invalid");
+          if (
+            parsedTarget.origin === "https://workspace.invalid"
+            && parsedTarget.pathname === "/accountant"
+            && parsedTarget.searchParams.get("workspaceId") === managerId
+          ) {
+            targetUrl = `${parsedTarget.pathname}${parsedTarget.search}${parsedTarget.hash}`;
+          }
+        } catch (targetError: unknown) {
+          console.warn("Ignoring an invalid workspace notification destination:", targetError);
+        }
+      }
       const tag = createHash("sha256").update(notification.id).digest("hex").slice(0, 24);
       try {
         await sendNotification(browserSubscription, JSON.stringify({
           title: notification.title,
           body: notification.message,
-          url: `/accountant?${url.toString()}`,
+          url: targetUrl,
           tag,
         }));
       } catch (pushError: unknown) {

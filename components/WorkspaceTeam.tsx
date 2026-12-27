@@ -72,9 +72,26 @@ export type TeamNotification = {
   message: string;
   related_message_id: string | null;
   related_file_id: string | null;
+  target_url: string | null;
   is_read: boolean;
   created_at: string;
 };
+const managerOnlyDocumentNotificationTitles = new Set([
+  "Document submitted",
+  "Document uploaded",
+  "Request complete",
+]);
+
+function isManagerOnlyDocumentNotification(notification: TeamNotification) {
+  return notification.type === "file" && managerOnlyDocumentNotificationTitles.has(notification.title);
+}
+
+function getWorkspaceNotificationsUrl(role: TeamRole) {
+  return role === "accountant"
+    ? "/api/team/notifications?view=accountant"
+    : "/api/team/notifications";
+}
+
 export type AccountantWorkspaceChrome = {
   workspaceId: string;
   publicWorkspaceId: string;
@@ -103,6 +120,35 @@ type TeamData = {
   files?: TeamFile[];
   invitations?: TeamInvitation[];
 };
+type AccountantWorkspaceSnapshot = {
+  team: TeamData;
+  notifications: TeamNotification[];
+  files: TeamFile[];
+  cachedAt: number;
+};
+const accountantWorkspaceSnapshots = new Map<string, AccountantWorkspaceSnapshot>();
+const accountantWorkspaceSnapshotLifetime = 5 * 60 * 1000;
+
+function getAccountantWorkspaceSnapshotKey(workspaceId: string | null | undefined, accountEmail: string | undefined) {
+  const normalizedEmail = accountEmail?.trim().toLowerCase();
+  return workspaceId && normalizedEmail ? `${normalizedEmail}:${workspaceId}` : null;
+}
+
+function getAccountantWorkspaceSnapshot(workspaceId: string | null | undefined, accountEmail: string | undefined) {
+  const key = getAccountantWorkspaceSnapshotKey(workspaceId, accountEmail);
+  if (!key) return null;
+  const snapshot = accountantWorkspaceSnapshots.get(key);
+  if (!snapshot) return null;
+  if (Date.now() - snapshot.cachedAt > accountantWorkspaceSnapshotLifetime) {
+    accountantWorkspaceSnapshots.delete(key);
+    return null;
+  }
+  return snapshot;
+}
+
+export function clearAccountantWorkspaceCache() {
+  accountantWorkspaceSnapshots.clear();
+}
 const allowedTypes = new Set([
   "application/pdf",
   "image/jpeg",
@@ -211,6 +257,7 @@ export default function WorkspaceTeam({
   accessToken: initialAccessToken,
   workspaceId,
   joinOnly = false,
+  joiningAdditionalWorkspace = false,
   onWorkspaceJoined,
   accountEmail,
   onSwitchAccount,
@@ -227,6 +274,7 @@ export default function WorkspaceTeam({
   accessToken?: string;
   workspaceId?: string | null;
   joinOnly?: boolean;
+  joiningAdditionalWorkspace?: boolean;
   onWorkspaceJoined?: (managerId: string) => void | Promise<void>;
   accountEmail?: string;
   onSwitchAccount?: () => void;
@@ -241,10 +289,17 @@ export default function WorkspaceTeam({
 }) {
   const locale = useLocale();
   const t = useCallback((text: string) => translate(locale, text), [locale]);
+  const initialWorkspaceSnapshot = role === "accountant" && initialAccessToken
+    ? getAccountantWorkspaceSnapshot(workspaceId, accountEmail)
+    : null;
   const [accessToken, setAccessToken] = useState(initialAccessToken ?? "");
-  const [team, setTeam] = useState<TeamData | null>(null);
-  const [notifications, setNotifications] = useState<TeamNotification[]>([]);
-  const [files, setFiles] = useState<TeamFile[]>([]);
+  const [team, setTeam] = useState<TeamData | null>(initialWorkspaceSnapshot?.team ?? null);
+  const [notifications, setNotifications] = useState<TeamNotification[]>(
+    (initialWorkspaceSnapshot?.notifications ?? []).filter((notification) =>
+      role !== "accountant" || !isManagerOnlyDocumentNotification(notification)
+    ),
+  );
+  const [files, setFiles] = useState<TeamFile[]>(initialWorkspaceSnapshot?.files ?? []);
   const [accountantDocuments, setAccountantDocuments] = useState<ConnectedAccountantDocument[]>([]);
   const [accountantRequests, setAccountantRequests] = useState<ConnectedAccountantRequest[]>([]);
   const [accountantRequestSyncMessage, setAccountantRequestSyncMessage] = useState("");
@@ -256,7 +311,7 @@ export default function WorkspaceTeam({
     email: accountEmail ?? "",
     recoveryPhone: "",
   });
-  const [loading, setLoading] = useState(!joinOnly);
+  const [loading, setLoading] = useState(!joinOnly && !initialWorkspaceSnapshot);
   const [error, setError] = useState("");
   const [working, setWorking] = useState(false);
   const [invitationCode, setInvitationCode] = useState("");
@@ -359,11 +414,7 @@ export default function WorkspaceTeam({
         active = false;
       };
     }
-    const restoreToken = Promise.race([
-      getServerManagedAccessToken(supabase),
-      new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 8_000)),
-    ]);
-    void restoreToken.then((token) => {
+    void getServerManagedAccessToken(supabase).then((token) => {
       if (!active) return;
       if (!token) {
         setError("Sign in again to access the workspace team.");
@@ -436,16 +487,15 @@ export default function WorkspaceTeam({
       if (requestSeq !== loadSeqRef.current) return;
 
       const loadedTeam = teamResult.data;
-      setTeam(() => {
-        const extras = new Map<string, TeamMessage>();
-        for (const message of pendingMessagesRef.current.values()) extras.set(message.id, message);
-        for (const message of recentlySavedMessagesRef.current.values()) extras.set(message.id, message);
-        for (const message of loadedTeam.messages ?? []) extras.delete(message.id);
-        const messages = [...(loadedTeam.messages ?? [])];
-        for (const message of extras.values()) messages.push(message);
-        messages.sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at));
-        return { ...loadedTeam, messages };
-      });
+      const extras = new Map<string, TeamMessage>();
+      for (const message of pendingMessagesRef.current.values()) extras.set(message.id, message);
+      for (const message of recentlySavedMessagesRef.current.values()) extras.set(message.id, message);
+      for (const message of loadedTeam.messages ?? []) extras.delete(message.id);
+      const messages = [...(loadedTeam.messages ?? [])];
+      for (const message of extras.values()) messages.push(message);
+      messages.sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at));
+      const mergedTeam = { ...loadedTeam, messages };
+      setTeam(mergedTeam);
       if (loadedTeam.userProfile) {
         setAccountantProfile(loadedTeam.userProfile);
       }
@@ -454,11 +504,27 @@ export default function WorkspaceTeam({
       if (!loadedTeam.joined) {
         setNotifications([]);
         setFiles([]);
+        const snapshotKey = getAccountantWorkspaceSnapshotKey(workspaceId, loadedTeam.userProfile?.email);
+        if (role === "accountant" && snapshotKey) accountantWorkspaceSnapshots.delete(snapshotKey);
         return;
+      }
+      if (role === "accountant") {
+        const snapshotKey = getAccountantWorkspaceSnapshotKey(workspaceId, loadedTeam.userProfile?.email);
+        if (snapshotKey) {
+          const previousSnapshot = getAccountantWorkspaceSnapshot(workspaceId, loadedTeam.userProfile?.email);
+          accountantWorkspaceSnapshots.set(snapshotKey, {
+            team: mergedTeam,
+            notifications: (previousSnapshot?.notifications ?? []).filter((notification) =>
+              !isManagerOnlyDocumentNotification(notification)
+            ),
+            files: [],
+            cachedAt: Date.now(),
+          });
+        }
       }
 
       const [notificationResponse, fileResponse] = await Promise.all([
-        fetchWithTimeoutRetry("/api/team/notifications", {
+        fetchWithTimeoutRetry(getWorkspaceNotificationsUrl(role), {
           cache: "no-store",
           signal: AbortSignal.timeout(15_000),
         }),
@@ -480,7 +546,7 @@ export default function WorkspaceTeam({
         notification.type === "message" && !notification.is_read
       );
       if (unreadMessageNotifications) {
-        const readResponse = await fetchWithTimeoutRetry("/api/team/notifications", {
+        const readResponse = await fetchWithTimeoutRetry(getWorkspaceNotificationsUrl(role), {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ type: "message" }),
@@ -488,18 +554,21 @@ export default function WorkspaceTeam({
         const readResult = await readResponse.json() as { error?: string };
         if (!readResponse.ok) throw new Error(readResult.error || "Could not mark message notifications as read.");
       }
-      setNotifications(notificationResult.data
-        .filter((notification) => role !== "accountant" || notification.title !== "Document submitted")
+      const nextNotifications = notificationResult.data
+        .filter((notification) => role !== "accountant" || !isManagerOnlyDocumentNotification(notification))
         .map((notification) =>
           notification.type === "message" ? { ...notification, is_read: true } : notification
-        ));
-      setFiles(role === "manager" ? fileResult?.data ?? [] : []);
+        );
+      const nextFiles = role === "manager" ? fileResult?.data ?? [] : [];
+      setNotifications(nextNotifications);
+      setFiles(nextFiles);
 
       const canMarkMessagesRead = role === "manager" || accountantView === "messages";
       const unseenMessages = canMarkMessagesRead && (loadedTeam.messages ?? []).some((message) =>
         (message.sender_id !== loadedTeam.currentUserId || message.sender_role !== role)
         && !message.read_by_ids.includes(loadedTeam.currentUserId)
       );
+      let snapshotTeam = mergedTeam;
       if (unseenMessages) {
         setTeam((current) => current && current.joined
           ? {
@@ -517,6 +586,17 @@ export default function WorkspaceTeam({
         });
         const readResult = await readResponse.json() as { error?: string };
         if (!readResponse.ok) throw new Error(readResult.error || "Could not mark team messages as read.");
+        snapshotTeam = {
+          ...mergedTeam,
+          messages: (mergedTeam.messages ?? []).map((message) =>
+            message.sender_id !== mergedTeam.currentUserId || message.sender_role !== role
+              ? {
+                ...message,
+                read_by_ids: Array.from(new Set([...message.read_by_ids, mergedTeam.currentUserId])),
+                is_read: true,
+              }
+              : message),
+        };
         setTeam((current) => current && current.joined
           ? {
             ...current,
@@ -531,6 +611,17 @@ export default function WorkspaceTeam({
           }
           : current);
       }
+      if (role === "accountant") {
+        const snapshotKey = getAccountantWorkspaceSnapshotKey(workspaceId, loadedTeam.userProfile?.email);
+        if (snapshotKey) {
+          accountantWorkspaceSnapshots.set(snapshotKey, {
+            team: snapshotTeam,
+            notifications: nextNotifications,
+            files: nextFiles,
+            cachedAt: Date.now(),
+          });
+        }
+      }
     } catch (loadError: unknown) {
       if (requestSeq === loadSeqRef.current) {
         setError(isWorkspaceRequestTimeout(loadError)
@@ -540,7 +631,7 @@ export default function WorkspaceTeam({
     } finally {
       if (requestSeq === loadSeqRef.current) setLoading(false);
     }
-  }, [accessToken, accountantView, joinOnly, role, workspaceHeaders]);
+  }, [accessToken, accountantView, joinOnly, role, setAccessToken, setTeam, workspaceHeaders, workspaceId]);
 
   const fetchConnectedAccountantRequests = useCallback(async () => {
     const response = await fetch("/api/accountant/requests", {
@@ -1032,7 +1123,7 @@ export default function WorkspaceTeam({
     } finally {
       setWorking(false);
     }
-  }, [accessToken, joinCode, loadData, onWorkspaceJoined, workspaceHeaders]);
+  }, [accessToken, joinCode, loadData, onWorkspaceJoined, setAccessToken, workspaceHeaders]);
 
   async function sendMessage(
     event: FormEvent<HTMLFormElement>,
@@ -1337,7 +1428,7 @@ export default function WorkspaceTeam({
   }
 
   const markNotificationsRead = useCallback(async (notificationId?: string) => {
-    const response = await fetch("/api/team/notifications", {
+    const response = await fetch(getWorkspaceNotificationsUrl(role), {
       method: "PATCH",
       headers: { "Content-Type": "application/json", ...workspaceHeaders },
       body: JSON.stringify(notificationId ? { id: notificationId } : {}),
@@ -1347,13 +1438,31 @@ export default function WorkspaceTeam({
     setNotifications((current) => current.map((item) =>
       !notificationId || item.id === notificationId ? { ...item, is_read: true } : item
     ));
-  }, [workspaceHeaders]);
+  }, [role, workspaceHeaders]);
 
   async function markNotificationRead(notification: TeamNotification) {
-    if (notification.is_read) return;
     setError("");
     try {
-      await markNotificationsRead(notification.id);
+      if (!notification.is_read) await markNotificationsRead(notification.id);
+      if (notification.target_url) {
+        try {
+          const target = new URL(notification.target_url, window.location.origin);
+          if (
+            target.origin === window.location.origin
+            && target.pathname === "/accountant"
+            && target.searchParams.get("view") === "documents"
+          ) {
+            setAccountantView("documents");
+            return;
+          }
+        } catch (targetError: unknown) {
+          console.warn("Ignoring an invalid workspace notification destination:", targetError);
+        }
+      }
+      if (role === "accountant" && (notification.type === "nudge" || notification.type === "reminder")) {
+        setAccountantView("documents");
+        return;
+      }
       const targetId = notification.related_message_id
         ? `team-message-${notification.related_message_id}`
         : notification.related_file_id
@@ -1384,33 +1493,35 @@ export default function WorkspaceTeam({
   useEffect(() => {
     if (role !== "accountant" || team?.joined || !accessToken) return;
     let active = true;
-    void fetch("/api/accountant/access-code", { cache: "no-store", headers: workspaceHeaders })
-      .then(async (response) => {
-        const result = await response.json() as {
-          data?: { accessCode: string; qrCode: string; publicWorkspaceId: string };
-          error?: string;
-        };
-        if (!response.ok || !result.data) {
-          throw new Error(result.error || "Could not load your Accountant connection code.");
-        }
-        if (!active) return;
-        setAccountantSelfAccess(result.data);
-        onWorkspaceChromeChange?.({
-          workspaceId: "",
-          publicWorkspaceId: result.data.publicWorkspaceId,
-          workspaceName: "Accountant account",
-          accessCode: result.data.accessCode,
-          qrCode: result.data.qrCode,
-          userProfile: accountantProfile,
-          notifications,
-          onMarkNotificationsRead: markNotificationsRead,
+    if (!joinOnly) {
+      void fetch("/api/accountant/access-code", { cache: "no-store", headers: workspaceHeaders })
+        .then(async (response) => {
+          const result = await response.json() as {
+            data?: { accessCode: string; qrCode: string; publicWorkspaceId: string };
+            error?: string;
+          };
+          if (!response.ok || !result.data) {
+            throw new Error(result.error || "Could not load your Accountant connection code.");
+          }
+          if (!active) return;
+          setAccountantSelfAccess(result.data);
+          onWorkspaceChromeChange?.({
+            workspaceId: "",
+            publicWorkspaceId: result.data.publicWorkspaceId,
+            workspaceName: "Accountant account",
+            accessCode: result.data.accessCode,
+            qrCode: result.data.qrCode,
+            userProfile: accountantProfile,
+            notifications,
+            onMarkNotificationsRead: markNotificationsRead,
+          });
+        })
+        .catch((accessError: unknown) => {
+          if (active) setError(accessError instanceof Error ? accessError.message : "Could not load your Accountant connection code.");
         });
-      })
-      .catch((accessError: unknown) => {
-        if (active) setError(accessError instanceof Error ? accessError.message : "Could not load your Accountant connection code.");
-      });
+    }
 
-    if (!joinOnly || !onWorkspaceJoined) {
+    if (!joinOnly || !onWorkspaceJoined || joiningAdditionalWorkspace) {
       return () => {
         active = false;
       };
@@ -1438,7 +1549,7 @@ export default function WorkspaceTeam({
       active = false;
       window.clearInterval(interval);
     };
-  }, [accessToken, accountantProfile, joinOnly, markNotificationsRead, notifications, onWorkspaceChromeChange, onWorkspaceJoined, role, team?.joined, workspaceHeaders]);
+  }, [accessToken, accountantProfile, joinOnly, joiningAdditionalWorkspace, markNotificationsRead, notifications, onWorkspaceChromeChange, onWorkspaceJoined, role, team?.joined, workspaceHeaders]);
 
   async function enablePushNotifications() {
     if (pushBusy) return;

@@ -133,6 +133,7 @@ export async function syncClientRequestToAccountant(
         .update({
           document_type: documentType,
           label,
+          required_document_count: 1,
           deadline_at: deadlineAt ?? null,
           updated_at: new Date().toISOString(),
         })
@@ -155,6 +156,7 @@ export async function syncClientRequestToAccountant(
       client_id: clientId,
       document_type: documentType,
       label,
+      required_document_count: 1,
       description: null,
       deadline_at: deadlineAt ?? null,
       status: "pending",

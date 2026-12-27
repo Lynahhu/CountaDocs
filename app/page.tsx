@@ -35,8 +35,12 @@ import type { DocumentTypeOption } from "@/lib/document-types";
 import { saveLocalePreference, useLocale } from "@/lib/locale";
 import type { Locale } from "@/lib/locale";
 import { translate } from "@/lib/translations";
+import {
+  getClientRequestNudgeMessage,
+  getRequiredDocumentCount,
+} from "@/lib/client-request-progress";
 
-type RequestStatus = "Awaiting client action" | "Nudge sent" | "Documents submitted" | "Deadline set" | "Overdue";
+type RequestStatus = "Pending" | "Incomplete" | "Complete" | "Overdue";
 type Screen = "landing" | "role-selection" | "plans" | "checkout" | "auth" | "restoring" | "app";
 type PersistedScreen = Exclude<Screen, "restoring">;
 type BillingCycle = SubscriptionBillingCycle;
@@ -120,6 +124,8 @@ type DocumentRequest = {
   client: string;
   service: string;
   progress: number;
+  uploadedCount: number;
+  requiredCount: number;
   status: RequestStatus;
   detail?: string;
   deadlineAt?: string | null;
@@ -281,6 +287,8 @@ type AccountantRequestSummary = {
   document_type: string;
   label: string;
   status: string;
+  required_document_count: number;
+  uploaded_count: number;
   deadline_at: string | null;
   submitted_at: string | null;
 };
@@ -331,6 +339,7 @@ type NotificationItem = {
   clientCompany: string;
   title: string;
   body: string;
+  type?: "message" | "nudge" | "reminder" | "update" | "file";
   createdAt: string;
   read: boolean;
   workspaceNotificationId?: string;
@@ -347,6 +356,21 @@ type WorkspaceNotification = {
   is_read: boolean;
   created_at: string;
 };
+function getManagerNotificationClassName(notification: NotificationItem) {
+  const classes = ["notification-item"];
+  if (!notification.read) classes.push("unread");
+  if (
+    notification.type === "nudge"
+    || notification.type === "reminder"
+    || /\b(?:nudge|reminder)\b/i.test(notification.title)
+  ) {
+    classes.push("deadline-reminder");
+  }
+  if (/\b(?:action needed|overdue|past due)\b/i.test(`${notification.title} ${notification.body}`)) {
+    classes.push("deadline-overdue");
+  }
+  return classes.join(" ");
+}
 type ClientMessage = {
   id: string;
   clientId: string;
@@ -954,10 +978,10 @@ function recognizePhoneCountry(value: string, selectedCountry: CountryCode) {
 
 
 const templates = [
-  { title: "Monthly bookkeeping", description: "Bank statements, receipts, invoices, and expense reports.", count: "8 documents", color: "teal" },
-  { title: "Year-end tax preparation", description: "Financial statements, tax forms, and supporting records.", count: "12 documents", color: "blue" },
-  { title: "Monthly payroll", description: "Timesheets, payroll changes, and employee records.", count: "5 documents", color: "violet" },
-  { title: "New client onboarding", description: "Gather the essentials to get a new client set up.", count: "7 documents", color: "amber" },
+  { title: "Monthly bookkeeping", description: "Bank statements, receipts, invoices, and expense reports.", count: `${getRequiredDocumentCount("Monthly bookkeeping")} documents`, color: "teal" },
+  { title: "Year-end tax preparation", description: "Financial statements, tax forms, and supporting records.", count: `${getRequiredDocumentCount("Year-end tax preparation")} documents`, color: "blue" },
+  { title: "Monthly payroll", description: "Timesheets, payroll changes, and employee records.", count: `${getRequiredDocumentCount("Monthly payroll")} documents`, color: "violet" },
+  { title: "New client onboarding", description: "Gather the essentials to get a new client set up.", count: `${getRequiredDocumentCount("New client onboarding")} documents`, color: "amber" },
 ];
 
 const subscriptionPlans: {
@@ -1039,10 +1063,6 @@ function Icon({ name, size = 18 }: { name: string; size?: number }) {
     eyeOff: <><path d="m3 3 18 18M10.6 10.6a2 2 0 0 0 2.8 2.8" /><path d="M9.9 5.2A10.7 10.7 0 0 1 12 5c6.5 0 10 7 10 7a15.5 15.5 0 0 1-3.1 3.9M6.2 6.2C3.5 8 2 12 2 12s3.5 7 10 7c1.1 0 2.1-.2 3-.5" /></>,
   };
   return <svg {...common}>{paths[name] ?? paths.file}</svg>;
-}
-
-function ProgressBar({ value, label }: { value: number; label: string }) {
-  return <div className="progress-track" role="progressbar" aria-label={label} aria-valuenow={value} aria-valuemin={0} aria-valuemax={100}><span style={{ width: `${value}%` }} /></div>;
 }
 
 // One bell component used everywhere (header + Nudge button) so both are always the same size.
@@ -1277,6 +1297,7 @@ export default function Home() {
       documentId: null,
       title: notification.title,
       body: notification.message,
+      type: notification.type,
       createdAt: notification.created_at,
       read: notification.is_read,
       workspaceNotificationId: notification.id,
@@ -1872,7 +1893,6 @@ export default function Home() {
             setAuthNotice(t("The session is still reconnecting. Enter the newest code sent to your email."));
             return;
           }
-          await supabase.auth.signOut({ scope: "local" });
           syncAuthUser(null);
           setOtpSent(false);
           setOtpCode("");
@@ -1928,7 +1948,6 @@ export default function Home() {
           return;
         }
         if (accessResult.role !== "manager" && accessResult.role !== "platform_admin") {
-          await supabase.auth.signOut({ scope: "local" });
           syncAuthUser(null);
           setAuthNotice("");
           setScreen("auth");
@@ -2214,7 +2233,6 @@ export default function Home() {
           }
           if (!active) return;
           if (!restored.authenticated) {
-            await supabase.auth.signOut({ scope: "local" });
             setAuthNotice("");
             setScreen("auth");
             return;
@@ -2270,7 +2288,6 @@ export default function Home() {
       try {
         const accessToken = await getServerManagedAccessToken(supabase);
         if (!accessToken) {
-          await supabase.auth.signOut({ scope: "local" });
           if (!active) return;
           setAuthNotice("");
           setScreen("auth");
@@ -2284,7 +2301,6 @@ export default function Home() {
         });
         if (!active) return;
         if (response.status === 401 || response.status === 403) {
-          await supabase.auth.signOut({ scope: "local" });
           if (!active) return;
           setAuthNotice("");
           setScreen("auth");
@@ -2297,7 +2313,6 @@ export default function Home() {
 
         const accessResult = await response.json() as { role?: unknown };
         if (accessResult.role !== "manager" && accessResult.role !== "platform_admin") {
-          await supabase.auth.signOut({ scope: "local" });
           if (!active) return;
           setAuthNotice("");
           setScreen("auth");
@@ -2422,6 +2437,7 @@ export default function Home() {
           expiresAt?: unknown;
           isTrial?: unknown;
           trialExpired?: unknown;
+          data?: unknown;
           error?: unknown;
         } | null = await planResponse.json().catch(() => null);
         if (disposed) return;
@@ -2431,22 +2447,28 @@ export default function Home() {
             ? planData.error
             : `Plan request failed with status ${planResponse.status}.`);
         }
-        if (planData?.plan !== "free" && planData?.plan !== "starter" && planData?.plan !== "pro") {
-          throw new Error("The subscription response did not contain a valid plan.");
+        const nestedPlanData = isRecord(planData?.data) ? planData.data : null;
+        const responsePlan = planData?.plan ?? nestedPlanData?.plan;
+        const responseExpiresAt = planData?.expiresAt ?? nestedPlanData?.expiresAt;
+        const responseIsTrial = planData?.isTrial ?? nestedPlanData?.isTrial;
+        const responseTrialExpired = planData?.trialExpired ?? nestedPlanData?.trialExpired;
+        if (responsePlan !== "free" && responsePlan !== "starter" && responsePlan !== "pro") {
+          const responseKeys = isRecord(planData) ? Object.keys(planData).join(", ") : "none";
+          throw new Error(`The subscription response did not contain a valid plan (top-level keys: ${responseKeys || "none"}).`);
         }
 
-        if (planData.plan === "starter" || planData.plan === "pro") {
-          if (planData.plan !== "pro") {
+        if (responsePlan === "starter" || responsePlan === "pro") {
+          if (responsePlan !== "pro") {
             setWorkspaceNotifications([]);
             setWorkspaceNotificationError("");
             setWorkspaceRealtimeError("");
           }
-          setWorkspacePlan(planData.plan);
+          setWorkspacePlan(responsePlan);
           setWorkspacePlanReady(true);
-          setWorkspacePlanExpiresAt(typeof planData.expiresAt === "string" ? planData.expiresAt : null);
-          setWorkspacePlanIsTrial(planData.isTrial === true);
+          setWorkspacePlanExpiresAt(typeof responseExpiresAt === "string" ? responseExpiresAt : null);
+          setWorkspacePlanIsTrial(responseIsTrial === true);
           setWorkspaceTrialExpired(false);
-          scheduleExpiryRefresh(planData.expiresAt);
+          scheduleExpiryRefresh(responseExpiresAt);
           setAwaitingPlanVerification(false);
           return;
         }
@@ -2460,7 +2482,7 @@ export default function Home() {
         setWorkspacePlanReady(true);
         setWorkspacePlanExpiresAt(null);
         setWorkspacePlanIsTrial(false);
-        setWorkspaceTrialExpired(planData.trialExpired === true);
+        setWorkspaceTrialExpired(responseTrialExpired === true);
         setWorkspaceNotifications([]);
         setWorkspaceNotificationError("");
         setWorkspaceRealtimeError("");
@@ -2520,6 +2542,21 @@ export default function Home() {
     let disposed = false;
     let channel: ReturnType<typeof activeSupabase.channel> | null = null;
     requestedMessageClientIdRef.current = new URLSearchParams(window.location.search).get("clientId");
+    async function refreshAccountantRequestSummaries(accessToken: string) {
+      const response = await fetch("/api/team/accountant-requests", {
+        cache: "no-store",
+        headers: { Authorization: `Bearer ${accessToken}` },
+      });
+      const result = await response.json() as {
+        data?: { requests?: AccountantRequestSummary[] };
+        error?: string;
+      };
+      if (!response.ok || !Array.isArray(result.data?.requests)) {
+        throw new Error(result.error || "Could not load Accountant request progress.");
+      }
+      if (!disposed) setAccountantRequests(result.data.requests);
+    }
+
     async function loadWorkspaceRecords() {
       const localDocumentTypes = readDocumentTypes(activeUser.id);
       setDocumentTypes(localDocumentTypes);
@@ -2527,22 +2564,11 @@ export default function Home() {
       if (disposed) return;
       if (accessToken) {
         setManagerAccessToken(accessToken);
-        void fetch("/api/team/accountant-requests", {
-          cache: "no-store",
-          headers: { Authorization: `Bearer ${accessToken}` },
-        })
-          .then(async (res) => {
-            if (!res.ok) return;
-            const json = await res.json() as {
-              data?: {
-                requests?: AccountantRequestSummary[];
-              };
-            };
-            if (!disposed && Array.isArray(json.data?.requests)) {
-              setAccountantRequests(json.data.requests);
-            }
-          })
-          .catch(() => {});
+        void refreshAccountantRequestSummaries(accessToken).catch((error: unknown) => {
+          if (!disposed) {
+            setDocumentsError(`Could not refresh Accountant request progress. ${error instanceof Error ? error.message : "Unexpected error."}`);
+          }
+        });
         void (async () => {
           try {
             const headers = { Authorization: `Bearer ${accessToken}` };
@@ -2961,6 +2987,13 @@ export default function Home() {
             .catch((error: unknown) => {
               setDocumentsError(`Could not refresh accountant submissions. ${error instanceof Error ? error.message : "Unexpected error."}`);
             });
+          if (accessToken) {
+            void refreshAccountantRequestSummaries(accessToken).catch((error: unknown) => {
+              if (!disposed) {
+                setDocumentsError(`Could not refresh Accountant request progress. ${error instanceof Error ? error.message : "Unexpected error."}`);
+              }
+            });
+          }
         })
 
         .on("postgres_changes", {
@@ -3388,31 +3421,59 @@ export default function Home() {
     if (!document.clientId) continue;
     documentCountsByClient.set(document.clientId, (documentCountsByClient.get(document.clientId) ?? 0) + 1);
   }
+  const getClientRequestProgress = (client: Client) => {
+    const linkedRequests = accountantRequests.filter((request) =>
+      request.client_id !== null
+      && client.id !== null
+      && request.client_id === Number(client.id)
+      && request.label === client.documentSet
+      && request.status !== "cancelled"
+    );
+    const requiredCount = Math.max(
+      getRequiredDocumentCount(client.documentSet),
+      ...linkedRequests.map((request) =>
+        Number.isFinite(request.required_document_count)
+          ? Math.max(1, request.required_document_count)
+          : getRequiredDocumentCount(request.label)
+      ),
+    );
+    const accountantUploadedCount = linkedRequests.reduce(
+      (count, request) => Math.max(count, Number.isFinite(request.uploaded_count) ? request.uploaded_count : 0),
+      0,
+    );
+    const clientUploadedCount = client.id ? documentCountsByClient.get(client.id) ?? 0 : 0;
+    const uploadedCount = Math.min(requiredCount, Math.max(clientUploadedCount, accountantUploadedCount));
+    return {
+      uploadedCount,
+      requiredCount,
+      progress: Math.round((uploadedCount / requiredCount) * 100),
+      isComplete: uploadedCount >= requiredCount,
+    };
+  };
   const realRequests: DocumentRequest[] = clients.map((client, index) => {
     const clientId = client.id ?? String(index);
-    const uploadedCount = client.id ? (documentCountsByClient.get(client.id) ?? 0) : 0;
-    const isNudged = nudgedClients.has(client.email);
-    const hasDeadline = client.deadlineAt !== null;
+    const requestProgress = getClientRequestProgress(client);
+    const uploadedCount = requestProgress.uploadedCount;
     const isOverdue = currentTime !== null
       && client.deadlineAt !== null
       && Date.parse(client.deadlineAt) <= currentTime
-      && uploadedCount === 0;
-    const status: RequestStatus = uploadedCount > 0
-      ? "Documents submitted"
+      && !requestProgress.isComplete;
+    const status: RequestStatus = requestProgress.isComplete
+      ? "Complete"
       : isOverdue
         ? "Overdue"
-        : hasDeadline
-          ? "Deadline set"
-          : isNudged
-            ? "Nudge sent"
-            : "Awaiting client action";
+        : uploadedCount > 0
+          ? "Incomplete"
+          : "Pending";
     return {
       id: clientId,
       clientId,
       client: client.name,
       detail: client.company,
       service: client.documentSet,
-      progress: uploadedCount > 0 ? 100 : 0,
+      progress: requestProgress.progress,
+      uploadedCount,
+      requiredCount: requestProgress.requiredCount,
       status,
       deadlineAt: client.deadlineAt,
       deadlineNotificationError: client.deadlineNotificationStatus === "failed"
@@ -3420,7 +3481,9 @@ export default function Home() {
         : null,
     };
   });
-  const waitingClientsCount = clients.filter((client) => client.id && (documentCountsByClient.get(client.id) ?? 0) === 0).length;
+  const waitingClientsCount = clients.filter((client) =>
+    client.id && getClientRequestProgress(client).uploadedCount === 0
+  ).length;
   const uploadedClientsCount = Math.max(0, clients.length - waitingClientsCount);
   const filteredRequests = realRequests.filter((request) =>
     `${request.client} ${request.detail ?? ""} ${request.service}`.toLowerCase().includes(search.toLowerCase()),
@@ -4770,6 +4833,21 @@ export default function Home() {
       setClientNotice(t("This sample client is not connected to notifications. Add a real client record first."));
       return;
     }
+    const progress = getClientRequestProgress(client);
+    if (progress.isComplete) {
+      setClientNotice(t("All requested documents are already uploaded."));
+      return;
+    }
+    const reminderMessage = getClientRequestNudgeMessage({
+      requestName: client.documentSet,
+      uploadedCount: progress.uploadedCount,
+      requiredCount: progress.requiredCount,
+      deadlineAt: client.deadlineAt,
+    });
+    if (!reminderMessage) {
+      setClientNotice(t("All requested documents are already uploaded."));
+      return;
+    }
     const supabase = getSupabaseClient();
     if (!supabase) {
       setClientNotice(t("Supabase isn’t configured. Add the project URL and publishable key to .env.local, then restart the app."));
@@ -4778,21 +4856,59 @@ export default function Home() {
 
     setSendingNudgeTo(client.email);
     try {
-      const { data, error } = await supabase.functions.invoke("send-client-nudge", {
-        body: { clientId: client.id },
-      });
-      if (error) {
-        setClientNotice(error.message);
-        return;
-      }
-      if (typeof data?.success !== "boolean" || typeof data?.message !== "string") {
-        setClientNotice("The notification service returned an invalid response. Please try again.");
-        return;
-      }
-      setClientNotice(data.message);
-      if (data.success) {
+      const accessToken = await getServerManagedAccessToken(supabase);
+      if (!accessToken) throw new Error("Sign in again before sending a workspace nudge.");
+
+      const [workspaceResult, clientResult] = await Promise.allSettled([
+        (async () => {
+          const response = await fetch("/api/team/nudge", {
+            method: "POST",
+            cache: "no-store",
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              type: "reminder",
+              message: reminderMessage,
+              targetView: "documents",
+            }),
+            signal: AbortSignal.timeout(30_000),
+          });
+          const result = await response.json() as { data?: { sentCount?: unknown }; error?: string };
+          if (!response.ok || typeof result.data?.sentCount !== "number") {
+            throw new Error(result.error || "Could not notify the Accountant workspace.");
+          }
+          return result.data.sentCount;
+        })(),
+        (async () => {
+          const { data, error } = await supabase.functions.invoke("send-client-nudge", {
+            body: { clientId: client.id, message: reminderMessage },
+          });
+          if (error) throw new Error(error.message);
+          if (typeof data?.notificationId !== "string" || typeof data?.message !== "string") {
+            throw new Error("The client notification service returned an invalid response.");
+          }
+          return data.message;
+        })(),
+      ]);
+
+      const workspaceSentCount = workspaceResult.status === "fulfilled" ? workspaceResult.value : 0;
+      const clientReminderSaved = clientResult.status === "fulfilled";
+      if (workspaceSentCount > 0 || clientReminderSaved) {
         setNudgedClients((current) => new Set(current).add(client.email));
       }
+      const results = [
+        workspaceSentCount > 0
+          ? `Accountant workspace notified (${workspaceSentCount}).`
+          : workspaceResult.status === "rejected"
+            ? `Accountant workspace alert failed: ${workspaceResult.reason instanceof Error ? workspaceResult.reason.message : "unknown error"}`
+            : "No Accountant workspace members were notified.",
+        clientResult.status === "fulfilled"
+          ? clientResult.value
+          : `Client reminder failed: ${clientResult.reason instanceof Error ? clientResult.reason.message : "unknown error"}`,
+      ];
+      setClientNotice(results.join(" "));
     } catch (error: unknown) {
       setClientNotice(error instanceof Error ? error.message : "Could not send the client reminder.");
     } finally {
@@ -5903,7 +6019,7 @@ export default function Home() {
                     onClick={() => void handleCheckout()}
                     type="button"
                   >
-                    {checkoutBusy ? t("Please wait…") : t("Proceed to payment")}
+                    {t("Proceed to payment")}
                     <Icon name="chevron" size={15} />
                   </button>
                   <p className="checkout-no-charge">
@@ -6116,15 +6232,7 @@ export default function Home() {
                 disabled={authBusy || otpRequestPending || !authFormValid || (!otpSent && otpCooldown > 0)}
                 type="submit"
               >
-                {t(
-                  otpSent
-                    ? "Verify and continue"
-                    : authBusy
-                      ? "Please wait…"
-                      : otpCooldown > 0
-                        ? "Resend in"
-                        : "Send 6-digit code"
-                )}
+                {t(otpSent ? "Verify and continue" : otpCooldown > 0 ? "Resend in" : "Send 6-digit code")}
                 {!otpSent && otpCooldown > 0 ? ` ${otpCooldown}s` : ""}
               </button>
             </form>
@@ -6194,15 +6302,13 @@ export default function Home() {
             >
               <Icon name="settings" /><span>{t("Settings")}</span>
             </button>
-            <a
+            <Link
               aria-label={t("Contact")}
               className="nav-item"
-              href="https://www.instagram.com/countadocs.official?bqrl=MWxlMWZmdzhvZWMxaw=="
-              rel="noopener noreferrer"
-              target="_blank"
+              href="/contact?returnTo=%2F"
             >
               <Icon name="globe" /><span>{t("Contact")}</span>
-            </a>
+            </Link>
           </nav>
           <div className="plan-card sidebar-plan-card">
             <div className="sidebar-plan-heading">
@@ -6298,7 +6404,7 @@ export default function Home() {
                       {displayedNotifications.map((notification) => (
                         <button
                           aria-label={`${notification.title}: ${notification.clientName} · ${notification.body}`}
-                          className={`notification-item${notification.read ? "" : " unread"}`}
+                          className={getManagerNotificationClassName(notification)}
                           key={notification.id}
                           onClick={() => {
                             markNotificationsAsRead(notification.id);
@@ -6318,10 +6424,12 @@ export default function Home() {
                           type="button"
                         >
                           <span className="notification-item-copy">
-                            <strong>{t(notification.title)}</strong>
+                            <span className="notification-item-heading">
+                              <strong>{t(notification.title)}</strong>
+                              <time dateTime={notification.createdAt}>{formatRelativeTime(notification.createdAt, locale)}</time>
+                            </span>
                             <span>{notification.documentId ? notification.body : `${notification.clientName} · ${notification.body}`}</span>
                           </span>
-                          <time dateTime={notification.createdAt}>{formatRelativeTime(notification.createdAt, locale)}</time>
                         </button>
                       ))}
                     </div>
@@ -6414,12 +6522,11 @@ export default function Home() {
                           </div>
                         </div>
                         <div className="request-meta">
-                          {request.status !== "Awaiting client action" && <div className="request-status"><span className={`status-dot${request.status === "Overdue" ? " overdue" : request.status === "Documents submitted" ? " complete" : request.status === "Nudge sent" ? " reminder" : ""}`} />{t(request.status)}</div>}
+                          <div className="request-status"><span className={`status-dot${request.status === "Overdue" ? " overdue" : request.status === "Complete" ? " complete" : ""}`} />{t(request.status)}</div>
                           {request.deadlineAt && <span className="request-deadline">{t("Due")}: {formatDateTime24(request.deadlineAt, locale)}</span>}
                           {request.deadlineNotificationError && <span className="deadline-delivery-error">{t("The deadline notification could not be sent.")}</span>}
                         </div>
                       </div>
-                      <div className="request-progress"><div className="progress-label"><span>{request.progress}% {t("complete")}</span><button aria-label={`${t("More options for")} ${request.client}`} className="row-more" onClick={() => { setView("Clients"); setSelectedClientId(request.clientId); }} type="button"><Icon name="more" size={17} /></button></div><ProgressBar label={`${request.progress}% ${t("complete")}`} value={request.progress} /></div>
                       <button aria-label={`${t("Open")} ${request.client} ${t("request")}`} className="row-chevron" onClick={() => { setView("Clients"); setSearch(request.client); }} type="button"><Icon name="chevron" size={19} /></button>
                     </article>
                   )) : <div className="empty-state">{search.trim() ? `${t("No requests match")} “${search}”.` : t("No active client requests yet.")}</div>}
@@ -6754,7 +6861,7 @@ export default function Home() {
                                             type="button"
                                           >
                                             <span className={`messages-avatar avatar-${client.color}`}>{profileInitials(client.name)}</span>
-                                            <span>{forwardingToClientId === client.id ? t("Please wait…") : client.name}</span>
+                                            <span>{client.name}</span>
                                           </button>
                                         ))}
                                       </div>
@@ -6850,7 +6957,7 @@ export default function Home() {
                         <button disabled={clientsLoading || !selectedMessageClient?.id || (editingMessageId ? savingMessageEdit : sendingMessage) || !messageDraft.trim()} type="submit">
                           {editingMessageId
                             ? savingMessageEdit ? t("Saving…") : t("Save")
-                            : sendingMessage ? t("Please wait…") : <>{t("Send")} <Icon name="chevron" size={15} /></>}
+                            : <>{t("Send")} <Icon name="chevron" size={15} /></>}
                         </button>
                       </form>
                     </>
@@ -6915,7 +7022,6 @@ export default function Home() {
                       >
                         <span className={`document-client-avatar avatar-${client.color}`}>{profileInitials(client.name)}</span>
                         {client.name}
-                        <span className="document-client-count">{documentCountsByClient.get(client.id) ?? 0}</span>
                       </button>
                     ))}
                   </div>
@@ -7301,6 +7407,7 @@ export default function Home() {
                     const clientRequests = accountantRequests.filter((request) =>
                       request.client_id !== null && client.id !== null && request.client_id === Number(client.id)
                     );
+                    const clientProgress = getClientRequestProgress(client);
                     const clientKey = client.id ?? client.email;
                     const isRequestsExpanded = expandedClientRequestIds.has(clientKey);
                     return (
@@ -7359,6 +7466,11 @@ export default function Home() {
                               )}
                             </div>
                             <span className="directory-company">{client.company}</span>
+                            {(clientProgress.isComplete || clientProgress.uploadedCount > 0) && (
+                              <span className={`client-document-progress${clientProgress.isComplete ? " complete" : " pending"}`}>
+                                {t(clientProgress.isComplete ? "Complete" : "Incomplete")}
+                              </span>
+                            )}
                           </div>
                         </div>
                         <div className="directory-contact">
@@ -7385,7 +7497,6 @@ export default function Home() {
                         >
                           <Icon name="fileStack" size={16} />
                           <span>{t("Uploads")}</span>
-                          <span className="uploads-count">{client.id ? documentCountsByClient.get(client.id) ?? 0 : 0}</span>
                         </button>
                         <button
                           aria-label={`${t("Messages")} ${client.name} ${client.company}`}
@@ -7408,18 +7519,25 @@ export default function Home() {
                           <Icon name="clock" size={15} />
                           <span>{t("Deadline")}</span>
                         </button>
-                        <button
-                          aria-label={`${t("Nudge")} ${client.name} ${client.company}`}
-                          aria-pressed={nudgedClients.has(client.email)}
-                          className={`nudge-button${nudgedClients.has(client.email) ? " nudged" : ""}`}
-                          disabled={sendingNudgeTo !== null}
-                          onClick={() => void sendClientNudge(client)}
-                          title={t("Accountant reminder")}
-                          type="button"
-                        >
-                          <BellIcon />
-                          <span>{sendingNudgeTo === client.email ? t("Please wait…") : t(nudgedClients.has(client.email) ? "Nudge queued" : "Nudge")}</span>
-                        </button>
+                        {clientProgress.isComplete ? (
+                          <span className="request-complete-badge">
+                            <Icon name="check" size={14} />
+                            {t("Complete")}
+                          </span>
+                        ) : (
+                          <button
+                            aria-label={`${t("Nudge")} ${client.name} ${client.company}`}
+                            aria-pressed={nudgedClients.has(client.email)}
+                            className={`nudge-button${nudgedClients.has(client.email) ? " nudged" : ""}`}
+                            disabled={sendingNudgeTo !== null}
+                            onClick={() => void sendClientNudge(client)}
+                            title={t("Accountant reminder")}
+                            type="button"
+                          >
+                            <BellIcon />
+                            <span>{t(nudgedClients.has(client.email) ? "Nudge queued" : "Nudge")}</span>
+                          </button>
+                        )}
                       </div>
 
                       <button
@@ -7438,19 +7556,32 @@ export default function Home() {
                       </div>
                       {isRequestsExpanded && clientRequests.length > 0 && (
                         <div className="directory-request-children">
-                          {clientRequests.map((request) => (
-                            <div className="directory-request-child" key={request.id}>
-                              <div>
-                                <strong>{request.label}</strong>
-                                <span>{request.status}</span>
+                          {clientRequests.map((request) => {
+                            const uploadedCount = Number.isFinite(request.uploaded_count) ? request.uploaded_count : 0;
+                            const requiredCount = Number.isFinite(request.required_document_count)
+                              ? Math.max(1, request.required_document_count)
+                              : getRequiredDocumentCount(request.label);
+                            const requestStatus = request.status === "cancelled"
+                              ? t("Cancelled")
+                              : uploadedCount >= requiredCount
+                                ? t("Complete")
+                                : uploadedCount > 0
+                                  ? t("Incomplete")
+                                  : null;
+                            return (
+                              <div className="directory-request-child" key={request.id}>
+                                <div>
+                                  <strong>{request.label}</strong>
+                                  {requestStatus && <span>{requestStatus}</span>}
+                                </div>
+                                <small>
+                                  {request.deadline_at
+                                    ? `${t("Due")} ${formatDateTime24(request.deadline_at, locale)}`
+                                    : t("No deadline set")}
+                                </small>
                               </div>
-                              <small>
-                                {request.deadline_at
-                                  ? `Due ${formatDateTime24(request.deadline_at, locale)}`
-                                  : "No deadline set"}
-                              </small>
-                            </div>
-                          ))}
+                            );
+                          })}
                         </div>
                       )}
                     </article>
@@ -7979,9 +8110,7 @@ export default function Home() {
                 <button className="primary-button" disabled={savingClient} type="submit">
                   {!editingClient && <span aria-hidden="true">+</span>}
                   {editingClient && <Icon name="check" size={16} />}
-                  {savingClient
-                    ? t("Please wait…")
-                    : t(editingClient ? "Save client details" : requestClientMode === "existing" ? "Create request" : "Register client & create request")}
+                  {t(editingClient ? "Save client details" : requestClientMode === "existing" ? "Create request" : "Register client & create request")}
                 </button>
               </div>
               <p className="demo-disclaimer">{t("Client records are saved to your workspace account.")}</p>
@@ -8216,7 +8345,7 @@ export default function Home() {
               </button>
               <button className="primary-button" disabled={savingDeadline} type="submit">
                 <Icon name="clock" size={15} />
-                {savingDeadline ? t("Please wait…") : t(deadlineClient.deadlineAt ? "Update Deadline" : "Set Deadline")}
+                {t(deadlineClient.deadlineAt ? "Update Deadline" : "Set Deadline")}
               </button>
             </div>
           </form>
@@ -8265,7 +8394,7 @@ export default function Home() {
                 ref={deadlineRemovalConfirmRef}
                 type="button"
               >
-                {savingDeadline ? t("Please wait…") : t("OK")}
+                {t("OK")}
               </button>
             </div>
           </section>
@@ -8397,7 +8526,7 @@ export default function Home() {
             <div className="modal-actions">
               <button className="cancel-button" disabled={deletingClient} onClick={() => setClientToDelete(null)} type="button">{t("Cancel")}</button>
               <button className="delete-confirm-button" disabled={deletingClient} onClick={() => void deleteClient(clientToDelete)} type="button">
-                {deletingClient ? t("Please wait…") : t("Delete client")}
+                {t("Delete client")}
               </button>
             </div>
           </section>

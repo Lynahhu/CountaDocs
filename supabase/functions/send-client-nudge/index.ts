@@ -1,6 +1,7 @@
 /// <reference lib="deno.ns" />
 
 import { createClient, type SupabaseClient } from "npm:@supabase/supabase-js@2";
+import { getClientRequestNudgeMessage, getRequiredDocumentCount } from "../_shared/client-request-progress.ts";
 import { sendClientPush } from "../_shared/send-client-push.ts";
 
 const corsHeaders = {
@@ -35,6 +36,7 @@ type Database = {
           phone: string;
           document_set: string;
           requests: number;
+          deadline_at: string | null;
           whatsapp_opt_in: boolean;
           whatsapp_opt_in_at: string | null;
           created_at: string;
@@ -48,6 +50,7 @@ type Database = {
           phone: string;
           document_set: string;
           requests?: number;
+          deadline_at?: string | null;
           whatsapp_opt_in?: boolean;
           whatsapp_opt_in_at?: string | null;
           created_at?: string;
@@ -56,6 +59,10 @@ type Database = {
       client_members: Table<
         { client_id: string; user_id: string; created_at: string },
         { client_id: string; user_id: string; created_at?: string }
+      >;
+      client_documents: Table<
+        { id: string; client_id: string; created_at: string },
+        { id?: string; client_id: string; created_at?: string }
       >;
       client_notification_preferences: Table<
         { user_id: string; sound_key: string; updated_at: string },
@@ -219,11 +226,14 @@ Deno.serve(async (request) => {
     return jsonResponse(401, { success: false, message: authError?.message ?? "Your session is invalid. Sign in again." });
   }
 
-  let body: { clientId?: unknown };
+  let body: { clientId?: unknown; message?: unknown };
   try {
     body = await request.json();
   } catch {
     return jsonResponse(400, { success: false, message: "The nudge request must contain valid JSON." });
+  }
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return jsonResponse(400, { success: false, message: "The nudge request must contain a client ID." });
   }
   if (typeof body.clientId !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(body.clientId)) {
     return jsonResponse(400, { success: false, message: "Select a valid client before sending a nudge." });
@@ -252,15 +262,37 @@ Deno.serve(async (request) => {
 
   const { data: client, error: clientError } = await admin
     .from("clients")
-    .select("id, name, company_name, email, phone, document_set, whatsapp_opt_in")
+    .select("id, name, company_name, email, phone, document_set, deadline_at, whatsapp_opt_in")
     .eq("id", body.clientId)
     .eq("manager_id", user.id)
     .maybeSingle();
   if (clientError) return jsonResponse(500, { success: false, message: `Could not load that client: ${clientError.message}` });
   if (!client) return jsonResponse(404, { success: false, message: "That client does not belong to your workspace." });
 
+  let message = typeof body.message === "string" ? body.message.trim() : "";
+  if (message.length > 500) {
+    return jsonResponse(400, { success: false, message: "The nudge message cannot exceed 500 characters." });
+  }
+  if (!message) {
+    const { count, error: documentsError } = await admin
+      .from("client_documents")
+      .select("id", { count: "exact", head: true })
+      .eq("client_id", client.id);
+    if (documentsError) {
+      return jsonResponse(500, { success: false, message: `Could not check uploaded documents: ${documentsError.message}` });
+    }
+    message = getClientRequestNudgeMessage({
+      requestName: client.document_set,
+      uploadedCount: count ?? 0,
+      requiredCount: getRequiredDocumentCount(client.document_set),
+      deadlineAt: client.deadline_at,
+    }) ?? "";
+  }
+  if (!message) {
+    return jsonResponse(409, { success: false, message: "All requested documents are already uploaded." });
+  }
+
   const title = "A document reminder from your accountant";
-  const message = `${client.company_name} is requesting ${client.document_set}.`;
   const { data: notification, error: notificationError } = await admin
     .from("client_notifications")
     .insert({
@@ -283,7 +315,7 @@ Deno.serve(async (request) => {
         admin,
         client.id,
         title,
-        "A new document reminder is waiting. Open L Docs to review.",
+        message,
         notification.id,
       ),
     );

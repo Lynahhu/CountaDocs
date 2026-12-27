@@ -2,7 +2,6 @@ import { NextResponse } from "next/server";
 import {
   authAccessCookieName,
   authRefreshCookieName,
-  clearAuthCookies,
   getRequestCookie,
   isSameOriginRequest,
   setAuthCookies,
@@ -27,6 +26,7 @@ export async function POST(request: Request) {
     return Response.json({ error: "Authentication is not configured on the server." }, { status: 500 });
   }
 
+  // A stale restore response must not clear cookies issued by a concurrent sign-in.
   const cookieAccessToken = getRequestCookie(request, authAccessCookieName);
   const cookieRefreshToken = getRequestCookie(request, authRefreshCookieName);
   let legacyAccessToken: string | null = null;
@@ -49,9 +49,7 @@ export async function POST(request: Request) {
   const accessCookie = cookieAccessToken ?? legacyAccessToken;
   const refreshCookie = cookieRefreshToken ?? legacyRefreshToken;
   if (!refreshCookie) {
-    const response = NextResponse.json({ authenticated: false, error: "No active sign-in session." });
-    clearAuthCookies(response);
-    return response;
+    return NextResponse.json({ authenticated: false, error: "No active sign-in session." });
   }
 
   const authClient = createAuthClient(config);
@@ -79,14 +77,10 @@ export async function POST(request: Request) {
       if (error.status === 429 || (typeof error.status === "number" && error.status >= 500)) {
         return Response.json({ error: "Could not refresh the sign-in session. Please try again." }, { status: 503 });
       }
-      const response = NextResponse.json({ authenticated: false, error: "The sign-in session is no longer valid." });
-      clearAuthCookies(response);
-      return response;
+      return NextResponse.json({ authenticated: false, error: "The sign-in session is no longer valid." });
     }
     if (!data.session) {
-      const response = NextResponse.json({ authenticated: false, error: "The sign-in session is no longer valid." });
-      clearAuthCookies(response);
-      return response;
+      return NextResponse.json({ authenticated: false, error: "The sign-in session is no longer valid." });
     }
 
     accessToken = data.session.access_token;
@@ -96,9 +90,7 @@ export async function POST(request: Request) {
   }
 
   if (!accessToken || !userId || !userEmail) {
-    const response = NextResponse.json({ authenticated: false, error: "A verified email account is required." });
-    clearAuthCookies(response);
-    return response;
+    return NextResponse.json({ authenticated: false, error: "A verified email account is required." });
   }
 
   const adminClient = createAdminClient(config);
@@ -109,9 +101,7 @@ export async function POST(request: Request) {
     return Response.json({ error: "Could not verify access. Please try again." }, { status: 500 });
   }
   if (!role) {
-    const response = NextResponse.json({ authenticated: false, error: "This email is no longer authorized." });
-    clearAuthCookies(response);
-    return response;
+    return NextResponse.json({ authenticated: false, error: "This email is no longer authorized." });
   }
 
   if (roles.includes("manager")) {
@@ -125,9 +115,7 @@ export async function POST(request: Request) {
       return Response.json({ error: "Could not verify the manager session." }, { status: 500 });
     }
     if (!sessionState.active) {
-      const response = NextResponse.json({ error: "The manager session was revoked." }, { status: 401 });
-      clearAuthCookies(response);
-      return response;
+      return NextResponse.json({ error: "The manager session was revoked." }, { status: 401 });
     }
   }
 

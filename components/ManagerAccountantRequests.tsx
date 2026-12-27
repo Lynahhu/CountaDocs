@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import DeadlineTimerPreview from "@/components/DeadlineTimerPreview";
 import { getAccountantRequestTiming, type AccountantRequestStatus } from "@/lib/accountant-request-time";
+import { getRequiredDocumentCount } from "@/lib/client-request-progress";
 import { useLocale } from "@/lib/locale";
 import { getSupabaseClient } from "@/lib/supabase";
 import { translate } from "@/lib/translations";
@@ -28,6 +29,7 @@ type AccountantRequest = {
   document_type: string;
   label: string;
   description: string | null;
+  required_document_count: number;
   deadline_at: string | null;
   status: AccountantRequestStatus;
   submitted_at: string | null;
@@ -69,17 +71,31 @@ function formatFileSize(size: number) {
 }
 
 function getRequestSubmissionState(request: AccountantRequest) {
+  const requiredCount = Number.isFinite(request.required_document_count)
+    ? Math.max(1, request.required_document_count)
+    : getRequiredDocumentCount(request.label);
   if (request.status === "cancelled") {
-    return { status: request.status, submittedAt: null };
+    return {
+      status: request.status,
+      submittedAt: null,
+      uploadedCount: request.files.length,
+      requiredCount,
+    };
   }
 
-  const submittedAt = request.files.reduce<string | null>((earliest, file) =>
-    !earliest || Date.parse(file.created_at) < Date.parse(earliest) ? file.created_at : earliest,
-  null);
+  const uploadedCount = Math.min(request.files.length, requiredCount);
+  const isComplete = request.files.length >= requiredCount;
+  const completionFile = isComplete
+    ? request.files
+      .slice()
+      .sort((left, right) => Date.parse(left.created_at) - Date.parse(right.created_at))[requiredCount - 1]
+    : null;
 
   return {
-    status: request.files.length > 0 ? "submitted" as const : "pending" as const,
-    submittedAt: request.files.length > 0 ? submittedAt ?? request.submitted_at : null,
+    status: isComplete ? "submitted" as const : "pending" as const,
+    submittedAt: isComplete ? request.submitted_at ?? completionFile?.created_at ?? null : null,
+    uploadedCount,
+    requiredCount,
   };
 }
 
@@ -399,6 +415,9 @@ export default function ManagerAccountantRequests({
                                     {request.client
                                       ? `${request.client.name}${request.client.company_name ? ` · ${request.client.company_name}` : ""}`
                                       : "Workspace request"}
+                                  </small>
+                                  <small className="manager-request-progress">
+                                    {submission.uploadedCount} / {submission.requiredCount} uploaded
                                   </small>
                                 </div>
                                 <div className="manager-request-deadline">
