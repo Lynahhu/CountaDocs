@@ -56,6 +56,10 @@ To enable background browser push, create one VAPID key pair and configure these
 
 Generate keys with `npx web-push generate-vapid-keys`. Keep the private key only on the server and keep the same key pair across deployments. Users then enable push in the workspace **Settings**; browsers request notification permission only at that point. Push delivery requires HTTPS (localhost is suitable for local development) and browser/OS support. Push notifications use the browser or operating system's notification sound. A selected custom audio file plays only while the website is open.
 
+When a Manager sends a workspace nudge, the website reports whether the push service accepted it, whether the recipient has an active device subscription, or whether delivery failed. Acceptance by the push service does not guarantee display: browser notification permission and operating-system notification settings must still allow alerts. The Accountant's service worker can display pushes without an open site tab; fully exiting a browser may depend on that browser's background-notification support.
+
+Push is enabled separately on each device after the user grants browser permission. On iPhone and iPad, Web Push requires iOS/iPadOS 16.4 or later and CountaDocs added to the Home Screen and opened as an app. A website cannot override a user's browser or operating-system notification block.
+
 ## Access enforcement
 
 The request-code endpoint accepts any valid email, and successful code verification creates its manager account record and registers the session. The access-token hook and manager-specific database policies check that record and session. Removing an account or revoking its sessions blocks current manager access, but the email can sign up again by verifying a new code. Platform administrator privileges remain separately restricted. Manager data policies scope client records, documents, messages, and workspace codes to the manager's own user ID. Client-member access in the phone app remains separate.

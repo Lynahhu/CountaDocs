@@ -15,6 +15,7 @@ import WorkspaceNotificationPrompt from "@/components/WorkspaceNotificationPromp
 import {
   getServerManagedAccessToken,
   getSupabaseClient,
+  restoreServerManagedSession,
 } from "@/lib/supabase";
 import { isOverdueWorkspaceNotification } from "@/lib/workspace-notifications";
 import { saveLocalePreference, useLocale } from "@/lib/locale";
@@ -610,20 +611,6 @@ export default function AccountantPage() {
 
   useLayoutEffect(() => {
     document.documentElement.removeAttribute("data-app-restore");
-    const params = new URLSearchParams(window.location.search);
-    if (params.get("switcher") === "1" || params.get("join") === "1") return;
-    const preservedWorkspaceId = params.get("workspaceId")
-      || window.sessionStorage.getItem("accountant-workspace-id")
-      || window.localStorage.getItem("accountant-workspace-id");
-    const activeWorkspace = window.sessionStorage.getItem("accountant-workspace-active") === "1"
-      || window.localStorage.getItem("accountant-workspace-active") === "1";
-    if (preservedWorkspaceId || activeWorkspace) {
-      queueMicrotask(() => {
-        setWorkspaceId(preservedWorkspaceId);
-        setJoinOnly(false);
-        setPageState("workspace");
-      });
-    }
   }, []);
 
   function handleLocaleChange(nextLocale: Locale) {
@@ -801,32 +788,24 @@ export default function AccountantPage() {
       }
 
       try {
-        let token: string | null = null;
+        let restored: Awaited<ReturnType<typeof restoreServerManagedSession>> | null = null;
         for (let attempt = 0; attempt < 3; attempt += 1) {
           try {
-            token = await getServerManagedAccessToken(supabase);
+            restored = await restoreServerManagedSession(supabase);
             break;
           } catch (attemptError) {
             if (attempt === 2) throw attemptError;
-            await new Promise((resolve) => window.setTimeout(resolve, 100 * (attempt + 1)));
             if (!active) return;
           }
         }
-        if (!token && (joiningInvitation || hasPendingInvite)) {
-          for (let attempt = 0; attempt < 2 && !token; attempt += 1) {
-            await new Promise((resolve) => window.setTimeout(resolve, 50));
+        if (!restored?.authenticated && (joiningInvitation || hasPendingInvite)) {
+          for (let attempt = 0; attempt < 2 && !restored?.authenticated; attempt += 1) {
             if (!active) return;
-            token = await getServerManagedAccessToken(supabase);
+            restored = await restoreServerManagedSession(supabase);
           }
         }
         if (!active) return;
-        if (!token) {
-          if (preservedWorkspace) {
-            setJoinOnly(false);
-            setWorkspaceId(selectedWorkspaceId);
-            finishRestore("workspace");
-            return;
-          }
+        if (!restored?.authenticated || !restored.accessToken) {
           if (joiningInvitation || hasPendingInvite) {
             const inviteParam = hasPendingInvite
               ? `&invite=${encodeURIComponent(invite)}`
@@ -837,56 +816,13 @@ export default function AccountantPage() {
           router.replace(loginUrl);
           return;
         }
+        if (!restored.role) throw new Error("Could not verify access to this workspace.");
+        const token = restored.accessToken;
         setAccessToken(token);
         const { data: sessionData, error: sessionError } = await supabase.auth.getSession();
         if (sessionError) throw sessionError;
         setAccountEmail(sessionData.session?.user.email ?? "");
-
-        const accessUrl = selectedWorkspaceId
-          ? `/api/auth/manager-access?workspaceId=${encodeURIComponent(selectedWorkspaceId)}`
-          : "/api/auth/manager-access";
-        const response = await fetch(accessUrl, {
-          cache: "no-store",
-          headers: { Authorization: `Bearer ${token}` },
-          signal: AbortSignal.timeout(20_000),
-        });
-        const result = await response.json() as {
-          role?: string;
-          workspaces?: WorkspaceOption[];
-          error?: string;
-        };
-        if (!active) return;
-        if (!response.ok) {
-          if (response.status === 401) {
-            if (preservedWorkspace) {
-              setJoinOnly(false);
-              setWorkspaceId(selectedWorkspaceId);
-              finishRestore("workspace");
-              return;
-            }
-            if (joiningInvitation || hasPendingInvite) {
-              const inviteParam = hasPendingInvite
-                ? `&invite=${encodeURIComponent(invite)}`
-                : "&join=1";
-              router.replace(`/?role=accountant&mode=login${inviteParam}`);
-              return;
-            }
-            router.replace(loginUrl);
-            return;
-          }
-          if (preservedWorkspace) {
-            setJoinOnly(false);
-            setWorkspaceId(selectedWorkspaceId);
-            setError("");
-            finishRestore("workspace");
-            return;
-          }
-          setError(result.error || "Could not verify access to this workspace.");
-          finishRestore("error");
-          return;
-        }
-
-        const authorizedWorkspaces = Array.isArray(result.workspaces) ? result.workspaces : [];
+        const authorizedWorkspaces: WorkspaceOption[] = restored.workspaces;
         setWorkspaces(authorizedWorkspaces);
 
         const selectedAccountantWorkspace = authorizedWorkspaces.some((workspace) =>
@@ -904,7 +840,7 @@ export default function AccountantPage() {
           finishRestore("switcher");
           return;
         }
-        if (result.role === "manager" && !joiningInvitation && !hasPendingInvite && !selectedAccountantWorkspace) {
+        if (restored.role === "manager" && !joiningInvitation && !hasPendingInvite && !selectedAccountantWorkspace) {
           if (hasAccountantMembership) {
             router.replace("/accountant?switcher=1");
           } else if (!keepPreservedWorkspaceOpen()) {
@@ -935,7 +871,7 @@ export default function AccountantPage() {
           return;
         }
 
-        if (result.role !== "accountant" && !selectedAccountantWorkspace) {
+        if (restored.role !== "accountant" && !selectedAccountantWorkspace) {
           if (hasAccountantMembership) {
             router.replace("/accountant?switcher=1");
           } else if (!keepPreservedWorkspaceOpen()) {
@@ -946,7 +882,7 @@ export default function AccountantPage() {
 
         const selectedWorkspace = authorizedWorkspaces.find((workspace) =>
           workspace.managerId === selectedWorkspaceId && workspace.role === "accountant"
-        ) ?? (selectedWorkspaceId && (preservedWorkspace || result.role === "accountant")
+        ) ?? (selectedWorkspaceId && (preservedWorkspace || restored.role === "accountant")
           ? {
             managerId: selectedWorkspaceId,
             name: "Manager workspace",

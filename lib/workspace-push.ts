@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createECDH, createHash } from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { sendNotification, setVapidDetails, WebPushError, type PushSubscription } from "web-push";
 
@@ -21,11 +21,34 @@ type PushSubscriptionRow = {
   auth: string;
 };
 
+export type WorkspacePushDeliverySummary = {
+  status: "delivered" | "partial" | "not_configured" | "no_subscriptions" | "failed";
+  attempted: number;
+  sent: number;
+  failed: number;
+  recipientsWithoutSubscription: number;
+};
+
 function getVapidConfiguration() {
   const publicKey = process.env.WEB_PUSH_VAPID_PUBLIC_KEY?.trim();
   const privateKey = process.env.WEB_PUSH_VAPID_PRIVATE_KEY?.trim();
   const subject = process.env.WEB_PUSH_VAPID_SUBJECT?.trim();
-  return publicKey && privateKey && subject ? { publicKey, privateKey, subject } : null;
+  if (!publicKey || !privateKey || !subject) return null;
+
+  try {
+    const ecdh = createECDH("prime256v1");
+    ecdh.setPrivateKey(Buffer.from(privateKey, "base64url"));
+    const derivedPublicKey = ecdh.getPublicKey(undefined, "uncompressed");
+    if (!derivedPublicKey.equals(Buffer.from(publicKey, "base64url"))) {
+      console.error("Web Push VAPID public and private keys do not match.");
+      return null;
+    }
+  } catch (configurationError: unknown) {
+    console.error("Web Push VAPID key configuration is invalid:", configurationError);
+    return null;
+  }
+
+  return { publicKey, privateKey, subject };
 }
 
 export function getWebPushPublicKey() {
@@ -44,12 +67,26 @@ export async function sendWorkspacePushNotifications(
   adminClient: SupabaseClient,
   managerId: string,
   notifications: WorkspaceNotification[],
-) {
-  if (!notifications.length) return;
+): Promise<WorkspacePushDeliverySummary> {
+  if (!notifications.length) {
+    return {
+      status: "no_subscriptions",
+      attempted: 0,
+      sent: 0,
+      failed: 0,
+      recipientsWithoutSubscription: 0,
+    };
+  }
   const vapid = getVapidConfiguration();
   if (!vapid) {
     console.warn("Web Push is not configured; workspace notifications remain available in-app.");
-    return;
+    return {
+      status: "not_configured",
+      attempted: 0,
+      sent: 0,
+      failed: 0,
+      recipientsWithoutSubscription: 0,
+    };
   }
 
   const recipientIds = Array.from(new Set(notifications.map((notification) => notification.recipient_id)));
@@ -60,14 +97,26 @@ export async function sendWorkspacePushNotifications(
     .in("user_id", recipientIds);
   if (error) {
     console.error("Could not load workspace push subscriptions:", error);
-    return;
+    return {
+      status: "failed",
+      attempted: 0,
+      sent: 0,
+      failed: recipientIds.length,
+      recipientsWithoutSubscription: 0,
+    };
   }
 
   try {
     setVapidDetails(vapid.subject, vapid.publicKey, vapid.privateKey);
   } catch (configurationError: unknown) {
     console.error("Web Push VAPID configuration is invalid:", configurationError);
-    return;
+    return {
+      status: "failed",
+      attempted: 0,
+      sent: 0,
+      failed: recipientIds.length,
+      recipientsWithoutSubscription: 0,
+    };
   }
   const subscriptionsByUser = new Map<string, PushSubscriptionRow[]>();
   for (const subscription of (subscriptions ?? []) as PushSubscriptionRow[]) {
@@ -75,6 +124,9 @@ export async function sendWorkspacePushNotifications(
     userSubscriptions.push(subscription);
     subscriptionsByUser.set(subscription.user_id, userSubscriptions);
   }
+  const recipientsWithoutSubscription = recipientIds.filter((recipientId) =>
+    !subscriptionsByUser.has(recipientId),
+  ).length;
 
   const deliveries = notifications.flatMap((notification) =>
     (subscriptionsByUser.get(notification.recipient_id) ?? []).map(async (subscription) => {
@@ -113,7 +165,8 @@ export async function sendWorkspacePushNotifications(
           body: notification.message,
           url: targetUrl,
           tag,
-        }));
+        }), { TTL: 60 * 60 * 24 * 28, urgency: "high", timeout: 10_000 });
+        return true;
       } catch (pushError: unknown) {
         if (pushError instanceof WebPushError && (pushError.statusCode === 404 || pushError.statusCode === 410)) {
           const { error: deleteError } = await adminClient
@@ -121,11 +174,29 @@ export async function sendWorkspacePushNotifications(
             .delete()
             .eq("id", subscription.id);
           if (deleteError) console.error("Could not remove an expired workspace push subscription:", deleteError);
-          return;
+          return false;
         }
         console.error("Could not deliver a workspace push notification:", pushError);
+        return false;
       }
     }),
   );
-  await Promise.all(deliveries);
+  const results = await Promise.all(deliveries);
+  const sent = results.filter(Boolean).length;
+  const failed = results.length - sent;
+  const status = results.length === 0
+    ? "no_subscriptions"
+    : failed === 0 && recipientsWithoutSubscription === 0
+      ? "delivered"
+      : sent > 0
+        ? "partial"
+        : "failed";
+
+  return {
+    status,
+    attempted: results.length,
+    sent,
+    failed,
+    recipientsWithoutSubscription,
+  };
 }

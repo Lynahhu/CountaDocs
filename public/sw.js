@@ -1,3 +1,11 @@
+self.addEventListener("install", (event) => {
+  event.waitUntil(self.skipWaiting());
+});
+
+self.addEventListener("activate", (event) => {
+  event.waitUntil(self.clients.claim());
+});
+
 self.addEventListener("push", (event) => {
   let payload = {};
   if (event.data) {
@@ -11,6 +19,8 @@ self.addEventListener("push", (event) => {
   event.waitUntil(self.registration.showNotification(payload.title || "CountaDocs", {
     body: payload.body || "You have a new workspace notification.",
     tag: payload.tag || "countadocs-workspace",
+    icon: "/countadocs-mark.png",
+    badge: "/countadocs-mark.png",
     data: { url: payload.url || "/accountant" },
   }));
 });
@@ -21,7 +31,13 @@ self.addEventListener("notificationclick", (event) => {
   if (target.origin !== self.location.origin) return;
 
   event.waitUntil(self.clients.matchAll({ type: "window", includeUncontrolled: true }).then(async (clients) => {
-    const matchingClient = clients.find((client) => new URL(client.url).origin === self.location.origin);
+    const targetWorkspaceId = target.searchParams.get("workspaceId");
+    const matchingClient = clients.find((client) => {
+      const clientUrl = new URL(client.url);
+      return clientUrl.origin === target.origin
+        && clientUrl.pathname === target.pathname
+        && clientUrl.searchParams.get("workspaceId") === targetWorkspaceId;
+    });
     if (matchingClient) {
       await matchingClient.navigate(target.href);
       return matchingClient.focus();

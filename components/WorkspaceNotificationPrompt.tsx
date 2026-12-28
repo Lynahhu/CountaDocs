@@ -28,6 +28,14 @@ export default function WorkspaceNotificationPrompt({
   const [vapidPublicKey, setVapidPublicKey] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [iosInstallRequired, setIosInstallRequired] = useState(false);
+  const requiresIosInstall = typeof window !== "undefined"
+    && (
+      /iPad|iPhone|iPod/.test(navigator.userAgent)
+      || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1)
+    )
+    && !window.matchMedia("(display-mode: standalone)").matches
+    && !("standalone" in navigator && navigator.standalone === true);
 
   const getAccessToken = useCallback(async () => {
     const supabase = getSupabaseClient();
@@ -35,12 +43,28 @@ export default function WorkspaceNotificationPrompt({
   }, [accessToken]);
 
   useEffect(() => {
-    if (!workspaceId || !isBrowserPushSupported() || Notification.permission === "denied") return;
+    if (!workspaceId) return;
     let active = true;
     const preferenceKey = `countadocs-push-opt-in:${role}:${workspaceId}`;
 
     void (async () => {
       try {
+        if (requiresIosInstall) {
+          let preference: string | null = null;
+          try {
+            preference = window.localStorage.getItem(preferenceKey);
+          } catch (storageError: unknown) {
+            console.warn("Could not read the workspace notification preference:", storageError);
+          }
+          await Promise.resolve();
+          if (active && !preference) {
+            setIosInstallRequired(true);
+            setOpen(true);
+          }
+          return;
+        }
+        if (!isBrowserPushSupported() || Notification.permission === "denied") return;
+
         const token = await getAccessToken();
         if (!token) return;
         const headers = {
@@ -78,7 +102,7 @@ export default function WorkspaceNotificationPrompt({
     return () => {
       active = false;
     };
-  }, [getAccessToken, role, workspaceId]);
+  }, [getAccessToken, requiresIosInstall, role, workspaceId]);
 
   function recordPreference(value: "enabled" | "dismissed") {
     try {
@@ -122,16 +146,24 @@ export default function WorkspaceNotificationPrompt({
         lang={locale}
         role="dialog"
       >
-        <h2 id="workspace-push-prompt-title">{t("CountaDocs wants to enable notifications")}</h2>
-        <p>{t("Get workspace updates even when you are away. You can change this anytime in Settings.")}</p>
+        <h2 id="workspace-push-prompt-title">
+          {t(iosInstallRequired ? "Install CountaDocs to receive notifications" : "CountaDocs wants to enable notifications")}
+        </h2>
+        <p>
+          {t(iosInstallRequired
+            ? "On iPhone or iPad, open this site in Safari, tap Share, then Add to Home Screen. Open the installed app and enable notifications. iOS 16.4 or later is required."
+            : "Get workspace updates even when you are away. You can change this anytime in Settings.")}
+        </p>
         {error && <p className="team-error" role="alert">{t(error)}</p>}
         <div className="workspace-push-prompt-actions">
           <button className="cancel-button" disabled={busy} onClick={() => recordPreference("dismissed")} type="button">
             {t("Not now")}
           </button>
-          <button className="primary-button" disabled={busy} onClick={() => void enableNotifications()} type="button">
-            {t(busy ? "Enabling…" : "Enable notifications")}
-          </button>
+          {!iosInstallRequired && (
+            <button className="primary-button" disabled={busy} onClick={() => void enableNotifications()} type="button">
+              {t(busy ? "Enabling…" : "Enable notifications")}
+            </button>
+          )}
         </div>
       </section>
     </div>,

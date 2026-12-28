@@ -293,6 +293,21 @@ type AccountantRequestSummary = {
   deadline_at: string | null;
   submitted_at: string | null;
 };
+async function fetchAccountantRequestSummaries(accessToken: string): Promise<AccountantRequestSummary[]> {
+  const response = await fetch("/api/team/accountant-requests", {
+    cache: "no-store",
+    headers: { Authorization: `Bearer ${accessToken}` },
+    signal: AbortSignal.timeout(30_000),
+  });
+  const result = await response.json() as {
+    data?: { requests?: AccountantRequestSummary[] };
+    error?: string;
+  };
+  if (!response.ok || !Array.isArray(result.data?.requests)) {
+    throw new Error(result.error || "Could not load Accountant request progress.");
+  }
+  return result.data.requests;
+}
 type StoredClientRow = {
   id: string;
   name: string;
@@ -340,7 +355,7 @@ type NotificationItem = {
   clientCompany: string;
   title: string;
   body: string;
-  type?: "message" | "nudge" | "reminder" | "update" | "file";
+  type?: "message" | "nudge" | "reminder" | "update" | "file" | "submission_deadline_due" | "submission_deadline_reminder";
   createdAt: string;
   read: boolean;
   workspaceNotificationId?: string;
@@ -549,7 +564,13 @@ function getPageScreenSnapshot(): Screen {
   if (search.get("invite")?.trim()) return "auth";
   if (search.get("role") === "accountant") return "auth";
   if (transientPageScreen) return transientPageScreen;
-  return readPersistedScreen() ?? (readWorkspaceUiState() ? "app" : "landing");
+  const savedScreen = readPersistedScreen();
+  if (savedScreen === "app") {
+    // Before auth initializes, do not render the workspace app shell directly.
+    // Show "restoring" so unauthenticated visitors or unverified users cannot bypass into the workspace.
+    return "restoring";
+  }
+  return savedScreen ?? "landing";
 }
 
 function subscribeToPageScreen(listener: () => void) {
@@ -558,7 +579,7 @@ function subscribeToPageScreen(listener: () => void) {
 }
 
 function setPageScreen(screen: Screen) {
-  transientPageScreen = screen === "restoring" ? "restoring" : null;
+  transientPageScreen = screen === "app" || screen === "restoring" ? screen : null;
   savePersistedScreen(screen);
   pageScreenListeners.forEach((listener) => listener());
 }
@@ -1169,7 +1190,6 @@ export default function Home() {
   const [otpCooldown, setOtpCooldown] = useState(restoredOtpState?.cooldown ?? 0);
   const [otpRequestPending, setOtpRequestPending] = useState(false);
   const [authNotice, setAuthNotice] = useState("");
-  const [authRestoreAttempt, setAuthRestoreAttempt] = useState(0);
   const [authBusy, setAuthBusy] = useState(false);
   const otpRequestSequenceRef = useRef(0);
   const otpVerificationInFlightRef = useRef(false);
@@ -1219,10 +1239,10 @@ export default function Home() {
   const messagesFetchSeqRef = useRef(0);
   const pendingClientMessagesRef = useRef(new Map<string, ClientMessage>());
   const recentlySavedClientMessagesRef = useRef(new Map<string, ClientMessage>());
+  const markingConversationsReadRef = useRef(new Set<string>());
   const [messageSchemaNotice, setMessageSchemaNotice] = useState("");
   const [deadlineSchemaMissing, setDeadlineSchemaMissing] = useState(false);
   const [interactiveMessageSchemaAvailable, setInteractiveMessageSchemaAvailable] = useState(false);
-  const [pinSystemEventsAvailable, setPinSystemEventsAvailable] = useState(false);
   const [workspaceLoadAttempt, setWorkspaceLoadAttempt] = useState(0);
   const [messageSearch, setMessageSearch] = useState(restoredWorkspaceUiState?.messageSearch ?? "");
   const [selectedMessageClientId, setSelectedMessageClientId] = useState<string | null>(
@@ -1380,7 +1400,7 @@ export default function Home() {
   const [documentSetPickerOpen, setDocumentSetPickerOpen] = useState(false);
   const documentSetPickerRef = useRef<HTMLDivElement>(null);
   const [nudgedClients, setNudgedClients] = useState<Set<string>>(() => new Set());
-  const [sendingNudgeTo, setSendingNudgeTo] = useState<string | null>(null);
+  const sendingNudgeClientsRef = useRef(new Set<string>());
   const [clientNotice, setClientNotice] = useState("");
   const [deadlineClient, setDeadlineClient] = useState<Client | null>(null);
   const [deadlineDate, setDeadlineDate] = useState("");
@@ -1866,7 +1886,14 @@ export default function Home() {
     };
 
     let validationSequence = 0;
-    const acceptSession = async (session: Session, event: string) => {
+    const acceptSession = async (
+      session: Session,
+      event: string,
+      restoredAccess?: {
+        role: string | null;
+        workspaces: Array<{ managerId: string; role: "manager" | "accountant" }>;
+      },
+    ) => {
       if (otpVerificationInFlightRef.current) {
         return;
       }
@@ -1881,44 +1908,49 @@ export default function Home() {
       }
       const currentValidation = ++validationSequence;
       try {
-        const accessResponse = await fetch("/api/auth/manager-access", {
-          cache: "no-store",
-          headers: { Authorization: `Bearer ${session.access_token}` },
-        });
-        if (disposed || currentValidation !== validationSequence) return;
-        if (accessResponse.status === 401 || accessResponse.status === 403) {
-          const pendingOtpState = readPersistedOtpState();
-          if (pendingOtpState?.sent) {
-            setScreen("auth");
-            setClientsLoading(false);
-            setAuthNotice(t("The session is still reconnecting. Enter the newest code sent to your email."));
-            return;
-          }
-          syncAuthUser(null);
-          setOtpSent(false);
-          setOtpCode("");
-          setOtpCooldown(0);
-          clearPersistedOtpState();
-          setAuthNotice("");
-          setScreen("auth");
-          setClientsLoading(false);
-          return;
-        }
-        if (!accessResponse.ok) {
-          if (authUserIdRef.current !== null) {
-            setClientsLoading(false);
-            return;
-          }
-          setAuthNotice(t("Could not verify manager access. Please try again."));
-          setScreen("auth");
-          setClientsLoading(false);
-          return;
-        }
-
-        const accessResult = await accessResponse.json() as {
+        let accessResult: {
           role?: unknown;
           workspaces?: Array<{ managerId?: unknown; role?: unknown }>;
         };
+        if (restoredAccess) {
+          accessResult = restoredAccess;
+        } else {
+          const accessResponse = await fetch("/api/auth/manager-access", {
+            cache: "no-store",
+            headers: { Authorization: `Bearer ${session.access_token}` },
+          });
+          if (disposed || currentValidation !== validationSequence) return;
+          if (accessResponse.status === 401 || accessResponse.status === 403) {
+            const pendingOtpState = readPersistedOtpState();
+            if (pendingOtpState?.sent) {
+              setScreen("auth");
+              setClientsLoading(false);
+              setAuthNotice(t("The session is still reconnecting. Enter the newest code sent to your email."));
+              return;
+            }
+            syncAuthUser(null);
+            setOtpSent(false);
+            setOtpCode("");
+            setOtpCooldown(0);
+            clearPersistedOtpState();
+            setAuthNotice("");
+            setScreen("auth");
+            setClientsLoading(false);
+            return;
+          }
+          if (!accessResponse.ok) {
+            if (authUserIdRef.current !== null) {
+              setClientsLoading(false);
+              return;
+            }
+            setAuthNotice(t("Could not verify manager access. Please try again."));
+            setScreen("auth");
+            setClientsLoading(false);
+            return;
+          }
+          accessResult = await accessResponse.json();
+        }
+        if (disposed || currentValidation !== validationSequence) return;
         const workspaces = Array.isArray(accessResult.workspaces) ? accessResult.workspaces : [];
         const hasManagerWorkspace = workspaces.some((workspace) => workspace.role === "manager");
         const invite = pendingAccountantInvite
@@ -2023,7 +2055,6 @@ export default function Home() {
         setMessagesError("");
         setMessageSchemaNotice("");
         setInteractiveMessageSchemaAvailable(false);
-        setPinSystemEventsAvailable(false);
         setSelectedMessageClientId(null);
         setDocumentTypes(defaultDocumentTypes);
         setDocumentCategory("all");
@@ -2057,9 +2088,8 @@ export default function Home() {
       setAuthNotice("");
     });
 
-    let retryRestoreTimer: number | undefined;
     restoringManagedSessionRef.current = true;
-    void restoreServerManagedSession(supabase).then(async ({ authenticated }) => {
+    void restoreServerManagedSession(supabase).then(async (restored) => {
       if (disposed) return;
       if (otpVerificationInFlightRef.current || authUserIdRef.current !== null) return;
       if (readPersistedOtpState()?.sent) {
@@ -2071,7 +2101,7 @@ export default function Home() {
       if (restoreSearch.get("role") === "accountant" || restoreSearch.has("invite")) {
         setScreen("auth");
       }
-      if (!authenticated) {
+      if (!restored.authenticated) {
         syncAuthUser(null);
         setClientsLoading(false);
         setClientsLoadFailed(false);
@@ -2092,15 +2122,12 @@ export default function Home() {
       const { data, error } = await supabase.auth.getSession();
       if (error) {
         setClientsLoading(false);
-        if (readPersistedScreen() === "app") {
-          retryRestoreTimer = window.setTimeout(() => {
-            if (!disposed) setAuthRestoreAttempt((attempt) => attempt + 1);
-          }, 3_000);
-        }
+        setAuthNotice(error.message || t("Could not restore your sign-in session."));
+        setScreen("auth");
         return;
       }
       if (data.session) {
-        await acceptSession(data.session, "INITIAL_SESSION");
+        await acceptSession(data.session, "INITIAL_SESSION", restored);
       } else {
         syncAuthUser(null);
         setClientsLoading(false);
@@ -2113,14 +2140,13 @@ export default function Home() {
           setScreen("landing");
         }
       }
-    }).catch(() => {
+    }).catch((restoreError: unknown) => {
       if (!disposed) {
         setClientsLoading(false);
-        if (readPersistedScreen() === "app") {
-          retryRestoreTimer = window.setTimeout(() => {
-            if (!disposed) setAuthRestoreAttempt((attempt) => attempt + 1);
-          }, 3_000);
-        }
+        setAuthNotice(restoreError instanceof Error
+          ? restoreError.message
+          : t("Could not restore your sign-in session."));
+        setScreen("auth");
       }
     }).finally(() => {
       restoringManagedSessionRef.current = false;
@@ -2128,10 +2154,9 @@ export default function Home() {
 
     return () => {
       disposed = true;
-      if (retryRestoreTimer) window.clearTimeout(retryRestoreTimer);
       subscription.unsubscribe();
     };
-  }, [t, authRestoreAttempt, authRole, pendingAccountantInvite, router, setScreen]);
+  }, [t, authRole, pendingAccountantInvite, router, setScreen]);
 
   useEffect(() => {
     const userId = authUser?.id;
@@ -2140,7 +2165,14 @@ export default function Home() {
     if (workspacePlan !== "pro") return;
 
     let active = true;
+    let notificationRequestInFlight = false;
+    let notificationRefreshQueued = false;
     const loadWorkspaceNotifications = async () => {
+      if (notificationRequestInFlight) {
+        notificationRefreshQueued = true;
+        return;
+      }
+      notificationRequestInFlight = true;
       try {
         const { data: sessionData, error: sessionError } = await supabase.auth.getSession();
         if (sessionError) throw sessionError;
@@ -2159,10 +2191,22 @@ export default function Home() {
         if (active) {
           setWorkspaceNotificationError(error instanceof Error ? error.message : "Could not load workspace notifications.");
         }
+      } finally {
+        notificationRequestInFlight = false;
+        if (notificationRefreshQueued && active) {
+          notificationRefreshQueued = false;
+          window.setTimeout(() => void loadWorkspaceNotifications(), 0);
+        }
       }
     };
 
     void loadWorkspaceNotifications();
+    const refreshWhenVisible = () => {
+      if (document.visibilityState === "visible") void loadWorkspaceNotifications();
+    };
+    const refreshInterval = window.setInterval(refreshWhenVisible, 5_000);
+    window.addEventListener("focus", refreshWhenVisible);
+    document.addEventListener("visibilitychange", refreshWhenVisible);
     let channel: ReturnType<typeof supabase.channel> | null = null;
     const subscribe = async () => {
       try {
@@ -2198,6 +2242,9 @@ export default function Home() {
 
     return () => {
       active = false;
+      window.clearInterval(refreshInterval);
+      window.removeEventListener("focus", refreshWhenVisible);
+      document.removeEventListener("visibilitychange", refreshWhenVisible);
       if (channel) void supabase.removeChannel(channel);
     };
   }, [authUser?.id, workspacePlan]);
@@ -2370,7 +2417,7 @@ export default function Home() {
         if (!supabase) throw new Error("Supabase is not configured.");
 
         let tokenTimeout: number | null = null;
-        const accessToken = await Promise.race([
+        let accessToken = await Promise.race([
           getServerManagedAccessToken(supabase),
           new Promise<never>((_, reject) => {
             tokenTimeout = window.setTimeout(
@@ -2428,11 +2475,38 @@ export default function Home() {
           }
         }
 
-        const planResponse = await fetch("/api/subscription/plan", {
+        const requestPlan = (token: string) => fetch("/api/subscription/plan", {
           cache: "no-store",
-          headers: { Authorization: `Bearer ${accessToken}` },
+          headers: { Authorization: `Bearer ${token}` },
           signal: AbortSignal.timeout(15_000),
         });
+        let planResponse = await requestPlan(accessToken);
+        if (planResponse.status === 401) {
+          const restored = await restoreServerManagedSession(supabase);
+          if (disposed) return;
+          if (!restored.authenticated) {
+            setAuthNotice("");
+            setPageScreen("auth");
+            return;
+          }
+
+          const refreshedAccessToken = await getServerManagedAccessToken(supabase);
+          if (disposed) return;
+          if (!refreshedAccessToken) {
+            setAuthNotice("");
+            setPageScreen("auth");
+            return;
+          }
+
+          accessToken = refreshedAccessToken;
+          planResponse = await requestPlan(accessToken);
+          if (disposed) return;
+          if (planResponse.status === 401) {
+            setAuthNotice("");
+            setPageScreen("auth");
+            return;
+          }
+        }
         const planData: {
           plan?: unknown;
           expiresAt?: unknown;
@@ -2543,21 +2617,6 @@ export default function Home() {
     let disposed = false;
     let channel: ReturnType<typeof activeSupabase.channel> | null = null;
     requestedMessageClientIdRef.current = new URLSearchParams(window.location.search).get("clientId");
-    async function refreshAccountantRequestSummaries(accessToken: string) {
-      const response = await fetch("/api/team/accountant-requests", {
-        cache: "no-store",
-        headers: { Authorization: `Bearer ${accessToken}` },
-      });
-      const result = await response.json() as {
-        data?: { requests?: AccountantRequestSummary[] };
-        error?: string;
-      };
-      if (!response.ok || !Array.isArray(result.data?.requests)) {
-        throw new Error(result.error || "Could not load Accountant request progress.");
-      }
-      if (!disposed) setAccountantRequests(result.data.requests);
-    }
-
     async function loadWorkspaceRecords() {
       const localDocumentTypes = readDocumentTypes(activeUser.id);
       setDocumentTypes(localDocumentTypes);
@@ -2565,10 +2624,10 @@ export default function Home() {
       if (disposed) return;
       if (accessToken) {
         setManagerAccessToken(accessToken);
-        void refreshAccountantRequestSummaries(accessToken).catch((error: unknown) => {
-          if (!disposed) {
-            setDocumentsError(`Could not refresh Accountant request progress. ${error instanceof Error ? error.message : "Unexpected error."}`);
-          }
+        void fetchAccountantRequestSummaries(accessToken).then((requests) => {
+          if (!disposed) setAccountantRequests(requests);
+        }).catch((error: unknown) => {
+          if (!disposed) setDocumentsError(`Could not refresh Accountant request progress. ${error instanceof Error ? error.message : "Unexpected error."}`);
         });
         void (async () => {
           try {
@@ -2737,7 +2796,6 @@ export default function Home() {
         setMessagesLoading(false);
         setMessageSchemaNotice("");
         setInteractiveMessageSchemaAvailable(false);
-        setPinSystemEventsAvailable(false);
         try {
           const accountantDocuments = await fetchManagerAccountantDocuments(activeSupabase);
           if (disposed) return;
@@ -2872,7 +2930,6 @@ export default function Home() {
 
         if (disposed) return;
         setInteractiveMessageSchemaAvailable(supportsInteractiveActions);
-        setPinSystemEventsAvailable(supportsSystemEvents);
         if (messageError) {
           setMessagesError(`Could not load messages. ${messageError}`);
           setMessages([]);
@@ -2989,12 +3046,29 @@ export default function Home() {
               setDocumentsError(`Could not refresh accountant submissions. ${error instanceof Error ? error.message : "Unexpected error."}`);
             });
           if (accessToken) {
-            void refreshAccountantRequestSummaries(accessToken).catch((error: unknown) => {
+              void fetchAccountantRequestSummaries(accessToken).then((requests) => {
+                if (!disposed) setAccountantRequests(requests);
+              }).catch((error: unknown) => {
               if (!disposed) {
                 setDocumentsError(`Could not refresh Accountant request progress. ${error instanceof Error ? error.message : "Unexpected error."}`);
               }
             });
           }
+        })
+        .on("postgres_changes", {
+            event: "*",
+            schema: "public",
+            table: "accountant_document_requests",
+            filter: `manager_id=eq.${activeUser.id}`,
+        }, () => {
+            if (!accessToken) return;
+            void fetchAccountantRequestSummaries(accessToken).then((requests) => {
+              if (!disposed) setAccountantRequests(requests);
+            }).catch((error: unknown) => {
+              if (!disposed) {
+                setDocumentsError(`Could not refresh Accountant request progress. ${error instanceof Error ? error.message : "Unexpected error."}`);
+              }
+            });
         })
 
         .on("postgres_changes", {
@@ -3057,7 +3131,6 @@ export default function Home() {
       setDocumentsLoading(true);
       setMessagesLoading(true);
       setInteractiveMessageSchemaAvailable(false);
-      setPinSystemEventsAvailable(false);
       setMessageSchemaNotice("");
       setClientsLoading(true);
       setDocumentsError("");
@@ -3223,7 +3296,7 @@ export default function Home() {
   }
 
   async function verifySupabaseOtp(email: string, token: string) {
-    if (otpVerificationInFlightRef.current) return;
+    if (otpVerificationInFlightRef.current || authBusy) return;
     setAuthNotice("");
     if (!isValidAuthEmail(email)) {
       setAuthNotice(t("Please enter user@domain.com"));
@@ -3242,6 +3315,7 @@ export default function Home() {
 
     otpVerificationInFlightRef.current = true;
     setAuthBusy(true);
+    setAuthNotice(t("Verifying your code. Please wait while we open your workspace."));
     try {
       const response = await fetch("/api/auth/verify-code", {
         method: "POST",
@@ -3249,13 +3323,18 @@ export default function Home() {
         body: JSON.stringify({ email, token }),
         signal: AbortSignal.timeout(45_000),
       });
-      const result = await response.json() as {
+      let result: {
         error?: unknown;
         accessToken?: unknown;
         role?: unknown;
         subscriptionClaimRequired?: unknown;
         workspaces?: Array<{ managerId?: unknown; role?: unknown }>;
-      };
+      } = {};
+      try {
+        result = await response.json();
+      } catch {
+        result = { error: t("Server returned an invalid response. Please try again.") };
+      }
       if (!response.ok || typeof result.accessToken !== "string") {
         setAuthNotice(typeof result.error === "string" ? result.error : t("Invalid or expired 6-digit code. Please check and try again."));
         return;
@@ -3295,6 +3374,7 @@ export default function Home() {
         setOtpSent(false);
         setOtpCode("");
         setOtpCooldown(0);
+        setAuthNotice(t("Verified! Redirecting to your workspace…"));
         window.location.replace(accountantPath);
         return;
       }
@@ -3304,6 +3384,7 @@ export default function Home() {
         setOtpSent(false);
         setOtpCode("");
         setOtpCooldown(0);
+        setAuthNotice(t("Verified! Redirecting to your workspace…"));
         router.replace(`/accountant?switcher=1${inviteQuery}`);
         return;
       }
@@ -3334,7 +3415,9 @@ export default function Home() {
       }
       setAuthNotice(t("Could not verify access. Please try again."));
     } catch (error: unknown) {
-      setAuthNotice(error instanceof Error ? error.message : t("Authentication request failed. Please try again."));
+      setAuthNotice(error instanceof DOMException && error.name === "TimeoutError"
+        ? t("Verification took longer than expected. If you are still here, request a new code and try again.")
+        : error instanceof Error ? error.message : t("Authentication request failed. Please try again."));
     } finally {
       otpVerificationInFlightRef.current = false;
       setAuthBusy(false);
@@ -3788,14 +3871,15 @@ export default function Home() {
       && !message.managerReadAt
     );
     if (!hasUnreadIncomingMessage) return;
+    if (markingConversationsReadRef.current.has(clientId)) return;
+    markingConversationsReadRef.current.add(clientId);
 
-    const supabase = getSupabaseClient();
-    if (!supabase) {
-      setMessagesError(t("Supabase isn’t configured. Add the project URL and publishable key to .env.local, then restart the app."));
-      return;
-    }
     try {
-      const accessToken = await getServerManagedAccessToken(supabase);
+      const supabase = getSupabaseClient();
+      const accessToken = await (supabase ? getServerManagedAccessToken(supabase) : Promise.resolve(null));
+      if (!supabase) {
+        throw new Error(t("Supabase isn’t configured. Add the project URL and publishable key to .env.local, then restart the app."));
+      }
       if (!accessToken) throw new Error(t("Sign in again to load your clients."));
       const response = await fetch("/api/messages/read", {
         method: "PATCH",
@@ -3822,6 +3906,8 @@ export default function Home() {
       setMessagesError("");
     } catch (error: unknown) {
       setMessagesError(`${t("Could not mark messages as read.")} ${error instanceof Error ? error.message : "Unexpected error."}`);
+    } finally {
+      markingConversationsReadRef.current.delete(clientId);
     }
   }, [authUser, messages, t]);
 
@@ -3883,7 +3969,7 @@ export default function Home() {
 
   useEffect(() => {
     if (view !== "Messages" || !selectedMessageClientId) return;
-    void markConversationRead(selectedMessageClientId);
+    void Promise.resolve().then(() => markConversationRead(selectedMessageClientId));
   }, [markConversationRead, selectedMessageClientId, view]);
 
   function openConversation(clientId: string) {
@@ -4829,6 +4915,8 @@ export default function Home() {
   }
 
   async function sendClientNudge(client: Client) {
+    if (sendingNudgeClientsRef.current.has(client.email)) return;
+    const wasAlreadyNudged = nudgedClients.has(client.email);
     setClientNotice("");
     if (!client.id) {
       setClientNotice(t("This sample client is not connected to notifications. Add a real client record first."));
@@ -4855,13 +4943,20 @@ export default function Home() {
       return;
     }
 
-    setSendingNudgeTo(client.email);
+    sendingNudgeClientsRef.current.add(client.email);
+    setNudgedClients((current) => new Set(current).add(client.email));
     try {
       const accessToken = await getServerManagedAccessToken(supabase);
       if (!accessToken) throw new Error("Sign in again before sending a workspace nudge.");
 
       const [workspaceResult, clientResult] = await Promise.allSettled([
         (async () => {
+          const clientId = Number(client.id);
+          if (!Number.isSafeInteger(clientId) || clientId < 1) {
+            throw new Error(t("Choose a valid client before sending a workspace nudge."));
+          }
+          const isOverdueNudge = currentTime !== null && client.deadlineAt !== null && Date.parse(client.deadlineAt) <= currentTime;
+          const workspaceReminderMessage = `${client.name}${client.company ? ` (${client.company})` : ""}: ${reminderMessage}`.slice(0, 500);
           const response = await fetch("/api/team/nudge", {
             method: "POST",
             cache: "no-store",
@@ -4871,16 +4966,32 @@ export default function Home() {
             },
             body: JSON.stringify({
               type: "reminder",
-              message: reminderMessage,
+              title: isOverdueNudge ? `Overdue reminder from ${profileName}` : `Reminder from ${profileName}`,
+              message: workspaceReminderMessage,
+              clientId,
               targetView: "documents",
             }),
             signal: AbortSignal.timeout(30_000),
           });
-          const result = await response.json() as { data?: { sentCount?: unknown }; error?: string };
+          const result = await response.json() as {
+            data?: {
+              sentCount?: unknown;
+              pushDelivery?: {
+                status?: string;
+                sent?: number;
+                failed?: number;
+                recipientsWithoutSubscription?: number;
+              };
+            };
+            error?: string;
+          };
           if (!response.ok || typeof result.data?.sentCount !== "number") {
             throw new Error(result.error || "Could not notify the Accountant workspace.");
           }
-          return result.data.sentCount;
+          return {
+            sentCount: result.data.sentCount,
+            pushDelivery: result.data.pushDelivery,
+          };
         })(),
         (async () => {
           const { data, error } = await supabase.functions.invoke("send-client-nudge", {
@@ -4894,26 +5005,52 @@ export default function Home() {
         })(),
       ]);
 
-      const workspaceSentCount = workspaceResult.status === "fulfilled" ? workspaceResult.value : 0;
+      const workspaceSentCount = workspaceResult.status === "fulfilled" ? workspaceResult.value.sentCount : 0;
       const clientReminderSaved = clientResult.status === "fulfilled";
-      if (workspaceSentCount > 0 || clientReminderSaved) {
-        setNudgedClients((current) => new Set(current).add(client.email));
+      if (workspaceSentCount === 0 && !clientReminderSaved) {
+        if (!wasAlreadyNudged) {
+          setNudgedClients((current) => {
+            const next = new Set(current);
+            next.delete(client.email);
+            return next;
+          });
+        }
       }
+      const pushDelivery = workspaceResult.status === "fulfilled"
+        ? workspaceResult.value.pushDelivery
+        : undefined;
+      const pushDeliveryNotice = pushDelivery?.status === "delivered"
+        ? t("Background push accepted by the push service.")
+        : pushDelivery?.status === "no_subscriptions"
+          ? t("Background push not sent: the Accountant has no active device subscription.")
+          : pushDelivery?.status === "not_configured"
+            ? t("Background push is not configured on the server.")
+            : pushDelivery
+              ? t("Background push delivery failed.")
+              : "";
       const results = [
         workspaceSentCount > 0
           ? `Accountant workspace notified (${workspaceSentCount}).`
           : workspaceResult.status === "rejected"
             ? `Accountant workspace alert failed: ${workspaceResult.reason instanceof Error ? workspaceResult.reason.message : "unknown error"}`
             : "No Accountant workspace members were notified.",
+        pushDeliveryNotice,
         clientResult.status === "fulfilled"
           ? clientResult.value
           : `Client reminder failed: ${clientResult.reason instanceof Error ? clientResult.reason.message : "unknown error"}`,
       ];
       setClientNotice(results.join(" "));
     } catch (error: unknown) {
+      if (!wasAlreadyNudged) {
+        setNudgedClients((current) => {
+          const next = new Set(current);
+          next.delete(client.email);
+          return next;
+        });
+      }
       setClientNotice(error instanceof Error ? error.message : "Could not send the client reminder.");
     } finally {
-      setSendingNudgeTo(null);
+      sendingNudgeClientsRef.current.delete(client.email);
     }
   }
 
@@ -5100,10 +5237,7 @@ export default function Home() {
 
   useEffect(() => {
     if (authUser && !workspaceCode) {
-      const timer = window.setTimeout(() => {
-        void fetchWorkspaceCode(false);
-      }, 0);
-      return () => window.clearTimeout(timer);
+      void Promise.resolve().then(() => fetchWorkspaceCode(false));
     }
   }, [authUser, workspaceCode, fetchWorkspaceCode]);
 
@@ -5329,10 +5463,6 @@ export default function Home() {
       </div>
     </header>
   );
-
-  if (screen === "restoring") {
-    return null;
-  }
 
   if (screen === "role-selection") {
     return (
@@ -6137,7 +6267,7 @@ export default function Home() {
               </div>
               <p>{t(otpSent ? "Enter the 6-digit code sent to your email." : "Enter your email and we’ll send you a 6-digit verification code.")}</p>
             </div>
-            <form className="auth-form" onSubmit={submitSupabaseAuth}>
+            <form aria-busy={authBusy || otpRequestPending} className="auth-form" onSubmit={submitSupabaseAuth}>
               <label>
                 <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", direction: "ltr" }}>
                   <span>{t("Email address")}</span>
@@ -6155,7 +6285,7 @@ export default function Home() {
                 <input
                   aria-invalid={authIdentifier.length > 0 && !authEmailValid}
                   autoComplete="email"
-                  disabled={otpSent}
+                  disabled={otpSent || authBusy}
                   onChange={(event) => {
                     setAuthIdentifier(event.target.value);
                     setOtpCooldown(0);
@@ -6182,6 +6312,7 @@ export default function Home() {
                     aria-invalid={otpCode.length > 0 && !otpCodeValid}
                     autoComplete="one-time-code"
                     autoFocus
+                    disabled={authBusy}
                     inputMode="numeric"
                     maxLength={6}
                     onChange={(event) => {
@@ -6219,9 +6350,13 @@ export default function Home() {
 
               {authNotice && (
                 <p
-                  className={`auth-notice${otpSent && (
-                    authNotice === t("A six-digit code has been requested. Check your inbox and spam folder.")
-                    || authNotice === t("Existing account found. A sign-in code was sent to your email.")
+                  className={`auth-notice${(
+                    authNotice === t("Verifying your code. Please wait while we open your workspace.")
+                    || authNotice.includes("Redirecting")
+                    || (otpSent && (
+                      authNotice === t("A six-digit code has been requested. Check your inbox and spam folder.")
+                      || authNotice === t("Existing account found. A sign-in code was sent to your email.")
+                    ))
                   ) ? " success" : ""}`}
                   role="status"
                 >
@@ -6233,8 +6368,10 @@ export default function Home() {
                 disabled={authBusy || otpRequestPending || !authFormValid || (!otpSent && otpCooldown > 0)}
                 type="submit"
               >
-                {t(otpSent ? "Verify and continue" : otpCooldown > 0 ? "Resend in" : "Send 6-digit code")}
-                {!otpSent && otpCooldown > 0 ? ` ${otpCooldown}s` : ""}
+                {authBusy && !otpSent
+                  ? t("Sending code…")
+                  : t(otpSent ? "Verify and continue" : otpCooldown > 0 ? "Resend in" : "Send 6-digit code")}
+                {!authBusy && !otpSent && otpCooldown > 0 ? ` ${otpCooldown}s` : ""}
               </button>
             </form>
             </section>
@@ -6253,6 +6390,18 @@ export default function Home() {
             )}
           </div>
         </main>
+      </div>
+    );
+  }
+
+  if (screen === "restoring" || (screen === "app" && !authUser)) {
+    return (
+      <div
+        aria-busy="true"
+        aria-label={t("Please wait while we verify your session.")}
+        className="workspace-restoring-blank"
+        role="status"
+      >
       </div>
     );
   }
@@ -6526,6 +6675,19 @@ export default function Home() {
                           <div className="request-status"><span className={`status-dot${request.status === "Overdue" ? " overdue" : request.status === "Complete" ? " complete" : ""}`} />{t(request.status)}</div>
                           {request.deadlineAt && <span className="request-deadline">{t("Due")}: {formatDateTime24(request.deadlineAt, locale)}</span>}
                           {request.deadlineNotificationError && <span className="deadline-delivery-error">{t("The deadline notification could not be sent.")}</span>}
+                        </div>
+                      </div>
+                      <div className={`request-completion${request.progress === 100 ? " complete" : ""}`}>
+                        <span>{request.progress}%</span>
+                        <div
+                          aria-label={`${request.progress}% ${t("complete")}`}
+                          aria-valuemax={100}
+                          aria-valuemin={0}
+                          aria-valuenow={request.progress}
+                          className="request-completion-track"
+                          role="progressbar"
+                        >
+                          <span style={{ width: `${request.progress}%` }} />
                         </div>
                       </div>
                       <button aria-label={`${t("Open")} ${request.client} ${t("request")}`} className="row-chevron" onClick={() => { setView("Clients"); setSearch(request.client); }} type="button"><Icon name="chevron" size={19} /></button>
@@ -7530,7 +7692,6 @@ export default function Home() {
                             aria-label={`${t("Nudge")} ${client.name} ${client.company}`}
                             aria-pressed={nudgedClients.has(client.email)}
                             className={`nudge-button${nudgedClients.has(client.email) ? " nudged" : ""}`}
-                            disabled={sendingNudgeTo !== null}
                             onClick={() => void sendClientNudge(client)}
                             title={t("Accountant reminder")}
                             type="button"
@@ -7707,18 +7868,6 @@ export default function Home() {
               <section className="content-card settings-card workspace-profile-card"><div className="card-heading"><div><h2>{t("Workspace profile")}</h2><p>{t("Your accounting practice details.")}</p></div></div><div className="settings-fields"><label>{t("Public Workspace ID")}<input readOnly value={publicWorkspaceId} style={{ fontFamily: "monospace", fontWeight: 700, color: "#163826", background: "#F9FAFB" }} /></label>
                 <label>{t("Workspace name")}<input onChange={(event) => { setWorkspaceName(event.target.value); setSettingsNotice(""); }} placeholder={t("Enter your workspace name")} value={workspaceName} /></label><label>{t("Owner name")}<input readOnly value={profileName} /></label><label>{profileContactLabel}<input readOnly type={profileContactType} value={profileContact} /></label><label>{t("Recovery phone number")}<input autoComplete="tel" onChange={(event) => { setRecoveryPhone(event.target.value); setSettingsNotice(""); }} placeholder={t("e.g. +213 555 01 23 45")} type="tel" value={recoveryPhone} /><span className="settings-help">{t("Recovery information is demo-only and isn’t connected to account recovery yet.")}</span></label>{settingsNotice && <p className="settings-notice" role="status">{settingsNotice}</p>}<div className="settings-actions"><button className="primary-button" onClick={saveWorkspaceName} type="button">{t("Save changes")}</button><button className="cancel-button" disabled={authBusy} onClick={signOut} type="button">{t("Sign out")}</button></div></div></section>
 
-              {/* Workspace Permanent Access Password + QR */}
-              <section className="content-card settings-card" style={{ marginTop: "20px" }}>
-                <div className="card-heading">
-                  <div>
-                    <h2>{t("Client Access Password & QR Code")}</h2>
-                    <p>{t("Permanent credentials for your clients to enter or scan in the CountaDocs app. They never expire.")}</p>
-                  </div>
-                </div>
-                <div style={{ padding: "20px", textAlign: "center" }}>
-                  {renderWorkspaceAccessBody(185)}
-                </div>
-              </section>
             </>
           )}
           {view === "Manage Accountants" && (
@@ -8122,7 +8271,7 @@ export default function Home() {
 
       {deadlineClient && (
         <div
-          className={`modal-backdrop${showDeadlineCountdown ? " deadline-countdown-backdrop" : ""}`}
+          className={`modal-backdrop deadline-modal-backdrop${showDeadlineCountdown ? " deadline-countdown-backdrop" : ""}`}
           onMouseDown={(event) => {
             if (event.target === event.currentTarget) closeDeadlineModal();
           }}

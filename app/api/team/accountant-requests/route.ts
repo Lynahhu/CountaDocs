@@ -271,7 +271,7 @@ export async function POST(request: Request) {
   const dueText = deadlineAt
     ? ` (due ${new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short", hourCycle: "h23" }).format(new Date(deadlineAt))})`
     : "";
-  const { data: createdNotifs } = await adminClient
+  const { data: createdNotifs, error: createdNotifError } = await adminClient
     .from("workspace_notifications")
     .insert({
       manager_id: managerId,
@@ -282,8 +282,10 @@ export async function POST(request: Request) {
       message: `Requested ${typeResult.data.label}${dueText}.`,
     })
     .select("id, recipient_id, title, message, related_message_id, related_file_id, type");
-  if (createdNotifs?.length) {
-    void sendWorkspacePushNotifications(adminClient, managerId, createdNotifs).catch(() => {});
+  if (createdNotifError) {
+    console.error("Could not create the Accountant workspace notification:", createdNotifError);
+  } else if (createdNotifs?.length) {
+    await sendWorkspacePushNotifications(adminClient, managerId, createdNotifs);
   }
 
   return Response.json({ data }, { status: 201, headers: { "Cache-Control": "no-store" } });
@@ -337,7 +339,7 @@ export async function PATCH(request: Request) {
   const dueText = deadlineAt
     ? new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short", hourCycle: "h23" }).format(new Date(deadlineAt))
     : "cleared";
-  const { data: updatedNotifs } = await adminClient
+  const { data: updatedNotifs, error: updatedNotifError } = await adminClient
     .from("workspace_notifications")
     .insert({
       manager_id: managerId,
@@ -348,8 +350,10 @@ export async function PATCH(request: Request) {
       message: `${data.label} deadline: ${dueText}.`,
     })
     .select("id, recipient_id, title, message, related_message_id, related_file_id, type");
-  if (updatedNotifs?.length) {
-    void sendWorkspacePushNotifications(adminClient, managerId, updatedNotifs).catch(() => {});
+  if (updatedNotifError) {
+    console.error("Could not create the updated Accountant workspace notification:", updatedNotifError);
+  } else if (updatedNotifs?.length) {
+    await sendWorkspacePushNotifications(adminClient, managerId, updatedNotifs);
   }
 
   return Response.json({ data }, { headers: { "Cache-Control": "no-store" } });

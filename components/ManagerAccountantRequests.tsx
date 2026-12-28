@@ -161,13 +161,12 @@ export default function ManagerAccountantRequests({
   }, [accessToken, headers]);
 
   useEffect(() => {
-    const initialLoad = window.setTimeout(() => void refresh(), 0);
+    void Promise.resolve().then(refresh);
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
     const syncInterval = window.setInterval(() => void refresh(), 5000);
     const handleFocus = () => void refresh();
     window.addEventListener("focus", handleFocus);
     return () => {
-      window.clearTimeout(initialLoad);
       window.clearInterval(timer);
       window.clearInterval(syncInterval);
       window.removeEventListener("focus", handleFocus);

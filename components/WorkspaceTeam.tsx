@@ -406,6 +406,7 @@ export default function WorkspaceTeam({
   const pendingMessagesRef = useRef(new Map<string, TeamMessage>());
   const recentlySavedMessagesRef = useRef(new Map<string, TeamMessage>());
   const loadSeqRef = useRef(0);
+  const activeLoadRef = useRef<{ key: string; requestSeq: number } | null>(null);
   const [sendingMessage, setSendingMessage] = useState(false);
   const [pinReplacementMessageId, setPinReplacementMessageId] = useState<string | null>(null);
   const cameraStreamRef = useRef<MediaStream | null>(null);
@@ -458,7 +459,12 @@ export default function WorkspaceTeam({
 
   const loadData = useCallback(async (showLoading = false) => {
     if (joinOnly || !accessToken) return;
+    const loadKey = `${role}:${workspaceId ?? ""}`;
+    const activeLoad = activeLoadRef.current;
+    if (activeLoad?.key === loadKey) return;
     const requestSeq = ++loadSeqRef.current;
+    const loadRequest = { key: loadKey, requestSeq };
+    activeLoadRef.current = loadRequest;
     if (showLoading) setLoading(true);
     try {
       let activeHeaders = workspaceHeaders;
@@ -493,7 +499,6 @@ export default function WorkspaceTeam({
           } catch (requestError: unknown) {
             if (!isWorkspaceRequestTimeout(requestError) || attempt >= 1) throw requestError;
             attempt += 1;
-            await new Promise((resolve) => window.setTimeout(resolve, 300));
             if (requestSeq !== loadSeqRef.current) throw requestError;
           }
         }
@@ -652,7 +657,10 @@ export default function WorkspaceTeam({
           : loadError instanceof Error ? loadError.message : "Could not load the workspace.");
       }
     } finally {
-      if (requestSeq === loadSeqRef.current) setLoading(false);
+      if (activeLoadRef.current === loadRequest) {
+        activeLoadRef.current = null;
+        setLoading(false);
+      }
     }
   }, [accessToken, accountantView, joinOnly, role, setAccessToken, setTeam, workspaceHeaders, workspaceId]);
 
@@ -769,9 +777,9 @@ export default function WorkspaceTeam({
   useEffect(() => {
     let active = true;
     const loadInitialData = async () => {
-      await Promise.resolve();
-      if (!active) return;
       if (joinOnly) {
+        await Promise.resolve();
+        if (!active) return;
         setTeam({ joined: false, role: "accountant", currentUserId: "" });
         setLoading(false);
         return;
@@ -980,13 +988,18 @@ export default function WorkspaceTeam({
       setPushAvailable(status.pushAvailable);
       setPushPublicKey(status.vapidPublicKey);
       setPushEndpoint(status.endpoint);
+      if (status.endpoint && !status.permissionGranted) {
+        setPushError(t("Notifications are blocked in browser settings. Allow them for this site to receive push alerts."));
+      } else {
+        setPushError("");
+      }
     }).catch((settingsError: unknown) => {
       if (active) setPushError(settingsError instanceof Error ? settingsError.message : "Could not load push notification settings.");
     });
     return () => {
       active = false;
     };
-  }, [accessToken, settingsVisible, team?.joined, team?.workspace?.id, workspaceHeaders]);
+  }, [accessToken, settingsVisible, t, team?.joined, team?.workspace?.id, workspaceHeaders]);
 
   async function createInvitation() {
     setWorking(true);
@@ -1461,14 +1474,35 @@ export default function WorkspaceTeam({
           requestId,
         }),
       });
-      const result = await response.json() as { data?: { sentCount?: number }; error?: string };
+      const result = await response.json() as {
+        data?: {
+          sentCount?: number;
+          pushDelivery?: {
+            status?: string;
+            sent?: number;
+            failed?: number;
+            recipientsWithoutSubscription?: number;
+          };
+        };
+        error?: string;
+      };
       if (!response.ok) throw new Error(result.error || "Could not send the nudge.");
       setNudgeDraft("");
       if (requestId) {
         setNudgeRequestId("");
         setNotificationRecipientId("");
       }
-      setNudgeNotice(`Notification sent to ${result.data?.sentCount ?? 0} accountant(s).`);
+      const pushDelivery = result.data?.pushDelivery;
+      const pushDeliveryNotice = pushDelivery?.status === "delivered"
+        ? ` ${t("Background push accepted by the push service.")}`
+        : pushDelivery?.status === "no_subscriptions"
+          ? ` ${t("Background push not sent: the Accountant has no active device subscription.")}`
+          : pushDelivery?.status === "not_configured"
+            ? ` ${t("Background push is not configured on the server.")}`
+            : pushDelivery
+              ? ` ${t("Background push delivery failed.")}`
+              : "";
+      setNudgeNotice(`Notification sent to ${result.data?.sentCount ?? 0} accountant(s).${pushDeliveryNotice}`);
       await loadData();
     } catch (actionError: unknown) {
       setError(actionError instanceof Error ? actionError.message : "Could not send the nudge.");
@@ -2116,7 +2150,7 @@ export default function WorkspaceTeam({
                     <div className="team-setting-option team-setting-push">
                       <span>
                         <strong>{t("Push alerts")}</strong>
-                        <small>{t("Receive workspace alerts when the site is closed, if supported.")}</small>
+                        <small>{t("Enable alerts on each device. They can arrive with the site closed when browser and system notifications are allowed.")}</small>
                       </span>
                       {pushAvailable && browserPushSupported ? (
                         <button
@@ -2125,7 +2159,7 @@ export default function WorkspaceTeam({
                           onClick={() => void (pushEnabled ? disablePushNotifications() : enablePushNotifications())}
                           type="button"
                         >
-                          {t(pushBusy ? "Saving…" : pushEnabled ? "Disable for this workspace" : "Enable on this device")}
+                          {t(pushBusy ? "Saving…" : pushEnabled ? "Disable on this device" : "Enable on this device")}
                         </button>
                       ) : (
                         <span className="team-muted">
@@ -2192,7 +2226,7 @@ export default function WorkspaceTeam({
                 <div className="team-setting-option team-setting-push">
                   <span>
                     <strong>{t("Push alerts")}</strong>
-                    <small>{t("Receive workspace alerts when the site is closed, if supported.")}</small>
+                    <small>{t("Enable alerts on each device. They can arrive with the site closed when browser and system notifications are allowed.")}</small>
                   </span>
                   {pushAvailable && browserPushSupported ? (
                     <button
@@ -2201,7 +2235,7 @@ export default function WorkspaceTeam({
                       onClick={() => void (pushEnabled ? disablePushNotifications() : enablePushNotifications())}
                       type="button"
                     >
-                      {t(pushBusy ? "Saving…" : pushEnabled ? "Disable for this workspace" : "Enable on this device")}
+                      {t(pushBusy ? "Saving…" : pushEnabled ? "Disable on this device" : "Enable on this device")}
                     </button>
                   ) : (
                     <span className="team-muted">

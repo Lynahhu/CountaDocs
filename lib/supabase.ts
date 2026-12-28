@@ -30,8 +30,29 @@ type LegacyBrowserSession = {
 
 type ServerManagedSessionRestore = {
   authenticated: boolean;
+  accessToken: string | null;
   expiresAt: number | null;
+  role: string | null;
+  workspaces: ServerManagedWorkspace[];
 };
+
+type ServerManagedWorkspace = {
+  managerId: string;
+  name: string;
+  role: "manager" | "accountant";
+  plan: "starter" | "pro" | null;
+  hasTeamAccess: boolean;
+};
+
+function unauthenticatedSessionRestore(): ServerManagedSessionRestore {
+  return {
+    authenticated: false,
+    accessToken: null,
+    expiresAt: null,
+    role: null,
+    workspaces: [],
+  };
+}
 
 function getLegacySessionStorageKey() {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
@@ -89,16 +110,35 @@ async function applyRestoredServerSession(
   client: SupabaseClient,
   response: Response,
 ): Promise<ServerManagedSessionRestore> {
-  if (response.status === 401) return { authenticated: false, expiresAt: null };
+  if (response.status === 401) return unauthenticatedSessionRestore();
   const result = await response.json() as {
     authenticated?: unknown;
     accessToken?: unknown;
     expiresAt?: unknown;
+    role?: unknown;
+    workspaces?: unknown;
     error?: unknown;
   };
-  if (result.authenticated === false) return { authenticated: false, expiresAt: null };
-  if (!response.ok || typeof result.accessToken !== "string") {
+  if (result.authenticated === false) return unauthenticatedSessionRestore();
+  if (!response.ok || typeof result.accessToken !== "string" || typeof result.role !== "string" || !Array.isArray(result.workspaces)) {
     throw new Error(typeof result.error === "string" ? result.error : "Could not restore your sign-in session.");
+  }
+  const workspaces = result.workspaces.filter((workspace): workspace is ServerManagedWorkspace => (
+    workspace !== null
+    && typeof workspace === "object"
+    && "managerId" in workspace
+    && typeof workspace.managerId === "string"
+    && "name" in workspace
+    && typeof workspace.name === "string"
+    && "role" in workspace
+    && (workspace.role === "manager" || workspace.role === "accountant")
+    && "plan" in workspace
+    && (workspace.plan === null || workspace.plan === "starter" || workspace.plan === "pro")
+    && "hasTeamAccess" in workspace
+    && typeof workspace.hasTeamAccess === "boolean"
+  ));
+  if (workspaces.length !== result.workspaces.length) {
+    throw new Error("The restored workspace access list is invalid.");
   }
 
   const { data, error } = await client.auth.getSession();
@@ -109,7 +149,10 @@ async function applyRestoredServerSession(
 
   return {
     authenticated: true,
+    accessToken: result.accessToken,
     expiresAt: typeof result.expiresAt === "number" ? result.expiresAt : null,
+    role: result.role,
+    workspaces,
   };
 }
 

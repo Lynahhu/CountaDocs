@@ -1,4 +1,5 @@
 import { checkRateLimit } from "@/lib/rate-limit";
+import { resolveConnectedAccountantForWorkspace } from "@/lib/client-accountant-sync";
 import { getWorkspaceTeamContext } from "@/lib/workspace-team-server";
 import { isMissingWorkspaceNotificationTargetUrl } from "@/lib/workspace-notification-schema";
 import { sendWorkspacePushNotifications, type WorkspaceNotification } from "@/lib/workspace-push";
@@ -33,6 +34,7 @@ export async function POST(request: Request) {
   const typeValue = isRecord(payload) ? payload.type : undefined;
   const recipientValue = isRecord(payload) ? payload.recipientId : undefined;
   const requestIdValue = isRecord(payload) ? payload.requestId : undefined;
+  const clientIdValue = isRecord(payload) ? payload.clientId : undefined;
   const targetViewValue = isRecord(payload) ? payload.targetView : undefined;
   const type = typeValue === undefined ? "nudge" : typeValue;
   const targetView = targetViewValue === undefined ? null : targetViewValue;
@@ -42,6 +44,13 @@ export async function POST(request: Request) {
   const requestId = requestIdValue === undefined || requestIdValue === ""
     ? null
     : requestIdValue;
+  const clientId = clientIdValue === undefined || clientIdValue === null || clientIdValue === ""
+    ? null
+    : typeof clientIdValue === "number"
+      ? clientIdValue
+      : typeof clientIdValue === "string" && /^\d+$/.test(clientIdValue)
+        ? Number(clientIdValue)
+        : Number.NaN;
   if (!message || message.length > 500) {
     return Response.json({ error: "Enter a notification message of 1 to 500 characters." }, { status: 400 });
   }
@@ -57,6 +66,12 @@ export async function POST(request: Request) {
   if (requestId !== null && (typeof requestId !== "string" || !uuidPattern.test(requestId))) {
     return Response.json({ error: "Choose a valid document request." }, { status: 400 });
   }
+  if (clientId !== null && (!Number.isSafeInteger(clientId) || clientId < 1 || clientId > 2_147_483_647)) {
+    return Response.json({ error: "Choose a valid client." }, { status: 400 });
+  }
+  if (clientId !== null && (recipientId !== null || requestId !== null)) {
+    return Response.json({ error: "Choose either a client or an Accountant request recipient." }, { status: 400 });
+  }
 
   let linkedRequest: {
     id: string;
@@ -67,6 +82,75 @@ export async function POST(request: Request) {
     status: string;
   } | null = null;
   let uploadedCount = 0;
+  let clientRecipientIds: string[] | null = null;
+  if (clientId !== null) {
+    const { data: client, error: clientError } = await adminClient
+      .from("clients")
+      .select("email")
+      .eq("id", clientId)
+      .eq("manager_id", managerId)
+      .maybeSingle();
+    if (clientError) {
+      console.error("Could not load the client for a workspace nudge:", clientError);
+      return Response.json({ error: "Could not verify the selected client." }, { status: 500 });
+    }
+    if (!client) {
+      return Response.json({ error: "That client was not found in this workspace." }, { status: 404 });
+    }
+
+    const { data: requests, error: requestsError } = await adminClient
+      .from("accountant_document_requests")
+      .select("id, accountant_id, required_document_count")
+      .eq("manager_id", managerId)
+      .eq("client_id", clientId)
+      .neq("status", "cancelled")
+      .limit(100);
+    if (requestsError) {
+      console.error("Could not load the client's Accountant requests for a nudge:", requestsError);
+      return Response.json({ error: "Could not find the Accountant assigned to this client." }, { status: 500 });
+    }
+
+    const requestIds = (requests ?? []).map((item) => item.id);
+    const { data: documents, error: documentsError } = requestIds.length
+      ? await adminClient
+        .from("accountant_private_documents")
+        .select("accountant_request_id")
+        .eq("manager_id", managerId)
+        .in("accountant_request_id", requestIds)
+        .limit(10_000)
+      : { data: [], error: null };
+    if (documentsError) {
+      console.error("Could not check the client's Accountant request progress:", documentsError);
+      return Response.json({ error: "Could not verify the client's Accountant request progress." }, { status: 500 });
+    }
+    const uploadedCounts = new Map<string, number>();
+    for (const document of documents ?? []) {
+      uploadedCounts.set(
+        document.accountant_request_id,
+        (uploadedCounts.get(document.accountant_request_id) ?? 0) + 1,
+      );
+    }
+    clientRecipientIds = Array.from(new Set(
+      (requests ?? [])
+        .filter((item) => (uploadedCounts.get(item.id) ?? 0) < item.required_document_count)
+        .map((item) => item.accountant_id),
+    ));
+
+    if (!clientRecipientIds.length) {
+      const connectedAccountant = await resolveConnectedAccountantForWorkspace(adminClient, managerId, {
+        accountantEmail: typeof client.email === "string" ? client.email : null,
+      });
+      if (connectedAccountant.error) {
+        console.error("Could not resolve the Accountant for a workspace client nudge:", connectedAccountant.error);
+        return Response.json({ error: "Could not find the Accountant assigned to this client." }, { status: 500 });
+      }
+      if (!connectedAccountant.accountantId) {
+        return Response.json({ error: "No Accountant is connected to this client in this workspace." }, { status: 409 });
+      }
+      clientRecipientIds = [connectedAccountant.accountantId];
+    }
+  }
+
   if (typeof requestId === "string") {
     const requestResult = await adminClient
       .from("accountant_document_requests")
@@ -116,9 +200,14 @@ export async function POST(request: Request) {
     return Response.json({ error: "Could not load workspace accountants." }, { status: 500 });
   }
   const effectiveRecipientId = linkedRequest?.accountant_id ?? recipientId;
-  const recipients = effectiveRecipientId
+  const recipients = clientRecipientIds
+    ? (members ?? []).filter((member) => clientRecipientIds.includes(member.user_id))
+    : effectiveRecipientId
     ? (members ?? []).filter((member) => member.user_id === effectiveRecipientId)
     : members ?? [];
+  if (clientRecipientIds && recipients.length !== clientRecipientIds.length) {
+    return Response.json({ error: "The Accountant assigned to this client is no longer connected to the workspace." }, { status: 409 });
+  }
   if (effectiveRecipientId && !recipients.length) {
     return Response.json({ error: "That accountant is not a member of this workspace." }, { status: 404 });
   }
@@ -155,6 +244,7 @@ export async function POST(request: Request) {
     type,
     title: `${titlePrefix} from ${managerName}`,
     message,
+    is_read: false,
     ...(includeTargetUrl ? { target_url: targetUrl } : {}),
   }));
   const notificationFields = "id, recipient_id, title, message, type";
@@ -185,6 +275,6 @@ export async function POST(request: Request) {
     notifications = data ?? [];
   }
 
-  await sendWorkspacePushNotifications(adminClient, managerId, notifications);
-  return Response.json({ data: { sentCount: notifications.length } }, { status: 201 });
+  const pushDelivery = await sendWorkspacePushNotifications(adminClient, managerId, notifications);
+  return Response.json({ data: { sentCount: notifications.length, pushDelivery } }, { status: 201 });
 }

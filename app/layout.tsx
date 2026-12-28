@@ -53,8 +53,15 @@ export const metadata: Metadata = {
   title: "CountaDocs | Client document requests",
   description:
     "A simpler way to collect and organize accounting documents from your clients.",
+  applicationName: "CountaDocs",
+  appleWebApp: {
+    capable: true,
+    title: "CountaDocs",
+    statusBarStyle: "default",
+  },
   icons: {
     icon: "/countadocs-mark.png?v=2",
+    apple: "/apple-touch-icon.png",
   },
 };
 

@@ -10,6 +10,7 @@ export type WorkspacePushStatus = {
   vapidPublicKey: string;
   endpoint: string;
   enabled: boolean;
+  permissionGranted: boolean;
 };
 
 export function isBrowserPushSupported() {
@@ -27,16 +28,18 @@ export async function loadWorkspacePushStatus(headers: Record<string, string>): 
   if (!response.ok) throw new Error(result.error || "Could not load push notification settings.");
 
   const registration = "serviceWorker" in navigator
-    ? await navigator.serviceWorker.getRegistration()
+    ? await navigator.serviceWorker.getRegistration("/")
     : undefined;
   const subscription = await registration?.pushManager.getSubscription();
   const endpoint = subscription?.endpoint ?? "";
+  const permissionGranted = "Notification" in window && Notification.permission === "granted";
 
   return {
     pushAvailable: Boolean(result.pushAvailable),
     vapidPublicKey: result.vapidPublicKey ?? "",
     endpoint,
-    enabled: Boolean(endpoint && result.endpoints?.includes(endpoint)),
+    enabled: Boolean(permissionGranted && endpoint && result.endpoints?.includes(endpoint)),
+    permissionGranted,
   };
 }
 
@@ -68,9 +71,16 @@ export async function enableWorkspacePushNotifications(
     throw new Error("Allow notifications in your browser settings to enable push.");
   }
 
-  const registration = await navigator.serviceWorker.register("/sw.js");
-  const subscription = await registration.pushManager.getSubscription()
-    ?? await registration.pushManager.subscribe({
+  const registration = await navigator.serviceWorker.register("/sw.js", {
+    scope: "/",
+    updateViaCache: "none",
+  });
+  const activeRegistration = await navigator.serviceWorker.ready;
+  if (activeRegistration.scope !== registration.scope) {
+    throw new Error("The workspace notification service worker could not be activated.");
+  }
+  const subscription = await activeRegistration.pushManager.getSubscription()
+    ?? await activeRegistration.pushManager.subscribe({
       userVisibleOnly: true,
       applicationServerKey: decodeVapidPublicKey(vapidPublicKey),
     });
