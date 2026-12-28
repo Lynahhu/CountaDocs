@@ -23,6 +23,7 @@ export async function loadWorkspacePushStatus(headers: Record<string, string>): 
   const response = await fetch("/api/team/push-subscriptions", {
     cache: "no-store",
     headers,
+    signal: AbortSignal.timeout(15_000),
   });
   const result = await response.json() as WorkspacePushStatusResponse;
   if (!response.ok) throw new Error(result.error || "Could not load push notification settings.");

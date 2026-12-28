@@ -1,0 +1,296 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useState } from "react";
+import type { CSSProperties } from "react";
+import { useLocale } from "@/lib/locale";
+import { translate } from "@/lib/translations";
+import {
+  disableWorkspacePushNotifications,
+  enableWorkspacePushNotifications,
+  loadWorkspacePushStatus,
+} from "@/lib/workspace-push-client";
+
+type WorkspaceRole = "manager" | "accountant";
+
+type WorkspaceNotificationSettingsProps = {
+  accessToken: string;
+  role: WorkspaceRole;
+  workspaceId: string | null | undefined;
+  soundEnabled: boolean;
+  onSoundEnabledChange: (enabled: boolean) => void;
+  customSound?: string;
+  onCustomSoundChange?: (sound: string) => void;
+  className?: string;
+  style?: CSSProperties;
+};
+
+export default function WorkspaceNotificationSettings({
+  accessToken,
+  role,
+  workspaceId,
+  soundEnabled,
+  onSoundEnabledChange,
+  customSound,
+  onCustomSoundChange,
+  className = "content-card settings-card workspace-notifications-card",
+  style,
+}: WorkspaceNotificationSettingsProps) {
+  const locale = useLocale();
+  const t = useCallback((text: string) => translate(locale, text), [locale]);
+  const [pushAvailable, setPushAvailable] = useState(false);
+  const [pushEnabled, setPushEnabled] = useState(false);
+  const [pushPermission, setPushPermission] = useState<NotificationPermission | "unsupported">("default");
+  const [pushPublicKey, setPushPublicKey] = useState("");
+  const [pushEndpoint, setPushEndpoint] = useState("");
+  const [pushBusy, setPushBusy] = useState(false);
+  const [pushStatusLoading, setPushStatusLoading] = useState(true);
+  const [error, setError] = useState("");
+  const headers = useMemo(() => {
+    const workspaceHeaders: Record<string, string> = {};
+    if (accessToken) workspaceHeaders.Authorization = `Bearer ${accessToken}`;
+    if (workspaceId) workspaceHeaders["x-workspace-id"] = workspaceId;
+    workspaceHeaders["x-workspace-role"] = role;
+    return workspaceHeaders;
+  }, [accessToken, role, workspaceId]);
+
+  useEffect(() => {
+    if (!accessToken || !workspaceId) {
+      return;
+    }
+    let active = true;
+    let statusRequestInFlight = false;
+    let focusRefreshTimer: number | null = null;
+    const refreshPushStatus = async (showLoading = false) => {
+      if (statusRequestInFlight) return;
+      statusRequestInFlight = true;
+      if (showLoading) setPushStatusLoading(true);
+      try {
+        const status = await loadWorkspacePushStatus(headers);
+        if (!active) return;
+        setPushEnabled(status.enabled);
+        setPushAvailable(status.pushAvailable);
+        setPushPermission(status.permission);
+        setPushPublicKey(status.vapidPublicKey);
+        setPushEndpoint(status.endpoint);
+        setError("");
+      } catch (statusError: unknown) {
+        if (active) {
+          setError(
+            statusError instanceof DOMException && statusError.name === "TimeoutError"
+              ? "Loading push notification settings timed out. Try again."
+              : statusError instanceof Error
+                ? statusError.message
+                : "Could not load push notification settings.",
+          );
+        }
+      } finally {
+        statusRequestInFlight = false;
+        if (active && showLoading) setPushStatusLoading(false);
+      }
+    };
+    const refreshWhenVisible = () => {
+      if (document.visibilityState !== "visible" || focusRefreshTimer !== null) return;
+      focusRefreshTimer = window.setTimeout(() => {
+        focusRefreshTimer = null;
+        void refreshPushStatus();
+      }, 250);
+    };
+    void refreshPushStatus(true);
+    window.addEventListener("focus", refreshWhenVisible);
+    document.addEventListener("visibilitychange", refreshWhenVisible);
+    return () => {
+      active = false;
+      if (focusRefreshTimer !== null) window.clearTimeout(focusRefreshTimer);
+      window.removeEventListener("focus", refreshWhenVisible);
+      document.removeEventListener("visibilitychange", refreshWhenVisible);
+    };
+  }, [accessToken, headers, workspaceId]);
+
+  async function enablePushNotifications() {
+    if (pushBusy) return;
+    setPushBusy(true);
+    setError("");
+    try {
+      const endpoint = await enableWorkspacePushNotifications(headers, pushPublicKey);
+      setPushEnabled(true);
+      setPushPermission(Notification.permission);
+      setPushEndpoint(endpoint);
+    } catch (pushError: unknown) {
+      setError(pushError instanceof Error ? pushError.message : "Could not enable push notifications.");
+    } finally {
+      setPushBusy(false);
+    }
+  }
+
+  async function disablePushNotifications() {
+    if (pushBusy) return;
+    setPushBusy(true);
+    setError("");
+    try {
+      const localUnsubscribed = await disableWorkspacePushNotifications(headers, pushEndpoint);
+      setPushEnabled(!localUnsubscribed);
+      if (localUnsubscribed) {
+        setPushEndpoint("");
+      } else {
+        setError("Push alerts were removed from this workspace, but this device could not unsubscribe. Try disabling again.");
+      }
+    } catch (pushError: unknown) {
+      setError(pushError instanceof Error ? pushError.message : "Could not disable push notifications.");
+    } finally {
+      setPushBusy(false);
+    }
+  }
+
+  function saveCustomSound(file: File | undefined) {
+    if (!file || !onCustomSoundChange) return;
+    if (!file.type.startsWith("audio/") || file.size < 1 || file.size > 512 * 1024) {
+      setError("Choose an audio file smaller than 512 KB.");
+      return;
+    }
+    const reader = new FileReader();
+    reader.onerror = () => setError("Could not read the selected notification sound.");
+    reader.onload = () => {
+      if (typeof reader.result !== "string") {
+        setError("The selected notification sound could not be saved.");
+        return;
+      }
+      try {
+        window.localStorage.setItem("countadocs-workspace-custom-sound", reader.result);
+        onCustomSoundChange(reader.result);
+        setError("");
+      } catch (storageError: unknown) {
+        setError(storageError instanceof Error ? storageError.message : "Could not save the selected notification sound.");
+      }
+    };
+    reader.readAsDataURL(file);
+  }
+
+  const browserPushSupported = typeof window !== "undefined"
+    && "Notification" in window
+    && "PushManager" in window
+    && "serviceWorker" in navigator;
+  const pushAlertsEnabled = pushEnabled && pushPermission === "granted" && Boolean(pushEndpoint);
+  const pushSettingsContextMissing = !accessToken || !workspaceId;
+  const pushSettingsPending = pushStatusLoading && !pushSettingsContextMissing;
+  const pushControlDisabled = pushSettingsContextMissing
+    || pushSettingsPending
+    || pushBusy
+    || !browserPushSupported
+    || (!pushAvailable && !pushAlertsEnabled)
+    || pushPermission === "denied";
+  const pushHelperText = pushSettingsContextMissing
+    ? "Workspace access is required to load notification settings."
+    : pushSettingsPending
+      ? "Loading notification settings…"
+      : pushBusy
+        ? "Updating push alerts…"
+        : pushPermission === "denied"
+          ? "Blocked in browser settings — allow notifications for this site to enable."
+          : !browserPushSupported
+            ? "This browser does not support background push."
+            : !pushAvailable
+              ? "Push service is not configured."
+              : "Enable alerts on each device. They can arrive with the site closed when browser and system notifications are allowed.";
+
+  return (
+    <section
+      aria-labelledby="workspace-notifications-heading"
+      className={className}
+      style={style}
+    >
+      <div className="card-heading">
+        <div>
+          <h2 id="workspace-notifications-heading">{t("Notifications")}</h2>
+          <p>{t("Choose how you receive workspace updates.")}</p>
+        </div>
+      </div>
+      <div className="settings-fields">
+        <div className="team-settings-grid">
+          <label className="team-setting-option team-setting-toggle">
+            <span>
+              <strong>{t("In-app sound")}</strong>
+              <small>{t("Play a sound for activity while this site is open.")}</small>
+            </span>
+            <input
+              aria-label={t("In-app sound")}
+              checked={soundEnabled}
+              onChange={(event) => {
+                const enabled = event.target.checked;
+                onSoundEnabledChange(enabled);
+                try {
+                  window.localStorage.setItem("countadocs-workspace-sound-enabled", String(enabled));
+                  setError("");
+                } catch (storageError: unknown) {
+                  setError(storageError instanceof Error ? storageError.message : "Could not save the sound setting.");
+                }
+              }}
+              type="checkbox"
+            />
+          </label>
+          {onCustomSoundChange && (
+            <div className="team-setting-option team-setting-sound">
+              <span>
+                <strong>{t("Custom sound")}</strong>
+                <small>{t("Choose an audio file up to 512 KB. Browser playback rules apply.")}</small>
+              </span>
+              <div>
+                <label className="secondary-button team-file-picker">
+                  {t("Choose sound")}
+                  <input
+                    accept="audio/*"
+                    onChange={(event) => {
+                      saveCustomSound(event.target.files?.[0]);
+                      event.currentTarget.value = "";
+                    }}
+                    type="file"
+                  />
+                </label>
+                {customSound && (
+                  <button
+                    className="team-text-button"
+                    onClick={() => {
+                      try {
+                        window.localStorage.removeItem("countadocs-workspace-custom-sound");
+                        onCustomSoundChange("");
+                        setError("");
+                      } catch (storageError: unknown) {
+                        setError(storageError instanceof Error ? storageError.message : "Could not remove the custom sound.");
+                      }
+                    }}
+                    type="button"
+                  >
+                    {t("Use default sound")}
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+          <label
+            aria-busy={pushSettingsPending || pushBusy}
+            className={`team-setting-option team-setting-toggle team-setting-push${pushControlDisabled ? " disabled" : ""}`}
+          >
+            <span>
+              <strong>{t("Push alerts")}</strong>
+              <small>{t(pushHelperText)}</small>
+            </span>
+            <input
+              aria-label={t("Push alerts")}
+              checked={pushAlertsEnabled}
+              disabled={pushControlDisabled}
+              onChange={(event) => {
+                if (event.target.checked) {
+                  void enablePushNotifications();
+                } else {
+                  void disablePushNotifications();
+                }
+              }}
+              role="switch"
+              type="checkbox"
+            />
+          </label>
+          {error && <p className="team-error" role="alert">{t(error)}</p>}
+        </div>
+      </div>
+    </section>
+  );
+}

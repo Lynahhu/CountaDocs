@@ -20,11 +20,8 @@ import { useLocale } from "@/lib/locale";
 import type { Locale } from "@/lib/locale";
 import { translate } from "@/lib/translations";
 import { isOverdueWorkspaceNotification } from "@/lib/workspace-notifications";
-import {
-  disableWorkspacePushNotifications,
-  enableWorkspacePushNotifications,
-  loadWorkspacePushStatus,
-} from "@/lib/workspace-push-client";
+import WorkspaceNotificationSettings from "@/components/WorkspaceNotificationSettings";
+import { useWorkspaceNotificationSounds } from "@/components/useWorkspaceNotificationSounds";
 import { getServerManagedAccessToken, getSupabaseClient, restoreServerManagedSession } from "@/lib/supabase";
 
 type TeamRole = "manager" | "accountant";
@@ -252,28 +249,6 @@ function formatTime(value: string, locale: Locale) {
   return new Intl.DateTimeFormat(localeTag, { dateStyle: "medium", timeStyle: "short" }).format(new Date(value));
 }
 
-async function playWorkspaceAudio(source: string, soundLabel: string) {
-  const audio = new Audio(source);
-  let finishPlayback = () => {};
-  const playbackFinished = new Promise<void>((resolve) => {
-    finishPlayback = () => {
-      audio.removeEventListener("ended", finishPlayback);
-      audio.removeEventListener("error", finishPlayback);
-      resolve();
-    };
-    audio.addEventListener("ended", finishPlayback);
-    audio.addEventListener("error", finishPlayback);
-  });
-  try {
-    await audio.play();
-    await playbackFinished;
-  } catch (audioError: unknown) {
-    finishPlayback();
-    audio.pause();
-    console.warn(`The browser blocked the ${soundLabel}:`, audioError);
-  }
-}
-
 function formatFileSize(size: number) {
   return size < 1024 * 1024
     ? `${Math.max(1, Math.round(size / 1024))} KB`
@@ -407,17 +382,7 @@ export default function WorkspaceTeam({
       return "";
     }
   });
-  const [pushAvailable, setPushAvailable] = useState(false);
-  const [pushEnabled, setPushEnabled] = useState(false);
-  const [pushPermission, setPushPermission] = useState<NotificationPermission | "unsupported">("default");
-  const [pushPublicKey, setPushPublicKey] = useState("");
-  const [pushEndpoint, setPushEndpoint] = useState("");
-  const [pushBusy, setPushBusy] = useState(false);
-  const [pushError, setPushError] = useState("");
   const settingsVisible = role === "manager" ? settingsOpen : accountantView === "settings";
-  const seenNotificationIdsRef = useRef(new Set<string>());
-  const notificationHistoryInitializedRef = useRef(false);
-  const notificationSoundQueueRef = useRef<Promise<void>>(Promise.resolve());
   const pendingMessagesRef = useRef(new Map<string, TeamMessage>());
   const recentlySavedMessagesRef = useRef(new Map<string, TeamMessage>());
   const loadSeqRef = useRef(0);
@@ -435,6 +400,7 @@ export default function WorkspaceTeam({
     headers["x-workspace-role"] = role;
     return headers;
   }, [accessToken, role, workspaceId]);
+  useWorkspaceNotificationSounds(notifications, soundEnabled, loading, customSound);
 
   useEffect(() => {
     if (initialAccessToken) {
@@ -961,65 +927,6 @@ export default function WorkspaceTeam({
   useEffect(() => () => {
     cameraStreamRef.current?.getTracks().forEach((track) => track.stop());
   }, []);
-
-  useEffect(() => {
-    if (loading) return;
-    const incomingNotifications: TeamNotification[] = [];
-    for (const notification of notifications) {
-      if (!seenNotificationIdsRef.current.has(notification.id)) {
-        seenNotificationIdsRef.current.add(notification.id);
-        if (notificationHistoryInitializedRef.current) incomingNotifications.push(notification);
-      }
-    }
-    if (!notificationHistoryInitializedRef.current) {
-      notificationHistoryInitializedRef.current = true;
-      return;
-    }
-    if (!soundEnabled || incomingNotifications.length === 0) return;
-
-    const hasOverdueNotification = incomingNotifications.some(isOverdueWorkspaceNotification);
-    const source = hasOverdueNotification
-      ? "/sounds/overdue.mp3"
-      : customSound || "/sounds/notification.mp3";
-    const soundLabel = hasOverdueNotification
-      ? "overdue notification sound"
-      : "workspace notification sound";
-    notificationSoundQueueRef.current = notificationSoundQueueRef.current.then(
-      () => playWorkspaceAudio(source, soundLabel),
-    );
-  }, [customSound, loading, notifications, soundEnabled]);
-
-  useEffect(() => {
-    if (!settingsVisible || !team?.joined || !team.workspace?.id || !accessToken) return;
-    let active = true;
-    const refreshPushStatus = async () => {
-      try {
-        const status = await loadWorkspacePushStatus(workspaceHeaders);
-        if (!active) return;
-        setPushEnabled(status.enabled);
-        setPushAvailable(status.pushAvailable);
-        setPushPermission(status.permission);
-        setPushPublicKey(status.vapidPublicKey);
-        setPushEndpoint(status.endpoint);
-        setPushError("");
-      } catch (settingsError: unknown) {
-        if (active) {
-          setPushError(settingsError instanceof Error ? settingsError.message : "Could not load push notification settings.");
-        }
-      }
-    };
-    const refreshWhenVisible = () => {
-      if (document.visibilityState === "visible") void refreshPushStatus();
-    };
-    void refreshPushStatus();
-    window.addEventListener("focus", refreshWhenVisible);
-    document.addEventListener("visibilitychange", refreshWhenVisible);
-    return () => {
-      active = false;
-      window.removeEventListener("focus", refreshWhenVisible);
-      document.removeEventListener("visibilitychange", refreshWhenVisible);
-    };
-  }, [accessToken, settingsVisible, t, team?.joined, team?.workspace?.id, workspaceHeaders]);
 
   async function createInvitation() {
     setWorking(true);
@@ -1655,65 +1562,6 @@ export default function WorkspaceTeam({
     };
   }, [accessToken, accountantProfile, joinOnly, joiningAdditionalWorkspace, markNotificationsRead, notifications, onWorkspaceChromeChange, onWorkspaceJoined, role, team?.joined, workspaceHeaders]);
 
-  async function enablePushNotifications() {
-    if (pushBusy) return;
-    setPushBusy(true);
-    setPushError("");
-    try {
-      const endpoint = await enableWorkspacePushNotifications(workspaceHeaders, pushPublicKey);
-      setPushEnabled(true);
-      setPushPermission(Notification.permission);
-      setPushEndpoint(endpoint);
-    } catch (pushActionError: unknown) {
-      setPushError(pushActionError instanceof Error ? pushActionError.message : "Could not enable push notifications.");
-    } finally {
-      setPushBusy(false);
-    }
-  }
-
-  async function disablePushNotifications() {
-    if (pushBusy) return;
-    setPushBusy(true);
-    setPushError("");
-    try {
-      const localUnsubscribed = await disableWorkspacePushNotifications(workspaceHeaders, pushEndpoint);
-      setPushEnabled(!localUnsubscribed);
-      if (localUnsubscribed) {
-        setPushEndpoint("");
-      } else {
-        setPushError("Push alerts were removed from this workspace, but this device could not unsubscribe. Try disabling again.");
-      }
-    } catch (pushActionError: unknown) {
-      setPushError(pushActionError instanceof Error ? pushActionError.message : "Could not disable push notifications.");
-    } finally {
-      setPushBusy(false);
-    }
-  }
-
-  function saveCustomSound(file: File | undefined) {
-    if (!file) return;
-    if (!file.type.startsWith("audio/") || file.size < 1 || file.size > 512 * 1024) {
-      setPushError("Choose an audio file smaller than 512 KB.");
-      return;
-    }
-    const reader = new FileReader();
-    reader.onerror = () => setPushError("Could not read the selected notification sound.");
-    reader.onload = () => {
-      if (typeof reader.result !== "string") {
-        setPushError("The selected notification sound could not be saved.");
-        return;
-      }
-      try {
-        window.localStorage.setItem("countadocs-workspace-custom-sound", reader.result);
-        setCustomSound(reader.result);
-        setPushError("");
-      } catch (storageError: unknown) {
-        setPushError(storageError instanceof Error ? storageError.message : "Could not save the selected notification sound.");
-      }
-    };
-    reader.readAsDataURL(file);
-  }
-
   async function copyInvitationCode() {
     try {
       if (!navigator.clipboard?.writeText) throw new Error("Clipboard access is unavailable in this browser.");
@@ -1922,22 +1770,6 @@ export default function WorkspaceTeam({
 
   const activeInvitations = (team?.invitations ?? []).filter(isActiveInvitation);
   const unreadNotifications = notifications.filter((notification) => !notification.is_read).length;
-  const browserPushSupported = typeof window !== "undefined"
-    && "Notification" in window
-    && "PushManager" in window
-    && "serviceWorker" in navigator;
-  const pushAlertsEnabled = pushEnabled && pushPermission === "granted" && Boolean(pushEndpoint);
-  const pushControlDisabled = pushBusy
-    || !browserPushSupported
-    || !pushAvailable
-    || pushPermission === "denied";
-  const pushHelperText = pushPermission === "denied"
-    ? "Blocked in browser settings — allow notifications for this site to enable."
-    : !browserPushSupported
-      ? "This browser does not support background push."
-      : !pushAvailable
-        ? "Push service is not configured."
-        : "Enable alerts on each device. They can arrive with the site closed when browser and system notifications are allowed.";
 
   if (loading) {
     return <section aria-busy="true" className="team-workspace"><p role="status">{t("Loading workspace…")}</p></section>;
@@ -2121,10 +1953,7 @@ export default function WorkspaceTeam({
             <button
               aria-expanded={settingsOpen}
               className="secondary-button"
-              onClick={() => {
-                setPushError("");
-                setSettingsOpen((open) => !open);
-              }}
+              onClick={() => setSettingsOpen((open) => !open)}
               type="button"
             >
               {t(settingsOpen ? "Close settings" : "Settings")}
@@ -2142,7 +1971,7 @@ export default function WorkspaceTeam({
           <nav aria-label={t("Accountant workspace sections")} className="team-accountant-nav">
             <button aria-pressed={accountantView === "messages"} className={accountantView === "messages" ? "active" : ""} onClick={() => setAccountantView("messages")} type="button">{t("Messages")}</button>
             <button aria-pressed={accountantView === "documents"} className={accountantView === "documents" ? "active" : ""} onClick={() => { setAccountantDocumentsLoading(true); setAccountantView("documents"); }} type="button">{t("Documents")}</button>
-            <button aria-pressed={accountantView === "settings"} className={accountantView === "settings" ? "active" : ""} onClick={() => { setPushError(""); setAccountantView("settings"); }} type="button">{t("Settings")}</button>
+            <button aria-pressed={accountantView === "settings"} className={accountantView === "settings" ? "active" : ""} onClick={() => setAccountantView("settings")} type="button">{t("Settings")}</button>
           </nav>
         )}
         {settingsVisible && (
@@ -2158,119 +1987,26 @@ export default function WorkspaceTeam({
               signingOut={signingOut}
               workspaceName={team.workspace?.name || "Accounting workspace"}
             >
-              <section aria-labelledby="team-settings-heading" className="content-card settings-card" style={{ marginTop: "20px" }}>
-                <div className="card-heading">
-                  <div>
-                    <h2 id="team-settings-heading">{t("Notifications")}</h2>
-                    <p>{t("Choose how you receive workspace updates.")}</p>
-                  </div>
-                </div>
-                <div className="settings-fields">
-                  <div className="team-settings-grid">
-                    <label className="team-setting-option team-setting-toggle">
-                      <span><strong>{t("In-app sound")}</strong><small>{t("Play a sound for activity while this site is open.")}</small></span>
-                      <input
-                        aria-label={t("In-app sound")}
-                        checked={soundEnabled}
-                        onChange={(event) => {
-                          const enabled = event.target.checked;
-                          setSoundEnabled(enabled);
-                          try {
-                            window.localStorage.setItem("countadocs-workspace-sound-enabled", String(enabled));
-                          } catch (storageError: unknown) {
-                            setPushError(storageError instanceof Error ? storageError.message : "Could not save the sound setting.");
-                          }
-                        }}
-                        type="checkbox"
-                      />
-                    </label>
-                    <div className="team-setting-option team-setting-push">
-                      <span>
-                        <strong>{t("Push alerts")}</strong>
-                        <small>{t(pushHelperText)}</small>
-                      </span>
-                      <button
-                        className="secondary-button"
-                        disabled={pushControlDisabled}
-                        onClick={() => void (pushAlertsEnabled ? disablePushNotifications() : enablePushNotifications())}
-                        type="button"
-                      >
-                        {t(pushBusy ? "Saving…" : pushAlertsEnabled ? "Disable on this device" : "Enable on this device")}
-                      </button>
-                    </div>
-                    {pushError && <p className="team-error" role="alert">{t(pushError)}</p>}
-                  </div>
-                </div>
-              </section>
+              <WorkspaceNotificationSettings
+                accessToken={accessToken}
+                role={role}
+                workspaceId={team.workspace?.id ?? workspaceId}
+                soundEnabled={soundEnabled}
+                onSoundEnabledChange={setSoundEnabled}
+                style={{ marginTop: "20px" }}
+              />
             </AccountantSettingsView>
           ) : (
-            <section aria-labelledby="team-settings-heading" className="team-card team-settings-card">
-              <div className="team-card-heading">
-                <div><h2 id="team-settings-heading">{t("Notifications")}</h2><p>{t("Choose how you receive workspace updates.")}</p></div>
-              </div>
-              <div className="team-settings-grid">
-                <div className="team-settings-summary">
-                  <strong>{team.workspace?.name ?? t("Workspace")}</strong>
-                  <span>{t("Signed in as")} {t(role)}</span>
-                  <span>{members.length} {t("workspace")} {t(members.length === 1 ? "member" : "members")}</span>
-                </div>
-                <label className="team-setting-option team-setting-toggle">
-                  <span><strong>{t("In-app sound")}</strong><small>{t("Play a sound for activity while this site is open.")}</small></span>
-                  <input
-                    aria-label={t("In-app sound")}
-                    checked={soundEnabled}
-                    onChange={(event) => {
-                      const enabled = event.target.checked;
-                      setSoundEnabled(enabled);
-                      try {
-                        window.localStorage.setItem("countadocs-workspace-sound-enabled", String(enabled));
-                      } catch (storageError: unknown) {
-                        setPushError(storageError instanceof Error ? storageError.message : "Could not save the sound setting.");
-                      }
-                    }}
-                    type="checkbox"
-                  />
-                </label>
-                <div className="team-setting-option team-setting-sound">
-                  <span><strong>{t("Custom sound")}</strong><small>{t("Choose an audio file up to 512 KB. Browser playback rules apply.")}</small></span>
-                  <div>
-                    <label className="secondary-button team-file-picker">{t("Choose sound")}<input accept="audio/*" onChange={(event) => { saveCustomSound(event.target.files?.[0]); event.currentTarget.value = ""; }} type="file" /></label>
-                    {customSound && (
-                      <button
-                        className="team-text-button"
-                        onClick={() => {
-                          try {
-                            window.localStorage.removeItem("countadocs-workspace-custom-sound");
-                            setCustomSound("");
-                            setPushError("");
-                          } catch (storageError: unknown) {
-                            setPushError(storageError instanceof Error ? storageError.message : "Could not remove the custom sound.");
-                          }
-                        }}
-                        type="button"
-                      >
-                        {t("Use default sound")}
-                      </button>
-                    )}
-                  </div>
-                </div>
-                <div className="team-setting-option team-setting-push">
-                  <span>
-                    <strong>{t("Push alerts")}</strong>
-                    <small>{t(pushHelperText)}</small>
-                  </span>
-                  <button
-                    className="secondary-button"
-                    disabled={pushControlDisabled}
-                    onClick={() => void (pushAlertsEnabled ? disablePushNotifications() : enablePushNotifications())}
-                    type="button"
-                  >
-                    {t(pushBusy ? "Saving…" : pushAlertsEnabled ? "Disable on this device" : "Enable on this device")}
-                  </button>
-                </div>
-                {pushError && <p className="team-error" role="alert">{t(pushError)}</p>}
-              </div>
-            </section>
+            <WorkspaceNotificationSettings
+              accessToken={accessToken}
+              role={role}
+              workspaceId={team.workspace?.id ?? workspaceId}
+              soundEnabled={soundEnabled}
+              onSoundEnabledChange={setSoundEnabled}
+              customSound={customSound}
+              onCustomSoundChange={setCustomSound}
+              style={{ marginTop: "20px" }}
+            />
           )
         )}
 

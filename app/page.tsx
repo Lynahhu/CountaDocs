@@ -10,6 +10,8 @@ import { getCountries, getCountryCallingCode, parsePhoneNumberFromString, type C
 import type { Session, User } from "@supabase/supabase-js";
 import DeadlineTimerPreview from "@/components/DeadlineTimerPreview";
 import WorkspaceTeam from "@/components/WorkspaceTeam";
+import WorkspaceNotificationSettings from "@/components/WorkspaceNotificationSettings";
+import { useWorkspaceNotificationSounds } from "@/components/useWorkspaceNotificationSounds";
 import WorkspaceNotificationPrompt from "@/components/WorkspaceNotificationPrompt";
 import {
   getServerManagedAccessToken,
@@ -1223,8 +1225,23 @@ export default function Home() {
   const [notificationsLoading, setNotificationsLoading] = useState(false);
   const [notificationError, setNotificationError] = useState("");
   const [workspaceNotifications, setWorkspaceNotifications] = useState<WorkspaceNotification[]>([]);
+  const [workspaceNotificationsLoaded, setWorkspaceNotificationsLoaded] = useState(false);
   const [workspaceNotificationError, setWorkspaceNotificationError] = useState("");
   const [workspaceRealtimeError, setWorkspaceRealtimeError] = useState("");
+  const [workspaceSoundEnabled, setWorkspaceSoundEnabled] = useState(() => {
+    if (typeof window === "undefined") return false;
+    try {
+      return window.localStorage.getItem("countadocs-workspace-sound-enabled") === "true";
+    } catch (storageError: unknown) {
+      console.warn("Could not load the workspace notification sound setting:", storageError);
+      return false;
+    }
+  });
+  useWorkspaceNotificationSounds(
+    workspaceNotifications,
+    workspaceSoundEnabled,
+    !authUser || workspacePlan !== "pro" || !workspaceNotificationsLoaded,
+  );
   const [teamMessageToFocus, setTeamMessageToFocus] = useState<string | null>(null);
   const [teamFileToFocus, setTeamFileToFocus] = useState<string | null>(null);
   // Live-connection problems (e.g. "socket closed: 1006") are kept separate so they
@@ -1873,6 +1890,7 @@ export default function Home() {
         setWorkspacePlanIsTrial(false);
         setWorkspaceTrialExpired(false);
         setWorkspaceNotifications([]);
+        setWorkspaceNotificationsLoaded(false);
         setWorkspaceNotificationError("");
         setWorkspaceRealtimeError("");
       }
@@ -2044,6 +2062,7 @@ export default function Home() {
         setNotificationsLoading(false);
         setNotificationError("");
         setWorkspaceNotifications([]);
+        setWorkspaceNotificationsLoaded(false);
         setWorkspaceNotificationError("");
         setWorkspaceRealtimeError("");
         setTeamMessageToFocus(null);
@@ -2185,6 +2204,7 @@ export default function Home() {
         if (!response.ok) throw new Error(result.error || "Could not load workspace notifications.");
         if (active) {
           setWorkspaceNotifications(result.data ?? []);
+          setWorkspaceNotificationsLoaded(true);
           setWorkspaceNotificationError("");
         }
       } catch (error: unknown) {
@@ -2456,6 +2476,7 @@ export default function Home() {
           if (claimResponse.ok && (claimData?.plan === "starter" || claimData?.plan === "pro")) {
             if (claimData.plan !== "pro") {
               setWorkspaceNotifications([]);
+              setWorkspaceNotificationsLoaded(false);
               setWorkspaceNotificationError("");
               setWorkspaceRealtimeError("");
             }
@@ -2535,6 +2556,7 @@ export default function Home() {
         if (responsePlan === "starter" || responsePlan === "pro") {
           if (responsePlan !== "pro") {
             setWorkspaceNotifications([]);
+            setWorkspaceNotificationsLoaded(false);
             setWorkspaceNotificationError("");
             setWorkspaceRealtimeError("");
           }
@@ -2559,6 +2581,7 @@ export default function Home() {
         setWorkspacePlanIsTrial(false);
         setWorkspaceTrialExpired(responseTrialExpired === true);
         setWorkspaceNotifications([]);
+        setWorkspaceNotificationsLoaded(false);
         setWorkspaceNotificationError("");
         setWorkspaceRealtimeError("");
         setAwaitingPlanVerification(false);
@@ -7867,7 +7890,14 @@ export default function Home() {
               <div className="page-title-row"><div><div className="date-eyebrow">{t("WORKSPACE PREFERENCES")}</div><h1>{t("Settings")}</h1><p className="page-subtitle">{t("Manage your CountaDocs workspace and profile.")}</p></div></div>
               <section className="content-card settings-card workspace-profile-card"><div className="card-heading"><div><h2>{t("Workspace profile")}</h2><p>{t("Your accounting practice details.")}</p></div></div><div className="settings-fields"><label>{t("Public Workspace ID")}<input readOnly value={publicWorkspaceId} style={{ fontFamily: "monospace", fontWeight: 700, color: "#163826", background: "#F9FAFB" }} /></label>
                 <label>{t("Workspace name")}<input onChange={(event) => { setWorkspaceName(event.target.value); setSettingsNotice(""); }} placeholder={t("Enter your workspace name")} value={workspaceName} /></label><label>{t("Owner name")}<input readOnly value={profileName} /></label><label>{profileContactLabel}<input readOnly type={profileContactType} value={profileContact} /></label><label>{t("Recovery phone number")}<input autoComplete="tel" onChange={(event) => { setRecoveryPhone(event.target.value); setSettingsNotice(""); }} placeholder={t("e.g. +213 555 01 23 45")} type="tel" value={recoveryPhone} /><span className="settings-help">{t("Recovery information is demo-only and isn’t connected to account recovery yet.")}</span></label>{settingsNotice && <p className="settings-notice" role="status">{settingsNotice}</p>}<div className="settings-actions"><button className="primary-button" onClick={saveWorkspaceName} type="button">{t("Save changes")}</button><button className="cancel-button" disabled={authBusy} onClick={signOut} type="button">{t("Sign out")}</button></div></div></section>
-
+              <WorkspaceNotificationSettings
+                accessToken={managerAccessToken}
+                role="manager"
+                workspaceId={authUser?.id}
+                soundEnabled={workspaceSoundEnabled}
+                onSoundEnabledChange={setWorkspaceSoundEnabled}
+                style={{ marginTop: "20px" }}
+              />
             </>
           )}
           {view === "Manage Accountants" && (
@@ -7878,7 +7908,6 @@ export default function Home() {
               workspaceId={authUser?.id}
             />
           )}
-          <footer className="page-footer"><span>© 2026 CountaDocs</span><span>{t("Simple, secure client document collection.")}</span></footer>
         </div>
       </main>
 

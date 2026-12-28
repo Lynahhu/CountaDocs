@@ -54,7 +54,8 @@ export async function GET(request: Request) {
       .select("endpoint")
       .eq("manager_id", managerId)
       .eq("user_id", user.id)
-      .limit(100),
+      .limit(100)
+      .abortSignal(AbortSignal.timeout(15_000)),
     Promise.resolve(getWebPushPublicKey()),
   ]);
   if (error) {
