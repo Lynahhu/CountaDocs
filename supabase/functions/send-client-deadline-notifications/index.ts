@@ -284,6 +284,39 @@ async function processOverdueAccountantRequestNotifications(
   return data;
 }
 
+async function deliverOverdueAccountantWorkspacePush(serviceRoleKey: string) {
+  const appUrl = Deno.env.get("COUNTADOCS_APP_URL")?.trim();
+  if (!appUrl) {
+    console.error("COUNTADOCS_APP_URL is not configured; overdue workspace push notifications remain queued.");
+    return { status: "not_configured" };
+  }
+
+  let endpoint: URL;
+  try {
+    endpoint = new URL("/api/internal/accountant-overdue-push", appUrl);
+  } catch {
+    throw new Error("COUNTADOCS_APP_URL is not a valid application URL.");
+  }
+  if (endpoint.protocol !== "https:" && !["localhost", "127.0.0.1", "host.docker.internal"].includes(endpoint.hostname)) {
+    throw new Error("COUNTADOCS_APP_URL must use HTTPS outside local development.");
+  }
+
+  const response = await fetch(endpoint, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${serviceRoleKey}` },
+    signal: AbortSignal.timeout(30_000),
+  });
+  if (!response.ok) {
+    throw new Error(`The overdue workspace push dispatcher returned HTTP ${response.status}.`);
+  }
+
+  const result: unknown = await response.json();
+  if (result === null || typeof result !== "object" || Array.isArray(result)) {
+    throw new Error("The overdue workspace push dispatcher returned invalid data.");
+  }
+  return result as Record<string, unknown>;
+}
+
 Deno.serve(async (request) => {
   if (request.method !== "POST") return jsonResponse(405, { error: "Use POST to run the deadline dispatcher." });
 
@@ -306,7 +339,8 @@ Deno.serve(async (request) => {
     const now = new Date();
     const result = await processDueDeadlines(admin, now);
     const overdueAccountantNotifications = await processOverdueAccountantRequestNotifications(admin, now);
-    return jsonResponse(200, { ...result, overdueAccountantNotifications });
+    const overdueAccountantPush = await deliverOverdueAccountantWorkspacePush(serviceRoleKey);
+    return jsonResponse(200, { ...result, overdueAccountantNotifications, overdueAccountantPush });
   } catch (error) {
     console.error("Could not process scheduled deadlines:", error);
     return jsonResponse(500, { error: "Could not process scheduled deadlines." });

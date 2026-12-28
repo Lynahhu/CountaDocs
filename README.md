@@ -72,8 +72,26 @@ The deadline status becomes **Overdue** when the deadline passes without an uplo
    23. `supabase/migrations/20261216000000_accountant_push_notifications.sql` adds server-managed browser push subscriptions and reminder/update notification types.
    24. `supabase/migrations/20261227000000_secure_document_share_links.sql` creates the private table used for short-lived document share links.
    25. `supabase/migrations/20261228000000_seven_day_document_share_links.sql` sets new shared links to expire after seven days.
+   26. `supabase/migrations/20261231000001_accountant_request_overdue_notifications.sql` adds scheduled Accountant overdue notifications.
+   27. `supabase/migrations/20261231000002_accountant_overdue_web_push.sql` queues automatic Accountant overdue pushes and adds a retryable delivery claim.
 
    If the website reports that `public.clients` cannot be found, the migrations were run in a different Supabase project from the one configured in `.env.local`. Use the same project everywhere.
+
+### Browser workspace push notifications
+
+The website's browser push subscriptions are scoped to the shared Manager/Accountant workspace. Apply `supabase/migrations/20261216000000_accountant_push_notifications.sql` before enabling Push alerts; it creates the protected `workspace_push_subscriptions` table used by both workspace roles.
+
+For local development, set `NEXT_PUBLIC_VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, and `WEB_PUSH_VAPID_SUBJECT` in the root `.env.local`. Generate a VAPID key pair with `npx web-push generate-vapid-keys`; keep the private key server-only and do not commit `.env.local`. The server also accepts the legacy `WEB_PUSH_VAPID_PUBLIC_KEY` and `WEB_PUSH_VAPID_PRIVATE_KEY` names for existing local setups.
+
+For Vercel, add those same three variables in **Project Settings → Environment Variables** for the environments where push should work. Set the public key before building because `NEXT_PUBLIC_` variables are inlined by Next.js; never expose `VAPID_PRIVATE_KEY` with a `NEXT_PUBLIC_` prefix. Keep the key pair stable so existing browser subscriptions continue to work.
+
+Automatic Accountant overdue pushes use the same server sender and durable workspace notification rows. Set the Supabase Edge Function secret `COUNTADOCS_APP_URL` to the Vercel origin so the scheduled dispatcher can call the authenticated website endpoint; it uses the existing `SUPABASE_SERVICE_ROLE_KEY` for server-to-server authentication. For example:
+
+```sh
+supabase secrets set COUNTADOCS_APP_URL=https://your-project.vercel.app
+```
+
+The dispatcher retries temporary push failures with backoff. Notifications without a subscribed browser device remain in the in-app workspace inbox and are marked skipped for browser delivery.
 
 2. Deploy the push functions with the Supabase CLI so the shared push helper is included:
 

@@ -10,7 +10,7 @@ export type WorkspacePushStatus = {
   vapidPublicKey: string;
   endpoint: string;
   enabled: boolean;
-  permissionGranted: boolean;
+  permission: NotificationPermission | "unsupported";
 };
 
 export function isBrowserPushSupported() {
@@ -32,14 +32,14 @@ export async function loadWorkspacePushStatus(headers: Record<string, string>): 
     : undefined;
   const subscription = await registration?.pushManager.getSubscription();
   const endpoint = subscription?.endpoint ?? "";
-  const permissionGranted = "Notification" in window && Notification.permission === "granted";
+  const permission = "Notification" in window ? Notification.permission : "unsupported";
 
   return {
     pushAvailable: Boolean(result.pushAvailable),
     vapidPublicKey: result.vapidPublicKey ?? "",
     endpoint,
-    enabled: Boolean(permissionGranted && endpoint && result.endpoints?.includes(endpoint)),
-    permissionGranted,
+    enabled: Boolean(permission === "granted" && endpoint && result.endpoints?.includes(endpoint)),
+    permission,
   };
 }
 
@@ -99,14 +99,32 @@ export async function enableWorkspacePushNotifications(
 export async function disableWorkspacePushNotifications(
   headers: Record<string, string>,
   endpoint: string,
-) {
+): Promise<boolean> {
+  let endpointToDelete = endpoint;
+  let localUnsubscribed = true;
+
+  try {
+    const registration = "serviceWorker" in navigator
+      ? await navigator.serviceWorker.getRegistration("/")
+      : undefined;
+    const subscription = await registration?.pushManager.getSubscription();
+    if (subscription) {
+      endpointToDelete = subscription.endpoint;
+      localUnsubscribed = await subscription.unsubscribe();
+    }
+  } catch (unsubscribeError: unknown) {
+    console.error("Could not unsubscribe this device from workspace push notifications:", unsubscribeError);
+    localUnsubscribed = false;
+  }
+
   const response = await fetch("/api/team/push-subscriptions", {
     method: "DELETE",
     headers: { "Content-Type": "application/json", ...headers },
-    body: JSON.stringify({ endpoint }),
+    body: JSON.stringify({ endpoint: endpointToDelete }),
   });
   const result = await response.json() as { error?: string };
   if (!response.ok) {
     throw new Error(result.error || "Could not disable push notifications.");
   }
+  return localUnsubscribed;
 }

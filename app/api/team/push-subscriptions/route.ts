@@ -63,7 +63,7 @@ export async function GET(request: Request) {
   }
 
   return Response.json({
-    pushAvailable: Boolean(publicKey && process.env.WEB_PUSH_VAPID_PRIVATE_KEY && process.env.WEB_PUSH_VAPID_SUBJECT),
+    pushAvailable: Boolean(publicKey),
     vapidPublicKey: publicKey,
     endpoints: (data ?? []).map((subscription) => subscription.endpoint),
   }, { headers: { "Cache-Control": "no-store" } });

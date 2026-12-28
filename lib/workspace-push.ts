@@ -11,6 +11,8 @@ export type WorkspaceNotification = {
   related_message_id?: string | null;
   related_file_id?: string | null;
   target_url?: string | null;
+  pushTitle?: string;
+  pushBody?: string;
 };
 
 type PushSubscriptionRow = {
@@ -30,8 +32,10 @@ export type WorkspacePushDeliverySummary = {
 };
 
 function getVapidConfiguration() {
-  const publicKey = process.env.WEB_PUSH_VAPID_PUBLIC_KEY?.trim();
-  const privateKey = process.env.WEB_PUSH_VAPID_PRIVATE_KEY?.trim();
+  const publicKey = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY?.trim()
+    || process.env.WEB_PUSH_VAPID_PUBLIC_KEY?.trim();
+  const privateKey = process.env.VAPID_PRIVATE_KEY?.trim()
+    || process.env.WEB_PUSH_VAPID_PRIVATE_KEY?.trim();
   const subject = process.env.WEB_PUSH_VAPID_SUBJECT?.trim();
   if (!publicKey || !privateKey || !subject) return null;
 
@@ -51,6 +55,32 @@ function getVapidConfiguration() {
   return { publicKey, privateKey, subject };
 }
 
+function getWorkspacePushCopy(notification: WorkspaceNotification) {
+  if (notification.pushTitle || notification.pushBody) {
+    return {
+      title: notification.pushTitle?.trim() || notification.title,
+      body: notification.pushBody?.trim() || notification.message,
+    };
+  }
+
+  if (notification.type === "reminder" && notification.title === "Overdue documents") {
+    const match = notification.message.match(
+      /^Your documents for (.+) were due on (.+?)\. Please upload the remaining \d+ document\(s\)\.$/,
+    );
+    if (match) {
+      const deadlineDate = match[2].split(",")[0].replace(/\u00a0/g, " ").trim();
+      return {
+        title: `Overdue: ${match[1]}`,
+        body: `Past deadline (${deadlineDate}) — action needed`,
+      };
+    }
+
+    console.warn("Could not format an overdue workspace push payload; using its stored copy.", notification.id);
+  }
+
+  return { title: notification.title, body: notification.message };
+}
+
 export function getWebPushPublicKey() {
   const vapid = getVapidConfiguration();
   if (!vapid) return null;
@@ -67,6 +97,7 @@ export async function sendWorkspacePushNotifications(
   adminClient: SupabaseClient,
   managerId: string,
   notifications: WorkspaceNotification[],
+  targetEndpoint?: string,
 ): Promise<WorkspacePushDeliverySummary> {
   if (!notifications.length) {
     return {
@@ -90,11 +121,15 @@ export async function sendWorkspacePushNotifications(
   }
 
   const recipientIds = Array.from(new Set(notifications.map((notification) => notification.recipient_id)));
-  const { data: subscriptions, error } = await adminClient
+  let subscriptionQuery = adminClient
     .from("workspace_push_subscriptions")
     .select("id, user_id, endpoint, p256dh, auth")
     .eq("manager_id", managerId)
     .in("user_id", recipientIds);
+  if (targetEndpoint) {
+    subscriptionQuery = subscriptionQuery.eq("endpoint", targetEndpoint);
+  }
+  const { data: subscriptions, error } = await subscriptionQuery;
   if (error) {
     console.error("Could not load workspace push subscriptions:", error);
     return {
@@ -134,6 +169,7 @@ export async function sendWorkspacePushNotifications(
         endpoint: subscription.endpoint,
         keys: { p256dh: subscription.p256dh, auth: subscription.auth },
       };
+      const pushCopy = getWorkspacePushCopy(notification);
       const targetId = notification.related_message_id ?? notification.related_file_id;
       const targetParam = notification.related_message_id
         ? "messageId"
@@ -161,8 +197,8 @@ export async function sendWorkspacePushNotifications(
       const tag = createHash("sha256").update(notification.id).digest("hex").slice(0, 24);
       try {
         await sendNotification(browserSubscription, JSON.stringify({
-          title: notification.title,
-          body: notification.message,
+          title: pushCopy.title,
+          body: pushCopy.body,
           url: targetUrl,
           tag,
         }), { TTL: 60 * 60 * 24 * 28, urgency: "high", timeout: 10_000 });

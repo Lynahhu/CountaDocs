@@ -275,6 +275,34 @@ export async function POST(request: Request) {
     notifications = data ?? [];
   }
 
-  const pushDelivery = await sendWorkspacePushNotifications(adminClient, managerId, notifications);
+  const pushNotifications = notifications.map((notification) => {
+    if (requestIsOverdue && linkedRequest?.deadline_at) {
+      const deadlineDate = new Intl.DateTimeFormat("en-GB", {
+        day: "numeric",
+        month: "short",
+        year: "numeric",
+        timeZone: "UTC",
+      }).format(new Date(linkedRequest.deadline_at));
+      return {
+        ...notification,
+        pushTitle: `Overdue: ${linkedRequest.label}`,
+        pushBody: `Past deadline (${deadlineDate}) — action needed`,
+      };
+    }
+
+    if (linkedRequest && type === "reminder") {
+      const remainingDocuments = Math.max(linkedRequest.required_document_count - uploadedCount, 0);
+      return {
+        ...notification,
+        pushTitle: "Document reminder",
+        pushBody: `${linkedRequest.label} — ${remainingDocuments} ${remainingDocuments === 1 ? "document" : "documents"} left`,
+      };
+    }
+
+    return type === "reminder"
+      ? { ...notification, pushTitle: "Document reminder" }
+      : notification;
+  });
+  const pushDelivery = await sendWorkspacePushNotifications(adminClient, managerId, pushNotifications);
   return Response.json({ data: { sentCount: notifications.length, pushDelivery } }, { status: 201 });
 }

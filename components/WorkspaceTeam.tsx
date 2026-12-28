@@ -253,10 +253,23 @@ function formatTime(value: string, locale: Locale) {
 }
 
 async function playWorkspaceAudio(source: string, soundLabel: string) {
+  const audio = new Audio(source);
+  let finishPlayback = () => {};
+  const playbackFinished = new Promise<void>((resolve) => {
+    finishPlayback = () => {
+      audio.removeEventListener("ended", finishPlayback);
+      audio.removeEventListener("error", finishPlayback);
+      resolve();
+    };
+    audio.addEventListener("ended", finishPlayback);
+    audio.addEventListener("error", finishPlayback);
+  });
   try {
-    const audio = new Audio(source);
     await audio.play();
+    await playbackFinished;
   } catch (audioError: unknown) {
+    finishPlayback();
+    audio.pause();
     console.warn(`The browser blocked the ${soundLabel}:`, audioError);
   }
 }
@@ -396,6 +409,7 @@ export default function WorkspaceTeam({
   });
   const [pushAvailable, setPushAvailable] = useState(false);
   const [pushEnabled, setPushEnabled] = useState(false);
+  const [pushPermission, setPushPermission] = useState<NotificationPermission | "unsupported">("default");
   const [pushPublicKey, setPushPublicKey] = useState("");
   const [pushEndpoint, setPushEndpoint] = useState("");
   const [pushBusy, setPushBusy] = useState(false);
@@ -403,6 +417,7 @@ export default function WorkspaceTeam({
   const settingsVisible = role === "manager" ? settingsOpen : accountantView === "settings";
   const seenNotificationIdsRef = useRef(new Set<string>());
   const notificationHistoryInitializedRef = useRef(false);
+  const notificationSoundQueueRef = useRef<Promise<void>>(Promise.resolve());
   const pendingMessagesRef = useRef(new Map<string, TeamMessage>());
   const recentlySavedMessagesRef = useRef(new Map<string, TeamMessage>());
   const loadSeqRef = useRef(0);
@@ -963,41 +978,46 @@ export default function WorkspaceTeam({
     if (!soundEnabled || incomingNotifications.length === 0) return;
 
     const hasOverdueNotification = incomingNotifications.some(isOverdueWorkspaceNotification);
-    const hasStandardNotification = incomingNotifications.some(
-      (notification) => !isOverdueWorkspaceNotification(notification),
+    const source = hasOverdueNotification
+      ? "/sounds/overdue.mp3"
+      : customSound || "/sounds/notification.mp3";
+    const soundLabel = hasOverdueNotification
+      ? "overdue notification sound"
+      : "workspace notification sound";
+    notificationSoundQueueRef.current = notificationSoundQueueRef.current.then(
+      () => playWorkspaceAudio(source, soundLabel),
     );
-    void (async () => {
-      if (hasOverdueNotification) {
-        await playWorkspaceAudio("/sounds/overdue.mp3", "overdue notification sound");
-      }
-      if (!hasStandardNotification) return;
-      if (customSound) {
-        await playWorkspaceAudio(customSound, "workspace notification sound");
-      } else {
-        await playWorkspaceAudio("/sounds/notification.mp3", "workspace notification sound");
-      }
-    })();
   }, [customSound, loading, notifications, soundEnabled]);
 
   useEffect(() => {
     if (!settingsVisible || !team?.joined || !team.workspace?.id || !accessToken) return;
     let active = true;
-    void loadWorkspacePushStatus(workspaceHeaders).then((status) => {
-      if (!active) return;
-      setPushEnabled(status.enabled);
-      setPushAvailable(status.pushAvailable);
-      setPushPublicKey(status.vapidPublicKey);
-      setPushEndpoint(status.endpoint);
-      if (status.endpoint && !status.permissionGranted) {
-        setPushError(t("Notifications are blocked in browser settings. Allow them for this site to receive push alerts."));
-      } else {
+    const refreshPushStatus = async () => {
+      try {
+        const status = await loadWorkspacePushStatus(workspaceHeaders);
+        if (!active) return;
+        setPushEnabled(status.enabled);
+        setPushAvailable(status.pushAvailable);
+        setPushPermission(status.permission);
+        setPushPublicKey(status.vapidPublicKey);
+        setPushEndpoint(status.endpoint);
         setPushError("");
+      } catch (settingsError: unknown) {
+        if (active) {
+          setPushError(settingsError instanceof Error ? settingsError.message : "Could not load push notification settings.");
+        }
       }
-    }).catch((settingsError: unknown) => {
-      if (active) setPushError(settingsError instanceof Error ? settingsError.message : "Could not load push notification settings.");
-    });
+    };
+    const refreshWhenVisible = () => {
+      if (document.visibilityState === "visible") void refreshPushStatus();
+    };
+    void refreshPushStatus();
+    window.addEventListener("focus", refreshWhenVisible);
+    document.addEventListener("visibilitychange", refreshWhenVisible);
     return () => {
       active = false;
+      window.removeEventListener("focus", refreshWhenVisible);
+      document.removeEventListener("visibilitychange", refreshWhenVisible);
     };
   }, [accessToken, settingsVisible, t, team?.joined, team?.workspace?.id, workspaceHeaders]);
 
@@ -1642,6 +1662,7 @@ export default function WorkspaceTeam({
     try {
       const endpoint = await enableWorkspacePushNotifications(workspaceHeaders, pushPublicKey);
       setPushEnabled(true);
+      setPushPermission(Notification.permission);
       setPushEndpoint(endpoint);
     } catch (pushActionError: unknown) {
       setPushError(pushActionError instanceof Error ? pushActionError.message : "Could not enable push notifications.");
@@ -1655,9 +1676,13 @@ export default function WorkspaceTeam({
     setPushBusy(true);
     setPushError("");
     try {
-      await disableWorkspacePushNotifications(workspaceHeaders, pushEndpoint);
-      setPushEnabled(false);
-      setPushEndpoint("");
+      const localUnsubscribed = await disableWorkspacePushNotifications(workspaceHeaders, pushEndpoint);
+      setPushEnabled(!localUnsubscribed);
+      if (localUnsubscribed) {
+        setPushEndpoint("");
+      } else {
+        setPushError("Push alerts were removed from this workspace, but this device could not unsubscribe. Try disabling again.");
+      }
     } catch (pushActionError: unknown) {
       setPushError(pushActionError instanceof Error ? pushActionError.message : "Could not disable push notifications.");
     } finally {
@@ -1901,6 +1926,18 @@ export default function WorkspaceTeam({
     && "Notification" in window
     && "PushManager" in window
     && "serviceWorker" in navigator;
+  const pushAlertsEnabled = pushEnabled && pushPermission === "granted" && Boolean(pushEndpoint);
+  const pushControlDisabled = pushBusy
+    || !browserPushSupported
+    || !pushAvailable
+    || pushPermission === "denied";
+  const pushHelperText = pushPermission === "denied"
+    ? "Blocked in browser settings — allow notifications for this site to enable."
+    : !browserPushSupported
+      ? "This browser does not support background push."
+      : !pushAvailable
+        ? "Push service is not configured."
+        : "Enable alerts on each device. They can arrive with the site closed when browser and system notifications are allowed.";
 
   if (loading) {
     return <section aria-busy="true" className="team-workspace"><p role="status">{t("Loading workspace…")}</p></section>;
@@ -2150,22 +2187,16 @@ export default function WorkspaceTeam({
                     <div className="team-setting-option team-setting-push">
                       <span>
                         <strong>{t("Push alerts")}</strong>
-                        <small>{t("Enable alerts on each device. They can arrive with the site closed when browser and system notifications are allowed.")}</small>
+                        <small>{t(pushHelperText)}</small>
                       </span>
-                      {pushAvailable && browserPushSupported ? (
-                        <button
-                          className="secondary-button"
-                          disabled={pushBusy}
-                          onClick={() => void (pushEnabled ? disablePushNotifications() : enablePushNotifications())}
-                          type="button"
-                        >
-                          {t(pushBusy ? "Saving…" : pushEnabled ? "Disable on this device" : "Enable on this device")}
-                        </button>
-                      ) : (
-                        <span className="team-muted">
-                          {t(browserPushSupported ? "Push service is not configured." : "This browser does not support background push.")}
-                        </span>
-                      )}
+                      <button
+                        className="secondary-button"
+                        disabled={pushControlDisabled}
+                        onClick={() => void (pushAlertsEnabled ? disablePushNotifications() : enablePushNotifications())}
+                        type="button"
+                      >
+                        {t(pushBusy ? "Saving…" : pushAlertsEnabled ? "Disable on this device" : "Enable on this device")}
+                      </button>
                     </div>
                     {pushError && <p className="team-error" role="alert">{t(pushError)}</p>}
                   </div>
@@ -2226,22 +2257,16 @@ export default function WorkspaceTeam({
                 <div className="team-setting-option team-setting-push">
                   <span>
                     <strong>{t("Push alerts")}</strong>
-                    <small>{t("Enable alerts on each device. They can arrive with the site closed when browser and system notifications are allowed.")}</small>
+                    <small>{t(pushHelperText)}</small>
                   </span>
-                  {pushAvailable && browserPushSupported ? (
-                    <button
-                      className="secondary-button"
-                      disabled={pushBusy}
-                      onClick={() => void (pushEnabled ? disablePushNotifications() : enablePushNotifications())}
-                      type="button"
-                    >
-                      {t(pushBusy ? "Saving…" : pushEnabled ? "Disable on this device" : "Enable on this device")}
-                    </button>
-                  ) : (
-                    <span className="team-muted">
-                      {t(browserPushSupported ? "Push service is not configured." : "This browser does not support background push.")}
-                    </span>
-                  )}
+                  <button
+                    className="secondary-button"
+                    disabled={pushControlDisabled}
+                    onClick={() => void (pushAlertsEnabled ? disablePushNotifications() : enablePushNotifications())}
+                    type="button"
+                  >
+                    {t(pushBusy ? "Saving…" : pushAlertsEnabled ? "Disable on this device" : "Enable on this device")}
+                  </button>
                 </div>
                 {pushError && <p className="team-error" role="alert">{t(pushError)}</p>}
               </div>

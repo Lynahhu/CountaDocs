@@ -268,9 +268,7 @@ export async function POST(request: Request) {
     .single();
   if (error) return databaseErrorResponse("create", error);
 
-  const dueText = deadlineAt
-    ? ` (due ${new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short", hourCycle: "h23" }).format(new Date(deadlineAt))})`
-    : "";
+  const remainingDocuments = data.required_document_count;
   const { data: createdNotifs, error: createdNotifError } = await adminClient
     .from("workspace_notifications")
     .insert({
@@ -278,8 +276,8 @@ export async function POST(request: Request) {
       recipient_id: accountantId,
       sender_id: user.id,
       type: "reminder",
-      title: "New document request",
-      message: `Requested ${typeResult.data.label}${dueText}.`,
+      title: "Document reminder",
+      message: `${data.label} — ${remainingDocuments} ${remainingDocuments === 1 ? "document" : "documents"} left`,
     })
     .select("id, recipient_id, title, message, related_message_id, related_file_id, type");
   if (createdNotifError) {
