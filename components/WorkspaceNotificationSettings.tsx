@@ -144,6 +144,7 @@ export default function WorkspaceNotificationSettings({
         setError(statusError);
       } catch (statusError: unknown) {
         if (active) {
+          setPushStatusResolved(true);
           setError(
             statusError instanceof DOMException && statusError.name === "TimeoutError"
               ? "Could not check push alerts. Please try again."
@@ -277,10 +278,8 @@ export default function WorkspaceNotificationSettings({
   const pushAlertsEnabled = pushEnabled && pushPermission !== "denied";
   const pushSettingsContextMissing = !accessToken || !workspaceId;
   const pushControlDisabled = pushSettingsContextMissing
-    || !pushStatusResolved
     || pushBusy
     || !browserPushSupported
-    || (!pushAvailable && !pushAlertsEnabled)
     || pushPermission === "denied";
 
   return (
@@ -365,6 +364,9 @@ export default function WorkspaceNotificationSettings({
               <small>{t("Receive reminders and overdue alerts on this device.")}</small>
               {pushPermission === "denied" && (
                 <small>{t("Blocked in browser settings. Allow notifications to enable.")}</small>
+              )}
+              {pushStatusResolved && !pushAvailable && (
+                <small>{t("Background push is not configured on the server.")}</small>
               )}
             </span>
             <input

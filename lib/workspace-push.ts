@@ -136,8 +136,13 @@ export async function sendWorkspacePushNotifications(
   }
 
   const managerSubmissionTitles = new Set(["Document submitted", "Document uploaded", "Request complete"]);
-  const notificationsForRecipients = notifications.filter((notification) =>
+  const isAccountantTargetedNotification = (notification: WorkspaceNotification) =>
     notification.recipient_id !== managerId
+    || notification.type === "nudge"
+    || notification.type === "reminder"
+    || notification.type === "update";
+  const notificationsForRecipients = notifications.filter((notification) =>
+    isAccountantTargetedNotification(notification)
     || (
       (
         (notification.type === "file" && managerSubmissionTitles.has(notification.title))
@@ -148,9 +153,9 @@ export async function sendWorkspacePushNotifications(
     ),
   );
   const membershipCheckIds = Array.from(new Set(notificationsForRecipients.flatMap((notification) =>
-    notification.recipient_id === managerId
-      ? notification.sender_id ? [notification.sender_id] : []
-      : [notification.recipient_id],
+    isAccountantTargetedNotification(notification)
+      ? [notification.recipient_id]
+      : notification.sender_id ? [notification.sender_id] : [],
   )));
   if (!membershipCheckIds.length) {
     console.warn("Workspace Web Push notifications have no routeable recipient user_id:", {
@@ -197,7 +202,7 @@ export async function sendWorkspacePushNotifications(
     });
   }
   const notificationsForManager = notificationsForRecipients.filter((notification) =>
-    notification.recipient_id === managerId,
+    !isAccountantTargetedNotification(notification),
   );
   let managerPushEnabled = notificationsForManager.length === 0;
   let managerPreferenceMissing = false;
@@ -220,7 +225,7 @@ export async function sendWorkspacePushNotifications(
       };
     }
     managerPreferenceMissing = !managerPreference;
-    managerPushEnabled = managerPreference?.push_enabled === true;
+    managerPushEnabled = managerPreference?.push_enabled !== false;
     if (managerPreferenceMissing) {
       console.warn("Workspace Web Push Manager recipient user_id was not found:", {
         managerId,
@@ -230,7 +235,7 @@ export async function sendWorkspacePushNotifications(
   }
   const disabledRecipientIds = Array.from(new Set(notificationsForRecipients
     .filter((notification) =>
-      notification.recipient_id !== managerId
+      isAccountantTargetedNotification(notification)
       && memberByUserId.has(notification.recipient_id)
       && memberByUserId.get(notification.recipient_id)?.push_enabled === false,
     )
@@ -243,11 +248,11 @@ export async function sendWorkspacePushNotifications(
     });
   }
   const routedNotifications = notificationsForRecipients.filter((notification) =>
-    notification.recipient_id === managerId
+    !isAccountantTargetedNotification(notification)
       ? managerPushEnabled
         && typeof notification.sender_id === "string"
         && accountantUserIds.has(notification.sender_id)
-      : memberByUserId.get(notification.recipient_id)?.push_enabled === true,
+      : memberByUserId.get(notification.recipient_id)?.push_enabled !== false,
   );
   const recipientIds = Array.from(new Set(routedNotifications.map((notification) => notification.recipient_id)));
   if (!recipientIds.length) {
@@ -339,10 +344,10 @@ export async function sendWorkspacePushNotifications(
       if (notification.type === "nudge" || notification.type === "reminder") {
         url.set("view", "documents");
       }
-      let targetUrl = notification.recipient_id === managerId
+      let targetUrl = !isAccountantTargetedNotification(notification)
         ? notification.type === "file" ? "/?view=documents" : "/?view=messages"
         : `/accountant?${url.toString()}`;
-      if (notification.recipient_id !== managerId && notification.target_url && notification.target_url.startsWith("/accountant?")) {
+      if (isAccountantTargetedNotification(notification) && notification.target_url && notification.target_url.startsWith("/accountant?")) {
         try {
           const parsedTarget = new URL(notification.target_url, "https://workspace.invalid");
           if (

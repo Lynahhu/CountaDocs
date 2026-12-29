@@ -278,7 +278,7 @@ export async function POST(request: Request) {
     is_read: false,
     ...(includeTargetUrl ? { target_url: targetUrl } : {}),
   }));
-  const notificationFields = "id, recipient_id, title, message, type";
+  const notificationFields = "id, recipient_id, sender_id, title, message, type";
   const { data, error } = await adminClient
     .from("workspace_notifications")
     .insert(notificationRows(true))
