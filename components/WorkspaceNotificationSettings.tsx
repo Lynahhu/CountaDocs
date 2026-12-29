@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 import { useLocale } from "@/lib/locale";
 import { translate } from "@/lib/translations";
@@ -9,6 +9,7 @@ import { getWorkspaceSoundPreferenceKey } from "@/lib/workspace-notifications";
 import {
   disableWorkspacePushNotifications,
   enableWorkspacePushNotifications,
+  isBrowserPushSupported,
   loadWorkspacePushStatus,
 } from "@/lib/workspace-push-client";
 
@@ -47,6 +48,7 @@ export default function WorkspaceNotificationSettings({
   const [pushStatusResolved, setPushStatusResolved] = useState(false);
   const [pushBusy, setPushBusy] = useState(false);
   const [error, setError] = useState("");
+  const autoEnableAttempted = useRef(new Set<string>());
   const headers = useMemo(() => {
     const workspaceHeaders: Record<string, string> = {};
     if (accessToken) workspaceHeaders.Authorization = `Bearer ${accessToken}`;
@@ -66,7 +68,46 @@ export default function WorkspaceNotificationSettings({
       if (statusRequestInFlight) return;
       statusRequestInFlight = true;
       try {
-        const status = await loadWorkspacePushStatus(headers);
+        let status = await loadWorkspacePushStatus(headers);
+        if (!active) return;
+        let statusError = "";
+        const preferenceKey = `countadocs-push-opt-in:${role}:${workspaceId}`;
+        let explicitlyDismissed = false;
+        try {
+          explicitlyDismissed = window.localStorage.getItem(preferenceKey) === "dismissed";
+        } catch (storageError: unknown) {
+          console.warn("Could not read the workspace push preference:", storageError);
+          explicitlyDismissed = true;
+        }
+        const autoEnableKey = `${role}:${workspaceId}`;
+        if (
+          role === "accountant"
+          && !status.enabled
+          && status.pushAvailable
+          && status.vapidPublicKey
+          && status.permission === "granted"
+          && isBrowserPushSupported()
+          && !explicitlyDismissed
+          && !autoEnableAttempted.current.has(autoEnableKey)
+        ) {
+          autoEnableAttempted.current.add(autoEnableKey);
+          setPushBusy(true);
+          try {
+            const endpoint = await enableWorkspacePushNotifications(headers, status.vapidPublicKey);
+            status = { ...status, enabled: true, endpoint, permission: Notification.permission };
+            try {
+              window.localStorage.setItem(preferenceKey, "enabled");
+            } catch (storageError: unknown) {
+              console.warn("Could not save the workspace push preference:", storageError);
+            }
+          } catch (enableError: unknown) {
+            statusError = enableError instanceof Error
+              ? enableError.message
+              : "Could not enable push notifications.";
+          } finally {
+            if (active) setPushBusy(false);
+          }
+        }
         if (!active) return;
         setPushEnabled(status.enabled);
         setPushAvailable(status.pushAvailable);
@@ -74,7 +115,7 @@ export default function WorkspaceNotificationSettings({
         setPushPublicKey(status.vapidPublicKey);
         setPushEndpoint(status.endpoint);
         setPushStatusResolved(true);
-        setError("");
+        setError(statusError);
       } catch (statusError: unknown) {
         if (active) {
           setError(
@@ -105,7 +146,7 @@ export default function WorkspaceNotificationSettings({
       window.removeEventListener("focus", refreshWhenVisible);
       document.removeEventListener("visibilitychange", refreshWhenVisible);
     };
-  }, [accessToken, headers, workspaceId]);
+  }, [accessToken, headers, role, workspaceId]);
 
   async function enablePushNotifications() {
     if (pushBusy) return;
@@ -116,6 +157,11 @@ export default function WorkspaceNotificationSettings({
       setPushEnabled(true);
       setPushPermission(Notification.permission);
       setPushEndpoint(endpoint);
+      try {
+        window.localStorage.setItem(`countadocs-push-opt-in:${role}:${workspaceId}`, "enabled");
+      } catch (storageError: unknown) {
+        console.warn("Could not save the workspace push preference:", storageError);
+      }
     } catch (pushError: unknown) {
       setError(pushError instanceof Error ? pushError.message : "Could not enable push notifications.");
     } finally {
@@ -132,6 +178,11 @@ export default function WorkspaceNotificationSettings({
       setPushEnabled(!localUnsubscribed);
       if (localUnsubscribed) {
         setPushEndpoint("");
+        try {
+          window.localStorage.setItem(`countadocs-push-opt-in:${role}:${workspaceId}`, "dismissed");
+        } catch (storageError: unknown) {
+          console.warn("Could not save the workspace push preference:", storageError);
+        }
       } else {
         setError("Push alerts were removed from this workspace, but this device could not unsubscribe. Try disabling again.");
       }
@@ -182,11 +233,13 @@ export default function WorkspaceNotificationSettings({
     ? "Sign in and select a workspace to manage Push alerts."
     : pushPermission === "denied"
       ? "Blocked in browser settings — allow notifications for this site to enable."
-      : !browserPushSupported
-        ? "This browser does not support background push."
-        : pushStatusResolved && !pushAvailable
-          ? "Push service is not configured."
-          : "Enable alerts on each device. They can arrive with the site closed when browser and system notifications are allowed.";
+      : pushStatusResolved && pushPermission === "default"
+        ? "Turn on to allow notifications for this browser."
+        : !browserPushSupported
+          ? "This browser does not support background push."
+          : pushStatusResolved && !pushAvailable
+            ? "Push service is not configured."
+            : "Enable alerts on each device. They can arrive with the site closed when browser and system notifications are allowed.";
 
   return (
     <section
