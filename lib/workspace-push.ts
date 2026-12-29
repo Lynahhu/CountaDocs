@@ -303,6 +303,15 @@ export async function sendWorkspacePushNotifications(
     userSubscriptions.push(subscription);
     subscriptionsByUser.set(subscription.user_id, userSubscriptions);
   }
+  console.log("[PUSH DEBUG] subscriptions lookup", {
+    managerId,
+    recipientIds,
+    totalSubscriptionsFound: (subscriptions ?? []).length,
+    subscriptionsPerUser: recipientIds.map((id) => ({
+      userId: id,
+      count: (subscriptionsByUser.get(id) ?? []).length,
+    })),
+  });
   const recipientsWithoutSubscription = recipientIds.filter((recipientId) =>
     !subscriptionsByUser.has(recipientId),
   ).length;
@@ -362,6 +371,13 @@ export async function sendWorkspacePushNotifications(
           url: targetUrl,
           tag,
         }), { TTL: 60 * 60 * 24 * 28, urgency: "high", timeout: 10_000 });
+        console.log("[PUSH DEBUG] sendNotification OK", {
+          managerId,
+          recipientId: notification.recipient_id,
+          notificationId: notification.id,
+          endpointOrigin: getPushEndpointOrigin(subscription.endpoint),
+          statusCode: pushResult.statusCode,
+        });
         console.info("Workspace Web Push provider accepted notification:", {
           managerId,
           recipientId: notification.recipient_id,
@@ -393,6 +409,15 @@ export async function sendWorkspacePushNotifications(
           });
           return false;
         }
+        console.log("[PUSH DEBUG] sendNotification ERROR", {
+          managerId,
+          recipientId: notification.recipient_id,
+          notificationId: notification.id,
+          endpointOrigin: getPushEndpointOrigin(subscription.endpoint),
+          statusCode,
+          message,
+          responseBody,
+        });
         console.error("Workspace Web Push delivery failed:", {
           managerId,
           recipientId: notification.recipient_id,
