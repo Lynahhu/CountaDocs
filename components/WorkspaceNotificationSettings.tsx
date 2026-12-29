@@ -51,6 +51,8 @@ export default function WorkspaceNotificationSettings({
   const [pushBusy, setPushBusy] = useState(false);
   const [error, setError] = useState("");
   const autoEnableAttempted = useRef(new Set<string>());
+  const pushActionInFlight = useRef(false);
+  const pushStatusRevision = useRef(0);
   const headers = useMemo(() => {
     const workspaceHeaders: Record<string, string> = {};
     if (accessToken) workspaceHeaders.Authorization = `Bearer ${accessToken}`;
@@ -67,11 +69,12 @@ export default function WorkspaceNotificationSettings({
     let statusRequestInFlight = false;
     let focusRefreshTimer: number | null = null;
     const refreshPushStatus = async () => {
-      if (statusRequestInFlight) return;
+      if (statusRequestInFlight || pushActionInFlight.current) return;
       statusRequestInFlight = true;
+      const revision = pushStatusRevision.current;
       try {
         let status = await loadWorkspacePushStatus(headers);
-        if (!active) return;
+        if (!active || revision !== pushStatusRevision.current || pushActionInFlight.current) return;
         let statusError = "";
         const preferenceKey = `countadocs-push-opt-in:${role}:${workspaceId}`;
         let explicitlyDismissed = false;
@@ -81,16 +84,35 @@ export default function WorkspaceNotificationSettings({
           console.warn("Could not read the workspace push preference:", storageError);
           explicitlyDismissed = true;
         }
-        if (explicitlyDismissed && status.pushEnabled) {
-          try {
-            await setWorkspacePushPreference(headers, false);
-            status = { ...status, pushEnabled: false, enabled: false };
-          } catch (preferenceError: unknown) {
-            statusError = preferenceError instanceof Error
-              ? preferenceError.message
-              : "Could not save the Push alerts preference.";
+        if (explicitlyDismissed) {
+          if (status.pushEnabled) {
+            pushActionInFlight.current = true;
+            setPushBusy(true);
+            try {
+              await setWorkspacePushPreference(headers, false);
+              status = { ...status, pushEnabled: false, enabled: false };
+              try {
+                window.localStorage.setItem(preferenceKey, "disabled");
+              } catch (storageError: unknown) {
+                console.warn("Could not migrate the workspace push preference:", storageError);
+              }
+            } catch (preferenceError: unknown) {
+              statusError = preferenceError instanceof Error
+                ? preferenceError.message
+                : "Could not save the Push alerts preference.";
+            } finally {
+              pushActionInFlight.current = false;
+              if (active) setPushBusy(false);
+            }
+          } else {
+            try {
+              window.localStorage.setItem(preferenceKey, "disabled");
+            } catch (storageError: unknown) {
+              console.warn("Could not migrate the workspace push preference:", storageError);
+            }
           }
         }
+        if (!active || revision !== pushStatusRevision.current) return;
         const autoEnableKey = `${role}:${workspaceId}`;
         if (
           status.pushEnabled
@@ -103,6 +125,7 @@ export default function WorkspaceNotificationSettings({
           && !autoEnableAttempted.current.has(autoEnableKey)
         ) {
           autoEnableAttempted.current.add(autoEnableKey);
+          pushActionInFlight.current = true;
           setPushBusy(true);
           try {
             const endpoint = await enableWorkspacePushNotifications(
@@ -127,10 +150,11 @@ export default function WorkspaceNotificationSettings({
               ? enableError.message
               : "Could not enable push notifications.";
           } finally {
+            pushActionInFlight.current = false;
             if (active) setPushBusy(false);
           }
         }
-        if (!active) return;
+        if (!active || revision !== pushStatusRevision.current) return;
         setPushEnabled(status.enabled);
         setPushAvailable(status.pushAvailable);
         setPushPermission(status.permission);
@@ -172,7 +196,9 @@ export default function WorkspaceNotificationSettings({
   }, [accessToken, headers, role, workspaceId]);
 
   async function enablePushNotifications() {
-    if (pushBusy) return;
+    if (pushActionInFlight.current) return;
+    pushActionInFlight.current = true;
+    pushStatusRevision.current += 1;
     setPushBusy(true);
     setError("");
     try {
@@ -194,12 +220,15 @@ export default function WorkspaceNotificationSettings({
     } catch (pushError: unknown) {
       setError(pushError instanceof Error ? pushError.message : "Could not enable push notifications.");
     } finally {
+      pushActionInFlight.current = false;
       setPushBusy(false);
     }
   }
 
   async function disablePushNotifications() {
-    if (pushBusy) return;
+    if (pushActionInFlight.current) return;
+    pushActionInFlight.current = true;
+    const revision = ++pushStatusRevision.current;
     setPushBusy(true);
     setError("");
     try {
@@ -208,7 +237,7 @@ export default function WorkspaceNotificationSettings({
       setPushEndpoint("");
       setPushSubscriptionKnown(false);
       try {
-        window.localStorage.setItem(`countadocs-push-opt-in:${role}:${workspaceId}`, "dismissed");
+        window.localStorage.setItem(`countadocs-push-opt-in:${role}:${workspaceId}`, "disabled");
       } catch (storageError: unknown) {
         console.warn("Could not save the workspace push preference:", storageError);
       }
@@ -219,6 +248,7 @@ export default function WorkspaceNotificationSettings({
       setError(pushError instanceof Error ? pushError.message : "Could not disable push notifications.");
       try {
         const status = await loadWorkspacePushStatus(headers);
+        if (revision !== pushStatusRevision.current) return;
         setPushEnabled(status.enabled);
         setPushPermission(status.permission);
         setPushEndpoint(status.endpoint);
@@ -230,6 +260,7 @@ export default function WorkspaceNotificationSettings({
         console.error("Could not refresh Push alerts after a disable failure:", statusError);
       }
     } finally {
+      pushActionInFlight.current = false;
       setPushBusy(false);
     }
   }

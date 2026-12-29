@@ -114,7 +114,7 @@ export default function WorkspaceNotificationPrompt({
     };
   }, [getAccessToken, requiresIosInstall, role, workspaceId]);
 
-  function recordPreference(value: "enabled" | "dismissed") {
+  function recordPreference(value: "enabled" | "disabled") {
     saveNotificationPreference(`countadocs-push-opt-in:${role}:${workspaceId}`, value);
     setOpen(false);
   }
@@ -133,7 +133,7 @@ export default function WorkspaceNotificationPrompt({
           "x-workspace-role": role,
         }, false);
       }
-      recordPreference("dismissed");
+      recordPreference("disabled");
     } catch (dismissError: unknown) {
       setError(dismissError instanceof Error ? dismissError.message : "Could not save the Push alerts preference.");
     } finally {
