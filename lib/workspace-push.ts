@@ -38,6 +38,8 @@ export type WorkspacePushDeliverySummary = {
   sent: number;
   failed: number;
   recipientsWithoutSubscription: number;
+  recipientsPushDisabled: number;
+  recipientsWithoutWorkspaceMembership: number;
 };
 
 function getVapidConfiguration() {
@@ -115,6 +117,8 @@ export async function sendWorkspacePushNotifications(
       sent: 0,
       failed: 0,
       recipientsWithoutSubscription: 0,
+      recipientsPushDisabled: 0,
+      recipientsWithoutWorkspaceMembership: 0,
     };
   }
   const vapid = getVapidConfiguration();
@@ -126,6 +130,8 @@ export async function sendWorkspacePushNotifications(
       sent: 0,
       failed: 0,
       recipientsWithoutSubscription: 0,
+      recipientsPushDisabled: 0,
+      recipientsWithoutWorkspaceMembership: 0,
     };
   }
 
@@ -145,17 +151,24 @@ export async function sendWorkspacePushNotifications(
       : [notification.recipient_id],
   )));
   if (!membershipCheckIds.length) {
+    console.warn("Workspace Web Push notifications have no routeable recipient user_id:", {
+      managerId,
+      notificationIds: notificationsForRecipients.map((notification) => notification.id),
+      recipientIds: notificationsForRecipients.map((notification) => notification.recipient_id),
+    });
     return {
       status: "no_subscriptions",
       attempted: 0,
       sent: 0,
       failed: 0,
       recipientsWithoutSubscription: 0,
+      recipientsPushDisabled: 0,
+      recipientsWithoutWorkspaceMembership: 0,
     };
   }
   const { data: accountantMembers, error: membershipError } = await adminClient
     .from("workspace_members")
-    .select("user_id")
+    .select("user_id, push_enabled")
     .eq("manager_id", managerId)
     .eq("role", "accountant")
     .in("user_id", membershipCheckIds);
@@ -167,13 +180,72 @@ export async function sendWorkspacePushNotifications(
       sent: 0,
       failed: membershipCheckIds.length,
       recipientsWithoutSubscription: 0,
+      recipientsPushDisabled: 0,
+      recipientsWithoutWorkspaceMembership: 0,
     };
   }
-  const accountantUserIds = new Set((accountantMembers ?? []).map((member) => member.user_id));
+  const memberByUserId = new Map((accountantMembers ?? []).map((member) => [member.user_id, member]));
+  const accountantUserIds = new Set(memberByUserId.keys());
+  const missingMemberIds = membershipCheckIds.filter((userId) => !accountantUserIds.has(userId));
+  if (missingMemberIds.length > 0) {
+    console.warn("Workspace Web Push recipient user_id values do not match workspace_members:", {
+      managerId,
+      missingUserIds: missingMemberIds,
+      notificationIds: notificationsForRecipients.map((notification) => notification.id),
+    });
+  }
+  const notificationsForManager = notificationsForRecipients.filter((notification) =>
+    notification.recipient_id === managerId,
+  );
+  let managerPushEnabled = notificationsForManager.length === 0;
+  let managerPreferenceMissing = false;
+  if (notificationsForManager.length > 0) {
+    const { data: managerPreference, error: managerPreferenceError } = await adminClient
+      .from("managers")
+      .select("push_enabled")
+      .eq("user_id", managerId)
+      .maybeSingle();
+    if (managerPreferenceError) {
+      console.error("Could not verify the Manager's workspace push preference:", managerPreferenceError);
+      return {
+        status: "failed",
+        attempted: 0,
+        sent: 0,
+        failed: notificationsForManager.length,
+        recipientsWithoutSubscription: 0,
+        recipientsPushDisabled: 0,
+        recipientsWithoutWorkspaceMembership: missingMemberIds.length,
+      };
+    }
+    managerPreferenceMissing = !managerPreference;
+    managerPushEnabled = managerPreference?.push_enabled === true;
+    if (managerPreferenceMissing) {
+      console.warn("Workspace Web Push Manager recipient user_id was not found:", {
+        managerId,
+        notificationIds: notificationsForManager.map((notification) => notification.id),
+      });
+    }
+  }
+  const disabledRecipientIds = Array.from(new Set(notificationsForRecipients
+    .filter((notification) =>
+      notification.recipient_id !== managerId
+      && memberByUserId.has(notification.recipient_id)
+      && memberByUserId.get(notification.recipient_id)?.push_enabled === false,
+    )
+    .map((notification) => notification.recipient_id)
+    .concat(notificationsForManager.length > 0 && !managerPushEnabled && !managerPreferenceMissing ? [managerId] : [])));
+  if (disabledRecipientIds.length > 0) {
+    console.info("Workspace Web Push skipped by saved user preference:", {
+      managerId,
+      recipientIds: disabledRecipientIds,
+    });
+  }
   const routedNotifications = notificationsForRecipients.filter((notification) =>
     notification.recipient_id === managerId
-      ? typeof notification.sender_id === "string" && accountantUserIds.has(notification.sender_id)
-      : accountantUserIds.has(notification.recipient_id),
+      ? managerPushEnabled
+        && typeof notification.sender_id === "string"
+        && accountantUserIds.has(notification.sender_id)
+      : memberByUserId.get(notification.recipient_id)?.push_enabled === true,
   );
   const recipientIds = Array.from(new Set(routedNotifications.map((notification) => notification.recipient_id)));
   if (!recipientIds.length) {
@@ -183,6 +255,8 @@ export async function sendWorkspacePushNotifications(
       sent: 0,
       failed: 0,
       recipientsWithoutSubscription: 0,
+      recipientsPushDisabled: disabledRecipientIds.length,
+      recipientsWithoutWorkspaceMembership: missingMemberIds.length + Number(managerPreferenceMissing),
     };
   }
   let subscriptionQuery = adminClient
@@ -202,6 +276,8 @@ export async function sendWorkspacePushNotifications(
       sent: 0,
       failed: recipientIds.length,
       recipientsWithoutSubscription: 0,
+      recipientsPushDisabled: disabledRecipientIds.length,
+      recipientsWithoutWorkspaceMembership: missingMemberIds.length + Number(managerPreferenceMissing),
     };
   }
 
@@ -215,6 +291,8 @@ export async function sendWorkspacePushNotifications(
       sent: 0,
       failed: recipientIds.length,
       recipientsWithoutSubscription: 0,
+      recipientsPushDisabled: disabledRecipientIds.length,
+      recipientsWithoutWorkspaceMembership: missingMemberIds.length + Number(managerPreferenceMissing),
     };
   }
   const subscriptionsByUser = new Map<string, PushSubscriptionRow[]>();
@@ -274,21 +352,31 @@ export async function sendWorkspacePushNotifications(
           : "workspace";
       const tag = `${tagType}-${notification.id}`;
       try {
-        await sendNotification(browserSubscription, JSON.stringify({
+        const pushResult = await sendNotification(browserSubscription, JSON.stringify({
           title: pushCopy.title,
           body: pushCopy.body,
           url: targetUrl,
           tag,
         }), { TTL: 60 * 60 * 24 * 28, urgency: "high", timeout: 10_000 });
+        console.info("Workspace Web Push provider accepted notification:", {
+          managerId,
+          recipientId: notification.recipient_id,
+          notificationId: notification.id,
+          endpointOrigin: getPushEndpointOrigin(subscription.endpoint),
+          statusCode: pushResult.statusCode,
+        });
         return true;
       } catch (pushError: unknown) {
         const statusCode = pushError instanceof WebPushError ? pushError.statusCode : null;
         const message = pushError instanceof Error ? pushError.message : String(pushError);
+        const responseBody = pushError instanceof WebPushError
+          ? String(pushError.body).slice(0, 500)
+          : null;
         if (pushError instanceof WebPushError && (pushError.statusCode === 404 || pushError.statusCode === 410)) {
           const { error: deleteError } = await adminClient
             .from("workspace_push_subscriptions")
             .delete()
-            .eq("id", subscription.id);
+            .eq("endpoint", subscription.endpoint);
           if (deleteError) console.error("Could not remove an expired workspace push subscription:", deleteError);
           console.error("Workspace Web Push provider rejected an expired subscription:", {
             managerId,
@@ -297,6 +385,7 @@ export async function sendWorkspacePushNotifications(
             endpointOrigin: getPushEndpointOrigin(subscription.endpoint),
             statusCode,
             message,
+            responseBody,
           });
           return false;
         }
@@ -307,6 +396,7 @@ export async function sendWorkspacePushNotifications(
           endpointOrigin: getPushEndpointOrigin(subscription.endpoint),
           statusCode,
           message,
+          responseBody,
         });
         return false;
       }
@@ -317,7 +407,10 @@ export async function sendWorkspacePushNotifications(
   const failed = results.length - sent;
   const status = results.length === 0
     ? "no_subscriptions"
-    : failed === 0 && recipientsWithoutSubscription === 0
+    : failed === 0
+      && recipientsWithoutSubscription === 0
+      && disabledRecipientIds.length === 0
+      && missingMemberIds.length === 0
       ? "delivered"
       : sent > 0
         ? "partial"
@@ -329,5 +422,7 @@ export async function sendWorkspacePushNotifications(
     sent,
     failed,
     recipientsWithoutSubscription,
+    recipientsPushDisabled: disabledRecipientIds.length,
+    recipientsWithoutWorkspaceMembership: missingMemberIds.length + Number(managerPreferenceMissing),
   };
 }

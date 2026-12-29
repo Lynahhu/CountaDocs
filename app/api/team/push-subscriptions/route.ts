@@ -50,6 +50,10 @@ export async function GET(request: Request) {
   if ("response" in authResult) return authResult.response;
 
   const { adminClient, managerId, user, role } = authResult.context;
+  const browserEndpoint = request.headers.get("x-push-endpoint")?.trim() ?? "";
+  if (browserEndpoint && !isAllowedPushEndpoint(browserEndpoint)) {
+    return Response.json({ error: "The browser push endpoint is invalid." }, { status: 400 });
+  }
   const [{ data, error }, publicKey] = await Promise.all([
     adminClient
       .from("workspace_push_subscriptions")
@@ -65,11 +69,27 @@ export async function GET(request: Request) {
     return Response.json({ error: "Could not load push notification settings." }, { status: 500 });
   }
 
+  let endpointKnown = false;
+  if (browserEndpoint) {
+    const { data: matchingSubscription, error: endpointError } = await adminClient
+      .from("workspace_push_subscriptions")
+      .select("id")
+      .eq("endpoint", browserEndpoint)
+      .limit(1)
+      .abortSignal(AbortSignal.timeout(10_000));
+    if (endpointError) {
+      console.error("Could not check whether the browser push endpoint is still registered:", endpointError);
+      return Response.json({ error: "Could not check the browser push subscription." }, { status: 500 });
+    }
+    endpointKnown = Boolean(matchingSubscription?.length);
+  }
+
   let onboardingEligible = false;
+  let pushEnabled = true;
   if (role === "accountant") {
     const { data: membership, error: membershipError } = await adminClient
       .from("workspace_members")
-      .select("push_onboarding_seen_at")
+      .select("push_onboarding_seen_at, push_enabled")
       .eq("manager_id", managerId)
       .eq("user_id", user.id)
       .maybeSingle();
@@ -78,12 +98,26 @@ export async function GET(request: Request) {
       return Response.json({ error: "Could not check the notification prompt status." }, { status: 500 });
     }
     onboardingEligible = membership?.push_onboarding_seen_at === null;
+    pushEnabled = membership?.push_enabled === true;
+  } else {
+    const { data: manager, error: managerError } = await adminClient
+      .from("managers")
+      .select("push_enabled")
+      .eq("user_id", user.id)
+      .maybeSingle();
+    if (managerError) {
+      console.error("Could not check the Manager's workspace push preference:", managerError);
+      return Response.json({ error: "Could not check the Push alerts preference." }, { status: 500 });
+    }
+    pushEnabled = manager?.push_enabled === true;
   }
 
   return Response.json({
     pushAvailable: Boolean(publicKey),
     vapidPublicKey: publicKey,
     endpoints: (data ?? []).map((subscription) => subscription.endpoint),
+    endpointKnown,
+    pushEnabled,
     onboardingEligible,
   }, { headers: { "Cache-Control": "no-store" } });
 }
@@ -93,8 +127,8 @@ export async function PATCH(request: Request) {
   if ("response" in authResult) return authResult.response;
 
   const { adminClient, managerId, role, user } = authResult.context;
-  if (role !== "accountant") {
-    return Response.json({ error: "Only an Accountant can record this prompt." }, { status: 403 });
+  if (role !== "accountant" && role !== "manager") {
+    return Response.json({ error: "A workspace account is required to update this preference." }, { status: 403 });
   }
 
   let payload: unknown;
@@ -103,10 +137,49 @@ export async function PATCH(request: Request) {
   } catch {
     return Response.json({ error: "Request body must be valid JSON." }, { status: 400 });
   }
-  if (!isRecord(payload) || payload.markOnboardingSeen !== true) {
+  if (!isRecord(payload)) {
     return Response.json({ error: "A valid prompt acknowledgement is required." }, { status: 400 });
   }
 
+  if (typeof payload.pushEnabled === "boolean") {
+    let savedPreference: boolean | null = null;
+    let preferenceError: { code?: string; message: string } | null = null;
+    if (role === "accountant") {
+      const result = await adminClient
+        .from("workspace_members")
+        .update({ push_enabled: payload.pushEnabled })
+        .eq("manager_id", managerId)
+        .eq("user_id", user.id)
+        .eq("role", "accountant")
+        .select("push_enabled")
+        .maybeSingle();
+      savedPreference = result.data?.push_enabled ?? null;
+      preferenceError = result.error;
+    } else {
+      const result = await adminClient
+        .from("managers")
+        .update({ push_enabled: payload.pushEnabled })
+        .eq("user_id", user.id)
+        .select("push_enabled")
+        .maybeSingle();
+      savedPreference = result.data?.push_enabled ?? null;
+      preferenceError = result.error;
+    }
+    if (preferenceError || savedPreference !== payload.pushEnabled) {
+      console.error("Could not save the workspace push preference:", preferenceError ?? {
+        managerId,
+        userId: user.id,
+        role,
+        reason: "Workspace account was not found.",
+      });
+      return Response.json({ error: "Could not save the Push alerts preference." }, { status: 500 });
+    }
+    return Response.json({ pushEnabled: savedPreference });
+  }
+
+  if (role !== "accountant" || payload.markOnboardingSeen !== true) {
+    return Response.json({ error: "A valid prompt acknowledgement is required." }, { status: 400 });
+  }
   const { data, error } = await adminClient
     .from("workspace_members")
     .update({ push_onboarding_seen_at: new Date().toISOString() })
@@ -180,7 +253,40 @@ export async function DELETE(request: Request) {
     return Response.json({ error: "A valid browser push endpoint is required." }, { status: 400 });
   }
 
-  const { adminClient, managerId, user } = authResult.context;
+  const { adminClient, managerId, user, role } = authResult.context;
+  if (role === "accountant") {
+    const { data: membership, error: preferenceError } = await adminClient
+      .from("workspace_members")
+      .update({ push_enabled: false })
+      .eq("manager_id", managerId)
+      .eq("user_id", user.id)
+      .eq("role", "accountant")
+      .select("user_id")
+      .maybeSingle();
+    if (preferenceError || !membership) {
+      console.error("Could not disable the Accountant's workspace push preference:", preferenceError ?? {
+        managerId,
+        userId: user.id,
+        reason: "Workspace membership was not found.",
+      });
+      return Response.json({ error: "Could not save the Push alerts preference." }, { status: 500 });
+    }
+  } else {
+    const { data: manager, error: preferenceError } = await adminClient
+      .from("managers")
+      .update({ push_enabled: false })
+      .eq("user_id", user.id)
+      .select("user_id")
+      .maybeSingle();
+    if (preferenceError || !manager) {
+      console.error("Could not disable the Manager's workspace push preference:", preferenceError ?? {
+        managerId,
+        userId: user.id,
+        reason: "Manager account was not found.",
+      });
+      return Response.json({ error: "Could not save the Push alerts preference." }, { status: 500 });
+    }
+  }
   const { error } = await adminClient
     .from("workspace_push_subscriptions")
     .delete()
@@ -191,5 +297,17 @@ export async function DELETE(request: Request) {
     console.error("Could not disable workspace push notifications:", error);
     return Response.json({ error: "Could not disable push notifications for this workspace." }, { status: 500 });
   }
-  return Response.json({ enabled: false });
+  const { data: otherSubscriptions, error: otherSubscriptionsError } = await adminClient
+    .from("workspace_push_subscriptions")
+    .select("id")
+    .eq("endpoint", endpoint)
+    .limit(1);
+  if (otherSubscriptionsError) {
+    console.error("Could not check whether another workspace uses this browser push subscription:", otherSubscriptionsError);
+  }
+  return Response.json({
+    enabled: false,
+    pushEnabled: false,
+    unsubscribeDevice: !otherSubscriptionsError && !(otherSubscriptions?.length),
+  });
 }

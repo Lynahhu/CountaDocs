@@ -314,6 +314,7 @@ async function deliverOverdueAccountantWorkspacePush(serviceRoleKey: string) {
   if (result === null || typeof result !== "object" || Array.isArray(result)) {
     throw new Error("The overdue workspace push dispatcher returned invalid data.");
   }
+  console.info("Overdue Accountant workspace push dispatch result:", result);
   return result as Record<string, unknown>;
 }
 

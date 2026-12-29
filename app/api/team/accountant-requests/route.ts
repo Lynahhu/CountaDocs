@@ -283,7 +283,13 @@ export async function POST(request: Request) {
   if (createdNotifError) {
     console.error("Could not create the Accountant workspace notification:", createdNotifError);
   } else if (createdNotifs?.length) {
-    await sendWorkspacePushNotifications(adminClient, managerId, createdNotifs);
+    const pushDelivery = await sendWorkspacePushNotifications(adminClient, managerId, createdNotifs);
+    console.info("Accountant document reminder Web Push delivery result:", {
+      managerId,
+      notificationIds: createdNotifs.map((notification) => notification.id),
+      recipientIds: createdNotifs.map((notification) => notification.recipient_id),
+      ...pushDelivery,
+    });
   }
 
   return Response.json({ data }, { status: 201, headers: { "Cache-Control": "no-store" } });

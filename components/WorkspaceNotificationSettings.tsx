@@ -11,6 +11,7 @@ import {
   enableWorkspacePushNotifications,
   isBrowserPushSupported,
   loadWorkspacePushStatus,
+  setWorkspacePushPreference,
 } from "@/lib/workspace-push-client";
 
 type WorkspaceRole = "manager" | "accountant";
@@ -45,6 +46,7 @@ export default function WorkspaceNotificationSettings({
   const [pushPermission, setPushPermission] = useState<NotificationPermission | "unsupported">("default");
   const [pushPublicKey, setPushPublicKey] = useState("");
   const [pushEndpoint, setPushEndpoint] = useState("");
+  const [pushSubscriptionKnown, setPushSubscriptionKnown] = useState(false);
   const [pushStatusResolved, setPushStatusResolved] = useState(false);
   const [pushBusy, setPushBusy] = useState(false);
   const [error, setError] = useState("");
@@ -79,9 +81,19 @@ export default function WorkspaceNotificationSettings({
           console.warn("Could not read the workspace push preference:", storageError);
           explicitlyDismissed = true;
         }
+        if (explicitlyDismissed && status.pushEnabled) {
+          try {
+            await setWorkspacePushPreference(headers, false);
+            status = { ...status, pushEnabled: false, enabled: false };
+          } catch (preferenceError: unknown) {
+            statusError = preferenceError instanceof Error
+              ? preferenceError.message
+              : "Could not save the Push alerts preference.";
+          }
+        }
         const autoEnableKey = `${role}:${workspaceId}`;
         if (
-          role === "accountant"
+          status.pushEnabled
           && !status.enabled
           && status.pushAvailable
           && status.vapidPublicKey
@@ -93,8 +105,18 @@ export default function WorkspaceNotificationSettings({
           autoEnableAttempted.current.add(autoEnableKey);
           setPushBusy(true);
           try {
-            const endpoint = await enableWorkspacePushNotifications(headers, status.vapidPublicKey);
-            status = { ...status, enabled: true, endpoint, permission: Notification.permission };
+            const endpoint = await enableWorkspacePushNotifications(
+              headers,
+              status.vapidPublicKey,
+              Boolean(status.endpoint && !status.endpointKnown),
+            );
+            status = {
+              ...status,
+              enabled: true,
+              endpoint,
+              endpointKnown: true,
+              permission: Notification.permission,
+            };
             try {
               window.localStorage.setItem(preferenceKey, "enabled");
             } catch (storageError: unknown) {
@@ -114,6 +136,7 @@ export default function WorkspaceNotificationSettings({
         setPushPermission(status.permission);
         setPushPublicKey(status.vapidPublicKey);
         setPushEndpoint(status.endpoint);
+        setPushSubscriptionKnown(status.endpointKnown);
         setPushStatusResolved(true);
         setError(statusError);
       } catch (statusError: unknown) {
@@ -153,10 +176,16 @@ export default function WorkspaceNotificationSettings({
     setPushBusy(true);
     setError("");
     try {
-      const endpoint = await enableWorkspacePushNotifications(headers, pushPublicKey);
+      const endpoint = await enableWorkspacePushNotifications(
+        headers,
+        pushPublicKey,
+        Boolean(pushEndpoint && !pushSubscriptionKnown),
+      );
+      await setWorkspacePushPreference(headers, true);
       setPushEnabled(true);
       setPushPermission(Notification.permission);
       setPushEndpoint(endpoint);
+      setPushSubscriptionKnown(true);
       try {
         window.localStorage.setItem(`countadocs-push-opt-in:${role}:${workspaceId}`, "enabled");
       } catch (storageError: unknown) {
@@ -174,20 +203,32 @@ export default function WorkspaceNotificationSettings({
     setPushBusy(true);
     setError("");
     try {
-      const localUnsubscribed = await disableWorkspacePushNotifications(headers, pushEndpoint);
-      setPushEnabled(!localUnsubscribed);
-      if (localUnsubscribed) {
-        setPushEndpoint("");
-        try {
-          window.localStorage.setItem(`countadocs-push-opt-in:${role}:${workspaceId}`, "dismissed");
-        } catch (storageError: unknown) {
-          console.warn("Could not save the workspace push preference:", storageError);
-        }
-      } else {
+      const deviceDisabled = await disableWorkspacePushNotifications(headers, pushEndpoint);
+      setPushEnabled(false);
+      setPushEndpoint("");
+      setPushSubscriptionKnown(false);
+      try {
+        window.localStorage.setItem(`countadocs-push-opt-in:${role}:${workspaceId}`, "dismissed");
+      } catch (storageError: unknown) {
+        console.warn("Could not save the workspace push preference:", storageError);
+      }
+      if (!deviceDisabled) {
         setError("Push alerts were removed from this workspace, but this device could not unsubscribe. Try disabling again.");
       }
     } catch (pushError: unknown) {
       setError(pushError instanceof Error ? pushError.message : "Could not disable push notifications.");
+      try {
+        const status = await loadWorkspacePushStatus(headers);
+        setPushEnabled(status.enabled);
+        setPushPermission(status.permission);
+        setPushEndpoint(status.endpoint);
+        setPushSubscriptionKnown(status.endpointKnown);
+        setPushAvailable(status.pushAvailable);
+        setPushPublicKey(status.vapidPublicKey);
+        setPushStatusResolved(true);
+      } catch (statusError: unknown) {
+        console.error("Could not refresh Push alerts after a disable failure:", statusError);
+      }
     } finally {
       setPushBusy(false);
     }
@@ -239,7 +280,7 @@ export default function WorkspaceNotificationSettings({
           ? "This browser does not support background push."
           : pushStatusResolved && !pushAvailable
             ? "Push service is not configured."
-            : "Enable alerts on each device. They can arrive with the site closed when browser and system notifications are allowed.";
+            : "Enable alerts on each device. Browser and system notifications must be allowed.";
 
   return (
     <section
@@ -322,6 +363,7 @@ export default function WorkspaceNotificationSettings({
             <span>
               <strong>{t("Push alerts")}</strong>
               <small>{t(pushHelperText)}</small>
+              <small>{t("On desktop, keep the browser running in the background. An installed Android PWA can receive alerts with the browser closed.")}</small>
             </span>
             <input
               aria-label={t("Push alerts")}

@@ -2,6 +2,8 @@ type WorkspacePushStatusResponse = {
   pushAvailable?: boolean;
   vapidPublicKey?: string | null;
   endpoints?: string[];
+  pushEnabled?: boolean;
+  endpointKnown?: boolean;
   onboardingEligible?: boolean;
   error?: string;
 };
@@ -25,6 +27,8 @@ export type WorkspacePushStatus = {
   endpoint: string;
   enabled: boolean;
   permission: NotificationPermission | "unsupported";
+  pushEnabled: boolean;
+  endpointKnown: boolean;
   onboardingEligible: boolean;
 };
 
@@ -35,14 +39,6 @@ export function isBrowserPushSupported() {
 }
 
 async function fetchWorkspacePushStatus(headers: Record<string, string>): Promise<WorkspacePushStatus> {
-  const response = await fetch("/api/team/push-subscriptions", {
-    cache: "no-store",
-    headers,
-    signal: AbortSignal.timeout(15_000),
-  });
-  const result = await response.json() as WorkspacePushStatusResponse;
-  if (!response.ok) throw new Error(result.error || "Could not load push notification settings.");
-
   const registration = "serviceWorker" in navigator
     ? await withTimeout(navigator.serviceWorker.getRegistration("/"), 5_000)
     : undefined;
@@ -51,27 +47,47 @@ async function fetchWorkspacePushStatus(headers: Record<string, string>): Promis
     5_000,
   );
   const endpoint = subscription?.endpoint ?? "";
+  const response = await fetch("/api/team/push-subscriptions", {
+    cache: "no-store",
+    headers: endpoint ? { ...headers, "x-push-endpoint": endpoint } : headers,
+    signal: AbortSignal.timeout(15_000),
+  });
+  const result = await response.json() as WorkspacePushStatusResponse;
+  if (!response.ok) throw new Error(result.error || "Could not load push notification settings.");
+
   const permission = "Notification" in window ? Notification.permission : "unsupported";
+  const pushEnabled = result.pushEnabled === true;
+  const localSubscriptionActive = Boolean(
+    subscription && registration?.active?.state === "activated",
+  );
   const serverSubscriptionPresent = Boolean(endpoint && result.endpoints?.includes(endpoint));
+  const endpointKnown = typeof result.endpointKnown === "boolean"
+    ? result.endpointKnown
+    : serverSubscriptionPresent;
   console.info("[Workspace Push] browser status", {
     origin: window.location.origin,
     pushAvailable: Boolean(result.pushAvailable),
+    pushEnabled,
     permission,
     serviceWorkerRegistered: Boolean(registration),
     registrationScope: registration?.scope ?? null,
     activeWorkerState: registration?.active?.state ?? null,
     waitingWorkerState: registration?.waiting?.state ?? null,
     localSubscriptionPresent: Boolean(subscription),
+    localSubscriptionActive,
     subscriptionEndpointOrigin: endpoint ? new URL(endpoint).origin : null,
     serverSubscriptionPresent,
+    endpointKnown,
   });
 
   return {
     pushAvailable: Boolean(result.pushAvailable),
     vapidPublicKey: result.vapidPublicKey ?? "",
     endpoint,
-    enabled: Boolean(permission === "granted" && serverSubscriptionPresent),
+    enabled: Boolean(pushEnabled && permission === "granted" && localSubscriptionActive && serverSubscriptionPresent),
     permission,
+    pushEnabled,
+    endpointKnown,
     onboardingEligible: Boolean(result.onboardingEligible),
   };
 }
@@ -92,6 +108,23 @@ export async function markWorkspacePushOnboardingSeen(headers: Record<string, st
   return result.seen === true;
 }
 
+export async function setWorkspacePushPreference(
+  headers: Record<string, string>,
+  enabled: boolean,
+) {
+  const response = await fetch("/api/team/push-subscriptions", {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json", ...headers },
+    body: JSON.stringify({ pushEnabled: enabled }),
+    signal: AbortSignal.timeout(10_000),
+  });
+  const result = await response.json() as { pushEnabled?: boolean; error?: string };
+  if (!response.ok || result.pushEnabled !== enabled) {
+    throw new Error(result.error || "Could not save the Push alerts preference.");
+  }
+  return result.pushEnabled;
+}
+
 function decodeVapidPublicKey(value: string) {
   const normalized = value.replace(/-/g, "+").replace(/_/g, "/");
   const decoded = window.atob(normalized.padEnd(Math.ceil(normalized.length / 4) * 4, "="));
@@ -105,6 +138,7 @@ function decodeVapidPublicKey(value: string) {
 export async function enableWorkspacePushNotifications(
   headers: Record<string, string>,
   vapidPublicKey: string,
+  replaceExistingSubscription = false,
 ) {
   if (!vapidPublicKey) {
     throw new Error("Background push is not configured for this website yet.");
@@ -138,6 +172,13 @@ export async function enableWorkspacePushNotifications(
     throw new Error("The workspace notification service worker could not be activated.");
   }
   let subscription = await withTimeout(activeRegistration.pushManager.getSubscription(), 10_000);
+  if (subscription && replaceExistingSubscription) {
+    const unsubscribed = await withTimeout(subscription.unsubscribe(), 10_000);
+    if (!unsubscribed) {
+      throw new Error("The stale browser push subscription could not be replaced.");
+    }
+    subscription = null;
+  }
   if (!subscription) {
     subscription = await withTimeout(activeRegistration.pushManager.subscribe({
       userVisibleOnly: true,
@@ -152,8 +193,18 @@ export async function enableWorkspacePushNotifications(
   });
   const result = await response.json() as { enabled?: boolean; error?: string };
   if (!response.ok || !result.enabled) {
+    console.error("[Workspace Push] subscription save failed", {
+      origin: window.location.origin,
+      httpStatus: response.status,
+      error: result.error ?? null,
+    });
     throw new Error(result.error || "Could not enable push notifications.");
   }
+  console.info("[Workspace Push] subscription saved", {
+    origin: window.location.origin,
+    httpStatus: response.status,
+    endpointOrigin: new URL(subscription.endpoint).origin,
+  });
   return subscription.endpoint;
 }
 
@@ -162,30 +213,40 @@ export async function disableWorkspacePushNotifications(
   endpoint: string,
 ): Promise<boolean> {
   let endpointToDelete = endpoint;
-  let localUnsubscribed = true;
+  let subscription: PushSubscription | null = null;
+  let localStateKnown = true;
 
   try {
     const registration = "serviceWorker" in navigator
       ? await navigator.serviceWorker.getRegistration("/")
       : undefined;
-    const subscription = await registration?.pushManager.getSubscription();
+    subscription = await registration?.pushManager.getSubscription() ?? null;
     if (subscription) {
       endpointToDelete = subscription.endpoint;
-      localUnsubscribed = await subscription.unsubscribe();
     }
   } catch (unsubscribeError: unknown) {
-    console.error("Could not unsubscribe this device from workspace push notifications:", unsubscribeError);
-    localUnsubscribed = false;
+    console.error("Could not inspect this device's workspace push subscription:", unsubscribeError);
+    localStateKnown = false;
   }
 
   const response = await fetch("/api/team/push-subscriptions", {
     method: "DELETE",
     headers: { "Content-Type": "application/json", ...headers },
     body: JSON.stringify({ endpoint: endpointToDelete }),
+    signal: AbortSignal.timeout(15_000),
   });
-  const result = await response.json() as { error?: string };
+  const result = await response.json() as { error?: string; unsubscribeDevice?: boolean };
   if (!response.ok) {
     throw new Error(result.error || "Could not disable push notifications.");
   }
-  return localUnsubscribed;
+
+  if (result.unsubscribeDevice === false) return true;
+  if (!localStateKnown) return false;
+  if (!subscription) return true;
+  try {
+    return await subscription.unsubscribe();
+  } catch (unsubscribeError: unknown) {
+    console.error("Could not unsubscribe this device from workspace push notifications:", unsubscribeError);
+    return false;
+  }
 }

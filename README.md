@@ -74,12 +74,14 @@ The deadline status becomes **Overdue** when the deadline passes without an uplo
    25. `supabase/migrations/20261228000000_seven_day_document_share_links.sql` sets new shared links to expire after seven days.
    26. `supabase/migrations/20261231000001_accountant_request_overdue_notifications.sql` adds scheduled Accountant overdue notifications.
    27. `supabase/migrations/20261231000002_accountant_overdue_web_push.sql` queues automatic Accountant overdue pushes and adds a retryable delivery claim.
+   28. `supabase/migrations/20261231000003_accountant_push_onboarding_once.sql` persists the Accountant's first-time notification onboarding state.
+   29. `supabase/migrations/20261231000004_workspace_push_enabled_preference.sql` persists Manager and Accountant push preferences, defaulting to enabled.
 
    If the website reports that `public.clients` cannot be found, the migrations were run in a different Supabase project from the one configured in `.env.local`. Use the same project everywhere.
 
 ### Browser workspace push notifications
 
-The website's browser push subscriptions are scoped to the shared Manager/Accountant workspace. Apply `supabase/migrations/20261216000000_accountant_push_notifications.sql` before enabling Push alerts; it creates the protected `workspace_push_subscriptions` table used by both workspace roles. Apply `supabase/migrations/20261231000003_accountant_push_onboarding_once.sql` to persist the Accountant's first-time notification onboarding state in the workspace membership.
+The website's browser push subscriptions are scoped to the shared Manager/Accountant workspace. Apply `supabase/migrations/20261216000000_accountant_push_notifications.sql` before enabling Push alerts; it creates the protected `workspace_push_subscriptions` table used by both workspace roles. Apply `supabase/migrations/20261231000003_accountant_push_onboarding_once.sql` to persist the Accountant's first-time notification onboarding state, then apply `supabase/migrations/20261231000004_workspace_push_enabled_preference.sql` to persist the Manager and Accountant default-on push preference and explicit opt-out.
 
 For local development, set `NEXT_PUBLIC_VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, and `WEB_PUSH_VAPID_SUBJECT` in the root `.env.local`. Generate a VAPID key pair with `npx web-push generate-vapid-keys`; keep the private key server-only and do not commit `.env.local`. The server also accepts the legacy `WEB_PUSH_VAPID_PUBLIC_KEY` and `WEB_PUSH_VAPID_PRIVATE_KEY` names for existing local setups.
 

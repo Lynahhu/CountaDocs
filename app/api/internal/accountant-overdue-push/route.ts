@@ -70,6 +70,8 @@ export async function POST(request: Request) {
       let deliveryError: string | null = null;
       let deliveredCount = 0;
       let withoutSubscription = false;
+      let pushDisabled = false;
+      let withoutWorkspaceMembership = false;
       try {
         const delivery = await sendWorkspacePushNotifications(
           adminClient,
@@ -78,7 +80,16 @@ export async function POST(request: Request) {
         );
         deliveredCount = delivery.sent;
         withoutSubscription = delivery.recipientsWithoutSubscription > 0 && delivery.attempted === 0;
-        if (delivery.sent === 0 && !withoutSubscription) {
+        pushDisabled = delivery.recipientsPushDisabled > 0 && delivery.attempted === 0;
+        withoutWorkspaceMembership = delivery.recipientsWithoutWorkspaceMembership > 0
+          && delivery.attempted === 0;
+        console.info("Overdue Accountant Web Push delivery result:", {
+          managerId: notification.manager_id,
+          recipientId: notification.recipient_id,
+          notificationId: notification.id,
+          ...delivery,
+        });
+        if (delivery.sent === 0 && !withoutSubscription && !pushDisabled && !withoutWorkspaceMembership) {
           deliveryError = `Push delivery returned ${delivery.status} (attempted ${delivery.attempted}, failed ${delivery.failed}).`;
         } else if (delivery.failed > 0) {
           deliveryError = `${delivery.failed} device delivery attempt(s) failed after ${delivery.sent} were accepted.`;
@@ -87,7 +98,11 @@ export async function POST(request: Request) {
         deliveryError = pushError instanceof Error ? pushError.message : "Push delivery failed.";
       }
 
-      const status = deliveredCount > 0 ? "sent" : withoutSubscription ? "skipped" : "pending";
+      const status = deliveredCount > 0
+        ? "sent"
+        : withoutSubscription || pushDisabled || withoutWorkspaceMembership
+          ? "skipped"
+          : "pending";
       const { data: updated, error: updateError } = await adminClient
         .from("workspace_notifications")
         .update({

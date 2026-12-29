@@ -9,6 +9,7 @@ import {
   isBrowserPushSupported,
   loadWorkspacePushStatus,
   markWorkspacePushOnboardingSeen,
+  setWorkspacePushPreference,
 } from "@/lib/workspace-push-client";
 import { getServerManagedAccessToken, getSupabaseClient } from "@/lib/supabase";
 
@@ -35,6 +36,7 @@ export default function WorkspaceNotificationPrompt({
   const t = (text: string) => translate(locale, text);
   const [open, setOpen] = useState(false);
   const [vapidPublicKey, setVapidPublicKey] = useState("");
+  const [replaceExistingSubscription, setReplaceExistingSubscription] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [iosInstallRequired, setIosInstallRequired] = useState(false);
@@ -99,6 +101,7 @@ export default function WorkspaceNotificationPrompt({
         }
         if (!active) return;
         setVapidPublicKey(status.vapidPublicKey);
+        setReplaceExistingSubscription(Boolean(status.endpoint && !status.endpointKnown));
         setIosInstallRequired(requiresIosInstall);
         setOpen(true);
       } catch (statusError: unknown) {
@@ -116,6 +119,28 @@ export default function WorkspaceNotificationPrompt({
     setOpen(false);
   }
 
+  async function dismissNotifications() {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      if (workspaceId) {
+        const token = await getAccessToken();
+        if (!token) throw new Error("Sign in again to save this notification preference.");
+        await setWorkspacePushPreference({
+          Authorization: `Bearer ${token}`,
+          "x-workspace-id": workspaceId,
+          "x-workspace-role": role,
+        }, false);
+      }
+      recordPreference("dismissed");
+    } catch (dismissError: unknown) {
+      setError(dismissError instanceof Error ? dismissError.message : "Could not save the Push alerts preference.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function enableNotifications() {
     if (busy || !workspaceId) return;
     setBusy(true);
@@ -127,8 +152,13 @@ export default function WorkspaceNotificationPrompt({
         Authorization: `Bearer ${token}`,
         "x-workspace-id": workspaceId,
         "x-workspace-role": role,
-      }, vapidPublicKey);
+      }, vapidPublicKey, replaceExistingSubscription);
       if (!endpoint) throw new Error("Could not enable push notifications.");
+      await setWorkspacePushPreference({
+        Authorization: `Bearer ${token}`,
+        "x-workspace-id": workspaceId,
+        "x-workspace-role": role,
+      }, true);
       recordPreference("enabled");
     } catch (enableError: unknown) {
       setError(enableError instanceof Error ? enableError.message : "Could not enable push notifications.");
@@ -159,7 +189,7 @@ export default function WorkspaceNotificationPrompt({
         </p>
         {error && <p className="team-error" role="alert">{t(error)}</p>}
         <div className="workspace-push-prompt-actions">
-          <button className="cancel-button" disabled={busy} onClick={() => recordPreference("dismissed")} type="button">
+          <button className="cancel-button" disabled={busy} onClick={() => void dismissNotifications()} type="button">
             {t("Not now")}
           </button>
           {!iosInstallRequired && (
