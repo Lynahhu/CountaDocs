@@ -5,6 +5,12 @@ type WorkspaceNotificationSignal = {
   type?: string;
 };
 
+export function getWorkspaceSoundPreferenceKey(role: "manager" | "accountant") {
+  return role === "accountant"
+    ? "countadocs-accountant-workspace-sound-enabled"
+    : "countadocs-workspace-sound-enabled";
+}
+
 export function isOverdueWorkspaceNotification(notification: WorkspaceNotificationSignal) {
   const title = (notification.title || "").trim();
   const text = `${title} ${notification.body || ""} ${notification.message || ""}`;

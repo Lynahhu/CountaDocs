@@ -5,6 +5,7 @@ import type { CSSProperties } from "react";
 import { useLocale } from "@/lib/locale";
 import { translate } from "@/lib/translations";
 import { primeWorkspaceNotificationSound } from "@/components/useWorkspaceNotificationSounds";
+import { getWorkspaceSoundPreferenceKey } from "@/lib/workspace-notifications";
 import {
   disableWorkspacePushNotifications,
   enableWorkspacePushNotifications,
@@ -181,17 +182,13 @@ export default function WorkspaceNotificationSettings({
     || pushPermission === "denied";
   const pushHelperText = pushSettingsContextMissing
     ? "Workspace access is required to load notification settings."
-    : pushSettingsPending
-      ? "Loading notification settings…"
-      : pushBusy
-        ? "Updating push alerts…"
-        : pushPermission === "denied"
-          ? "Blocked in browser settings — allow notifications for this site to enable."
-          : !browserPushSupported
-            ? "This browser does not support background push."
-            : !pushAvailable
-              ? "Push service is not configured."
-              : "Enable alerts on each device. They can arrive with the site closed when browser and system notifications are allowed.";
+    : pushPermission === "denied"
+      ? "Blocked in browser settings — allow notifications for this site to enable."
+      : !browserPushSupported
+        ? "This browser does not support background push."
+        : !pushAvailable
+          ? "Push service is not configured."
+          : "Enable alerts on each device. They can arrive with the site closed when browser and system notifications are allowed.";
 
   return (
     <section
@@ -220,7 +217,7 @@ export default function WorkspaceNotificationSettings({
                 if (enabled) primeWorkspaceNotificationSound();
                 onSoundEnabledChange(enabled);
                 try {
-                  window.localStorage.setItem("countadocs-workspace-sound-enabled", String(enabled));
+                  window.localStorage.setItem(getWorkspaceSoundPreferenceKey(role), String(enabled));
                   setError("");
                 } catch (storageError: unknown) {
                   setError(storageError instanceof Error ? storageError.message : "Could not save the sound setting.");
@@ -268,7 +265,7 @@ export default function WorkspaceNotificationSettings({
             </div>
           )}
           <label
-            aria-busy={pushSettingsPending || pushBusy}
+            aria-busy={pushBusy}
             className={`team-setting-option team-setting-toggle team-setting-push${pushControlDisabled ? " disabled" : ""}`}
           >
             <span>

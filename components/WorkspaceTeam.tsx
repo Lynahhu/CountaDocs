@@ -19,7 +19,10 @@ import type { DocumentTypeOption } from "@/lib/document-types";
 import { useLocale } from "@/lib/locale";
 import type { Locale } from "@/lib/locale";
 import { translate } from "@/lib/translations";
-import { isOverdueWorkspaceNotification } from "@/lib/workspace-notifications";
+import {
+  getWorkspaceSoundPreferenceKey,
+  isOverdueWorkspaceNotification,
+} from "@/lib/workspace-notifications";
 import WorkspaceNotificationSettings from "@/components/WorkspaceNotificationSettings";
 import { useWorkspaceNotificationSounds } from "@/components/useWorkspaceNotificationSounds";
 import { getServerManagedAccessToken, getSupabaseClient, restoreServerManagedSession } from "@/lib/supabase";
@@ -364,13 +367,16 @@ export default function WorkspaceTeam({
     setInternalAccountantView(view);
     onAccountantViewChange?.(view);
   }
+  const soundPreferenceKey = getWorkspaceSoundPreferenceKey(role);
   const [soundEnabled, setSoundEnabled] = useState(() => {
-    if (typeof window === "undefined") return false;
+    const defaultEnabled = role === "accountant";
+    if (typeof window === "undefined") return defaultEnabled;
     try {
-      return window.localStorage.getItem("countadocs-workspace-sound-enabled") === "true";
+      const savedPreference = window.localStorage.getItem(soundPreferenceKey);
+      return savedPreference === null ? defaultEnabled : savedPreference === "true";
     } catch (storageError: unknown) {
       console.warn("Could not load the workspace notification sound setting:", storageError);
-      return false;
+      return defaultEnabled;
     }
   });
   const [customSound, setCustomSound] = useState(() => {

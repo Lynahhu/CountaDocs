@@ -72,6 +72,17 @@ export function useWorkspaceNotificationSounds(
   const soundQueueRef = useRef<Promise<void>>(Promise.resolve());
 
   useEffect(() => {
+    if (!enabled) return;
+    const activateAudio = () => primeWorkspaceNotificationSound();
+    window.addEventListener("pointerdown", activateAudio, { once: true });
+    window.addEventListener("keydown", activateAudio, { once: true });
+    return () => {
+      window.removeEventListener("pointerdown", activateAudio);
+      window.removeEventListener("keydown", activateAudio);
+    };
+  }, [enabled]);
+
+  useEffect(() => {
     if (loading) {
       seenNotificationIdsRef.current.clear();
       notificationHistoryInitializedRef.current = false;
