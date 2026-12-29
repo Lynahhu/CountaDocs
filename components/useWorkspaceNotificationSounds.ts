@@ -17,20 +17,6 @@ function getWorkspaceAudio() {
   return workspaceAudio;
 }
 
-export function primeWorkspaceNotificationSound() {
-  const audio = getWorkspaceAudio();
-  audio.src = "/sounds/notification.mp3";
-  audio.muted = true;
-  void audio.play().then(() => {
-    audio.pause();
-    audio.currentTime = 0;
-    audio.muted = false;
-  }).catch((audioError: unknown) => {
-    audio.muted = false;
-    console.warn("The browser blocked notification sound playback:", audioError);
-  });
-}
-
 async function playWorkspaceAudio(source: string, soundLabel: string) {
   const audio = getWorkspaceAudio();
   audio.src = source;
@@ -70,17 +56,6 @@ export function useWorkspaceNotificationSounds(
   const seenNotificationIdsRef = useRef(new Set<string>());
   const notificationHistoryInitializedRef = useRef(false);
   const soundQueueRef = useRef<Promise<void>>(Promise.resolve());
-
-  useEffect(() => {
-    if (!enabled) return;
-    const activateAudio = () => primeWorkspaceNotificationSound();
-    window.addEventListener("pointerdown", activateAudio, { once: true });
-    window.addEventListener("keydown", activateAudio, { once: true });
-    return () => {
-      window.removeEventListener("pointerdown", activateAudio);
-      window.removeEventListener("keydown", activateAudio);
-    };
-  }, [enabled]);
 
   useEffect(() => {
     if (loading) {
