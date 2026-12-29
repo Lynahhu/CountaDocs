@@ -24,6 +24,14 @@ type PushSubscriptionRow = {
   auth: string;
 };
 
+function getPushEndpointOrigin(endpoint: string) {
+  try {
+    return new URL(endpoint).origin;
+  } catch {
+    return null;
+  }
+}
+
 export type WorkspacePushDeliverySummary = {
   status: "delivered" | "partial" | "not_configured" | "no_subscriptions" | "failed";
   attempted: number;
@@ -218,6 +226,13 @@ export async function sendWorkspacePushNotifications(
   const recipientsWithoutSubscription = recipientIds.filter((recipientId) =>
     !subscriptionsByUser.has(recipientId),
   ).length;
+  if (recipientsWithoutSubscription > 0) {
+    console.warn("Workspace push recipients have no saved subscription:", {
+      managerId,
+      recipientIds: recipientIds.filter((recipientId) => !subscriptionsByUser.has(recipientId)),
+      notificationIds: routedNotifications.map((notification) => notification.id),
+    });
+  }
 
   const deliveries = routedNotifications.flatMap((notification) =>
     (subscriptionsByUser.get(notification.recipient_id) ?? []).map(async (subscription) => {
@@ -267,15 +282,32 @@ export async function sendWorkspacePushNotifications(
         }), { TTL: 60 * 60 * 24 * 28, urgency: "high", timeout: 10_000 });
         return true;
       } catch (pushError: unknown) {
+        const statusCode = pushError instanceof WebPushError ? pushError.statusCode : null;
+        const message = pushError instanceof Error ? pushError.message : String(pushError);
         if (pushError instanceof WebPushError && (pushError.statusCode === 404 || pushError.statusCode === 410)) {
           const { error: deleteError } = await adminClient
             .from("workspace_push_subscriptions")
             .delete()
             .eq("id", subscription.id);
           if (deleteError) console.error("Could not remove an expired workspace push subscription:", deleteError);
+          console.error("Workspace Web Push provider rejected an expired subscription:", {
+            managerId,
+            recipientId: notification.recipient_id,
+            notificationId: notification.id,
+            endpointOrigin: getPushEndpointOrigin(subscription.endpoint),
+            statusCode,
+            message,
+          });
           return false;
         }
-        console.error("Could not deliver a workspace push notification:", pushError);
+        console.error("Workspace Web Push delivery failed:", {
+          managerId,
+          recipientId: notification.recipient_id,
+          notificationId: notification.id,
+          endpointOrigin: getPushEndpointOrigin(subscription.endpoint),
+          statusCode,
+          message,
+        });
         return false;
       }
     }),

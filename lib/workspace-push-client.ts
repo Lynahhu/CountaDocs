@@ -52,12 +52,25 @@ async function fetchWorkspacePushStatus(headers: Record<string, string>): Promis
   );
   const endpoint = subscription?.endpoint ?? "";
   const permission = "Notification" in window ? Notification.permission : "unsupported";
+  const serverSubscriptionPresent = Boolean(endpoint && result.endpoints?.includes(endpoint));
+  console.info("[Workspace Push] browser status", {
+    origin: window.location.origin,
+    pushAvailable: Boolean(result.pushAvailable),
+    permission,
+    serviceWorkerRegistered: Boolean(registration),
+    registrationScope: registration?.scope ?? null,
+    activeWorkerState: registration?.active?.state ?? null,
+    waitingWorkerState: registration?.waiting?.state ?? null,
+    localSubscriptionPresent: Boolean(subscription),
+    subscriptionEndpointOrigin: endpoint ? new URL(endpoint).origin : null,
+    serverSubscriptionPresent,
+  });
 
   return {
     pushAvailable: Boolean(result.pushAvailable),
     vapidPublicKey: result.vapidPublicKey ?? "",
     endpoint,
-    enabled: Boolean(permission === "granted" && endpoint && result.endpoints?.includes(endpoint)),
+    enabled: Boolean(permission === "granted" && serverSubscriptionPresent),
     permission,
     onboardingEligible: Boolean(result.onboardingEligible),
   };
@@ -112,24 +125,30 @@ export async function enableWorkspacePushNotifications(
   if (!serviceWorkerResponse.ok) {
     throw new Error("The workspace notification service worker could not be loaded.");
   }
-  const registration = await navigator.serviceWorker.register(serviceWorkerUrl, {
-    scope: "/",
-    updateViaCache: "none",
-  });
-  await registration.update();
-  const activeRegistration = await navigator.serviceWorker.ready;
+  const registration = await withTimeout(
+    navigator.serviceWorker.register(serviceWorkerUrl, {
+      scope: "/",
+      updateViaCache: "none",
+    }),
+    15_000,
+  );
+  await withTimeout(registration.update(), 15_000);
+  const activeRegistration = await withTimeout(navigator.serviceWorker.ready, 15_000);
   if (activeRegistration.scope !== registration.scope) {
     throw new Error("The workspace notification service worker could not be activated.");
   }
-  const subscription = await activeRegistration.pushManager.getSubscription()
-    ?? await activeRegistration.pushManager.subscribe({
+  let subscription = await withTimeout(activeRegistration.pushManager.getSubscription(), 10_000);
+  if (!subscription) {
+    subscription = await withTimeout(activeRegistration.pushManager.subscribe({
       userVisibleOnly: true,
       applicationServerKey: decodeVapidPublicKey(vapidPublicKey),
-    });
+    }), 15_000);
+  }
   const response = await fetch("/api/team/push-subscriptions", {
     method: "POST",
     headers: { "Content-Type": "application/json", ...headers },
     body: JSON.stringify({ subscription: subscription.toJSON() }),
+    signal: AbortSignal.timeout(15_000),
   });
   const result = await response.json() as { enabled?: boolean; error?: string };
   if (!response.ok || !result.enabled) {

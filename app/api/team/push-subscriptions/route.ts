@@ -152,7 +152,13 @@ export async function POST(request: Request) {
       updated_at: new Date().toISOString(),
     }, { onConflict: "endpoint,manager_id" });
   if (error) {
-    console.error("Could not save a workspace push subscription:", error);
+    console.error("Could not save a workspace push subscription:", {
+      managerId,
+      userId: user.id,
+      endpointOrigin: new URL(subscription.endpoint).origin,
+      code: error.code,
+      message: error.message,
+    });
     return Response.json({ error: "Could not enable push notifications for this workspace." }, { status: 500 });
   }
 
