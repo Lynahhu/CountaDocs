@@ -16,9 +16,11 @@ self.addEventListener("push", (event) => {
     }
   }
 
+  const tag = payload.tag || `workspace-notification-${Math.random().toString(36).slice(2, 11)}`;
+
   event.waitUntil(self.registration.showNotification(payload.title || "CountaDocs", {
     body: payload.body || "You have a new workspace notification.",
-    tag: payload.tag || "workspace-notification",
+    tag: tag,
     renotify: true,
     silent: false,
     vibrate: [200, 100, 200],

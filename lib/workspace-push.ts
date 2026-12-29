@@ -390,6 +390,13 @@ export async function sendWorkspacePushNotifications(
           endpointOrigin: getPushEndpointOrigin(subscription.endpoint),
           statusCode: pushResult.statusCode,
         });
+        // Mark this notification as sent in the DB so it won't be re-dispatched
+        await adminClient
+          .from("workspace_notifications")
+          .update({ web_push_status: "sent" })
+          .eq("id", notification.id)
+          .eq("manager_id", managerId)
+          .eq("web_push_status", "processing");
         return true;
       } catch (pushError: unknown) {
         const statusCode = pushError instanceof WebPushError ? pushError.statusCode : null;
