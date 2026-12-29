@@ -19,7 +19,9 @@ self.addEventListener("push", (event) => {
   event.waitUntil(self.registration.showNotification(payload.title || "CountaDocs", {
     body: payload.body || "You have a new workspace notification.",
     tag: payload.tag || "workspace-notification",
-    renotify: false,
+    renotify: true,
+    silent: false,
+    vibrate: [200, 100, 200],
     icon: "/icons/push-icon-192.png?v=2",
     badge: "/icons/push-icon-192.png?v=2",
     data: { url: payload.url || "/accountant" },

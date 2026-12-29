@@ -154,7 +154,7 @@ export async function enableWorkspacePushNotifications(
     throw new Error("Allow notifications in your browser settings to enable push.");
   }
 
-  const serviceWorkerUrl = "/sw.js?v=2";
+  const serviceWorkerUrl = "/sw.js?v=3";
   const serviceWorkerResponse = await fetch(serviceWorkerUrl, { cache: "no-store" });
   if (!serviceWorkerResponse.ok) {
     throw new Error("The workspace notification service worker could not be loaded.");

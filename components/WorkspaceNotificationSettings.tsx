@@ -373,6 +373,9 @@ export default function WorkspaceNotificationSettings({
               {pushPermission === "denied" && (
                 <small>{t("Blocked in browser settings. Allow notifications to enable.")}</small>
               )}
+              {pushStatusResolved && pushAlertsEnabled && browserPushSupported && pushPermission === "default" && (
+                <small>{t("Click below to allow notifications on this device or browser address.")}</small>
+              )}
             </span>
             <input
               aria-label={t("Push alerts")}
@@ -389,6 +392,27 @@ export default function WorkspaceNotificationSettings({
               type="checkbox"
             />
           </label>
+          {pushStatusResolved
+            && pushAlertsEnabled
+            && browserPushSupported
+            && pushAvailable
+            && pushPermission !== "denied"
+            && (pushPermission !== "granted" || !pushEndpoint || !pushSubscriptionKnown) && (
+              <div className="team-setting-option team-setting-toggle">
+                <span>
+                  <strong>{t("Activate on this device")}</strong>
+                  <small>{t("Required once on each phone, desktop, or browser address so alerts arrive even when closed.")}</small>
+                </span>
+                <button
+                  className="secondary-button"
+                  disabled={pushBusy}
+                  onClick={() => void enablePushNotifications()}
+                  type="button"
+                >
+                  {t(pushBusy ? "Activating…" : "Allow on this device")}
+                </button>
+              </div>
+          )}
           {error && <p className="team-error" role="alert">{t(error)}</p>}
         </div>
       </div>
