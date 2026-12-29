@@ -1436,7 +1436,7 @@ export default function WorkspaceTeam({
       const pushDeliveryNotice = pushDelivery?.status === "delivered"
         ? ` ${t("Background push accepted by the push service.")}`
         : pushDelivery?.status === "no_subscriptions"
-          ? ` ${t("Background push not sent: the Accountant has no active device subscription.")}`
+          ? ` ${t("Background push not sent: no active Push alerts subscription or Push alerts are turned off for the Accountant.")}`
           : pushDelivery?.status === "not_configured"
             ? ` ${t("Background push is not configured on the server.")}`
             : pushDelivery
