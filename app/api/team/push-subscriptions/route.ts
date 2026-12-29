@@ -17,6 +17,8 @@ function isAllowedPushEndpoint(value: string) {
         || hostname === "push.apple.com"
         || hostname === "web.push.apple.com"
         || hostname === "push.services.opera.com"
+        || hostname === "notify.windows.com"
+        || hostname.endsWith(".notify.windows.com")
       );
   } catch {
     return false;

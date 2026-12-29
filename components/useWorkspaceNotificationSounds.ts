@@ -10,17 +10,46 @@ type WorkspaceSoundNotification = {
   type?: string;
 };
 
+let workspaceAudio: HTMLAudioElement | null = null;
+
+function getWorkspaceAudio() {
+  if (!workspaceAudio) workspaceAudio = new Audio();
+  return workspaceAudio;
+}
+
+export function primeWorkspaceNotificationSound() {
+  const audio = getWorkspaceAudio();
+  audio.src = "/sounds/notification.mp3";
+  audio.muted = true;
+  void audio.play().then(() => {
+    audio.pause();
+    audio.currentTime = 0;
+    audio.muted = false;
+  }).catch((audioError: unknown) => {
+    audio.muted = false;
+    console.warn("The browser blocked notification sound playback:", audioError);
+  });
+}
+
 async function playWorkspaceAudio(source: string, soundLabel: string) {
-  const audio = new Audio(source);
+  const audio = getWorkspaceAudio();
+  audio.src = source;
+  audio.currentTime = 0;
   let finishPlayback = () => {};
+  let timeoutId: number | undefined;
   const playbackFinished = new Promise<void>((resolve) => {
     finishPlayback = () => {
+      if (timeoutId !== undefined) window.clearTimeout(timeoutId);
       audio.removeEventListener("ended", finishPlayback);
       audio.removeEventListener("error", finishPlayback);
       resolve();
     };
     audio.addEventListener("ended", finishPlayback);
     audio.addEventListener("error", finishPlayback);
+    timeoutId = window.setTimeout(() => {
+      audio.pause();
+      finishPlayback();
+    }, 15_000);
   });
   try {
     await audio.play();

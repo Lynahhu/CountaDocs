@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import type { CSSProperties } from "react";
 import { useLocale } from "@/lib/locale";
 import { translate } from "@/lib/translations";
+import { primeWorkspaceNotificationSound } from "@/components/useWorkspaceNotificationSounds";
 import {
   disableWorkspacePushNotifications,
   enableWorkspacePushNotifications,
@@ -216,6 +217,7 @@ export default function WorkspaceNotificationSettings({
               checked={soundEnabled}
               onChange={(event) => {
                 const enabled = event.target.checked;
+                if (enabled) primeWorkspaceNotificationSound();
                 onSoundEnabledChange(enabled);
                 try {
                   window.localStorage.setItem("countadocs-workspace-sound-enabled", String(enabled));

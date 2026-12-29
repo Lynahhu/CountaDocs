@@ -5,6 +5,19 @@ type WorkspacePushStatusResponse = {
   error?: string;
 };
 
+function withTimeout<T>(promise: Promise<T>, milliseconds: number): Promise<T> {
+  let timeoutId: number | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timeoutId = window.setTimeout(
+      () => reject(new DOMException("The browser push service did not respond in time.", "TimeoutError")),
+      milliseconds,
+    );
+  });
+  return Promise.race([promise, timeout]).finally(() => {
+    if (timeoutId !== undefined) window.clearTimeout(timeoutId);
+  });
+}
+
 export type WorkspacePushStatus = {
   pushAvailable: boolean;
   vapidPublicKey: string;
@@ -19,7 +32,7 @@ export function isBrowserPushSupported() {
     && "Notification" in window;
 }
 
-export async function loadWorkspacePushStatus(headers: Record<string, string>): Promise<WorkspacePushStatus> {
+async function fetchWorkspacePushStatus(headers: Record<string, string>): Promise<WorkspacePushStatus> {
   const response = await fetch("/api/team/push-subscriptions", {
     cache: "no-store",
     headers,
@@ -29,9 +42,12 @@ export async function loadWorkspacePushStatus(headers: Record<string, string>): 
   if (!response.ok) throw new Error(result.error || "Could not load push notification settings.");
 
   const registration = "serviceWorker" in navigator
-    ? await navigator.serviceWorker.getRegistration("/")
+    ? await withTimeout(navigator.serviceWorker.getRegistration("/"), 5_000)
     : undefined;
-  const subscription = await registration?.pushManager.getSubscription();
+  const subscription = await withTimeout(
+    registration?.pushManager.getSubscription() ?? Promise.resolve(null),
+    5_000,
+  );
   const endpoint = subscription?.endpoint ?? "";
   const permission = "Notification" in window ? Notification.permission : "unsupported";
 
@@ -42,6 +58,10 @@ export async function loadWorkspacePushStatus(headers: Record<string, string>): 
     enabled: Boolean(permission === "granted" && endpoint && result.endpoints?.includes(endpoint)),
     permission,
   };
+}
+
+export function loadWorkspacePushStatus(headers: Record<string, string>): Promise<WorkspacePushStatus> {
+  return withTimeout(fetchWorkspacePushStatus(headers), 15_000);
 }
 
 function decodeVapidPublicKey(value: string) {
