@@ -41,14 +41,7 @@ export default function WorkspaceNotificationSettings({
   const locale = useLocale();
   const t = useCallback((text: string) => translate(locale, text), [locale]);
   const [pushAvailable, setPushAvailable] = useState(false);
-  const [pushEnabled, setPushEnabled] = useState(() => {
-    if (typeof window === "undefined" || !workspaceId) return false;
-    try {
-      return window.localStorage.getItem(`countadocs-push-opt-in:${role}:${workspaceId}`) === "enabled";
-    } catch {
-      return false;
-    }
-  });
+  const [pushEnabled, setPushEnabled] = useState(false);
   const [pushPermission, setPushPermission] = useState<NotificationPermission | "unsupported">("default");
   const [pushPublicKey, setPushPublicKey] = useState("");
   const [pushEndpoint, setPushEndpoint] = useState("");
