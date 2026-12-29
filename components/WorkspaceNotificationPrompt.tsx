@@ -13,6 +13,14 @@ import { getServerManagedAccessToken, getSupabaseClient } from "@/lib/supabase";
 
 type WorkspaceRole = "manager" | "accountant";
 
+function saveNotificationPreference(key: string, value: string) {
+  try {
+    window.localStorage.setItem(key, value);
+  } catch (storageError: unknown) {
+    console.warn("Could not save the workspace notification preference:", storageError);
+  }
+}
+
 export default function WorkspaceNotificationPrompt({
   role,
   workspaceId,
@@ -58,6 +66,7 @@ export default function WorkspaceNotificationPrompt({
           }
           await Promise.resolve();
           if (active && !preference) {
+            saveNotificationPreference(preferenceKey, "prompted");
             setIosInstallRequired(true);
             setOpen(true);
           }
@@ -91,6 +100,7 @@ export default function WorkspaceNotificationPrompt({
           console.warn("Could not read the workspace notification preference:", storageError);
         }
         if (active && !preference) {
+          saveNotificationPreference(preferenceKey, "prompted");
           setVapidPublicKey(status.vapidPublicKey);
           setOpen(true);
         }
@@ -105,11 +115,7 @@ export default function WorkspaceNotificationPrompt({
   }, [getAccessToken, requiresIosInstall, role, workspaceId]);
 
   function recordPreference(value: "enabled" | "dismissed") {
-    try {
-      window.localStorage.setItem(`countadocs-push-opt-in:${role}:${workspaceId}`, value);
-    } catch (storageError: unknown) {
-      console.warn("Could not save the workspace notification preference:", storageError);
-    }
+    saveNotificationPreference(`countadocs-push-opt-in:${role}:${workspaceId}`, value);
     setOpen(false);
   }
 
