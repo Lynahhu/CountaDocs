@@ -301,17 +301,6 @@ export default function WorkspaceNotificationSettings({
     || !browserPushSupported
     || (!pushAvailable && !pushAlertsEnabled)
     || pushPermission === "denied";
-  const pushHelperText = pushSettingsContextMissing
-    ? "Sign in and select a workspace to manage Push alerts."
-    : pushPermission === "denied"
-      ? "Blocked in browser settings — allow notifications for this site to enable."
-      : pushStatusResolved && pushPermission === "default"
-        ? "Turn on to allow notifications for this browser."
-        : !browserPushSupported
-          ? "This browser does not support background push."
-          : pushStatusResolved && !pushAvailable
-            ? "Push service is not configured."
-            : "Enable alerts on each device. Browser and system notifications must be allowed.";
 
   return (
     <section
@@ -393,8 +382,10 @@ export default function WorkspaceNotificationSettings({
           >
             <span>
               <strong>{t("Push alerts")}</strong>
-              <small>{t(pushHelperText)}</small>
-              <small>{t("On desktop, keep the browser running in the background. An installed Android PWA can receive alerts with the browser closed.")}</small>
+              <small>{t("Receive reminders and overdue alerts on this device.")}</small>
+              {pushPermission === "denied" && (
+                <small>{t("Blocked in browser settings. Allow notifications to enable.")}</small>
+              )}
             </span>
             <input
               aria-label={t("Push alerts")}
