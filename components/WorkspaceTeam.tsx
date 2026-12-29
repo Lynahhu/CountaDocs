@@ -1777,6 +1777,48 @@ export default function WorkspaceTeam({
   const activeInvitations = (team?.invitations ?? []).filter(isActiveInvitation);
   const unreadNotifications = notifications.filter((notification) => !notification.is_read).length;
 
+  const renderAccountantSettingsView = () => (
+    <AccountantSettingsView
+      email={accountantProfile.email || accountEmail || ""}
+      fullName={accountantProfile.fullName}
+      onSaveProfile={saveAccountantProfile}
+      onSignOut={() => onSignOut?.()}
+      onJoinAnotherWorkspace={onJoinAnotherWorkspace}
+      publicWorkspaceId={team?.workspace?.publicWorkspaceId || "WS-00001"}
+      recoveryPhone={accountantProfile.recoveryPhone}
+      signingOut={signingOut}
+      workspaceName={team?.workspace?.name || "Accounting workspace"}
+    >
+      <WorkspaceNotificationSettings
+        accessToken={accessToken}
+        role={role}
+        workspaceId={team?.workspace?.id ?? workspaceId}
+        soundEnabled={soundEnabled}
+        onSoundEnabledChange={setSoundEnabled}
+        style={{ marginTop: "20px" }}
+      />
+    </AccountantSettingsView>
+  );
+
+  if (loading && role === "accountant" && settingsVisible) {
+    return (
+      <section className="team-workspace">
+        <div className="team-heading">
+          <div>
+            <div className="date-eyebrow">{t("WORKSPACE PREFERENCES")}</div>
+            <h1>{t("Settings")}</h1>
+            <p className="page-subtitle">{t("Manage your CountaDocs workspace and profile.")}</p>
+          </div>
+        </div>
+        {error && <p className="team-error" role="alert">{t(error)}</p>}
+        {joinNotice && <p className="team-success" role="status">{t(joinNotice)}</p>}
+        <div className="team-grid team-grid-accountant-content">
+          {renderAccountantSettingsView()}
+        </div>
+      </section>
+    );
+  }
+
   if (loading) {
     return <section aria-busy="true" className="team-workspace"><p role="status">{t("Loading workspace…")}</p></section>;
   }
@@ -1982,26 +2024,7 @@ export default function WorkspaceTeam({
         )}
         {settingsVisible && (
           role === "accountant" ? (
-            <AccountantSettingsView
-              email={accountantProfile.email || accountEmail || ""}
-              fullName={accountantProfile.fullName}
-              onSaveProfile={saveAccountantProfile}
-              onSignOut={() => onSignOut?.()}
-              onJoinAnotherWorkspace={onJoinAnotherWorkspace}
-              publicWorkspaceId={team.workspace?.publicWorkspaceId || "WS-00001"}
-              recoveryPhone={accountantProfile.recoveryPhone}
-              signingOut={signingOut}
-              workspaceName={team.workspace?.name || "Accounting workspace"}
-            >
-              <WorkspaceNotificationSettings
-                accessToken={accessToken}
-                role={role}
-                workspaceId={team.workspace?.id ?? workspaceId}
-                soundEnabled={soundEnabled}
-                onSoundEnabledChange={setSoundEnabled}
-                style={{ marginTop: "20px" }}
-              />
-            </AccountantSettingsView>
+            renderAccountantSettingsView()
           ) : (
             <WorkspaceNotificationSettings
               accessToken={accessToken}
