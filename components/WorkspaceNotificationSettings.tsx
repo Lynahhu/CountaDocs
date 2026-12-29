@@ -41,7 +41,14 @@ export default function WorkspaceNotificationSettings({
   const locale = useLocale();
   const t = useCallback((text: string) => translate(locale, text), [locale]);
   const [pushAvailable, setPushAvailable] = useState(false);
-  const [pushEnabled, setPushEnabled] = useState(false);
+  const [pushEnabled, setPushEnabled] = useState(() => {
+    if (typeof window === "undefined" || !workspaceId) return false;
+    try {
+      return window.localStorage.getItem(`countadocs-push-opt-in:${role}:${workspaceId}`) === "enabled";
+    } catch {
+      return false;
+    }
+  });
   const [pushPermission, setPushPermission] = useState<NotificationPermission | "unsupported">("default");
   const [pushPublicKey, setPushPublicKey] = useState("");
   const [pushEndpoint, setPushEndpoint] = useState("");
@@ -76,41 +83,13 @@ export default function WorkspaceNotificationSettings({
         if (!active || revision !== pushStatusRevision.current || pushActionInFlight.current) return;
         let statusError = "";
         const preferenceKey = `countadocs-push-opt-in:${role}:${workspaceId}`;
-        let explicitlyDismissed = false;
+        let localPreference: string | null = null;
         try {
-          explicitlyDismissed = window.localStorage.getItem(preferenceKey) === "dismissed";
+          localPreference = window.localStorage.getItem(preferenceKey);
         } catch (storageError: unknown) {
           console.warn("Could not read the workspace push preference:", storageError);
-          explicitlyDismissed = true;
         }
-        if (explicitlyDismissed) {
-          if (status.pushEnabled) {
-            pushActionInFlight.current = true;
-            setPushBusy(true);
-            try {
-              await setWorkspacePushPreference(headers, false);
-              status = { ...status, pushEnabled: false, enabled: false };
-              try {
-                window.localStorage.setItem(preferenceKey, "disabled");
-              } catch (storageError: unknown) {
-                console.warn("Could not migrate the workspace push preference:", storageError);
-              }
-            } catch (preferenceError: unknown) {
-              statusError = preferenceError instanceof Error
-                ? preferenceError.message
-                : "Could not save the Push alerts preference.";
-            } finally {
-              pushActionInFlight.current = false;
-              if (active) setPushBusy(false);
-            }
-          } else {
-            try {
-              window.localStorage.setItem(preferenceKey, "disabled");
-            } catch (storageError: unknown) {
-              console.warn("Could not migrate the workspace push preference:", storageError);
-            }
-          }
-        }
+        const explicitlyDisabled = localPreference === "disabled" || localPreference === "dismissed";
         if (!active || revision !== pushStatusRevision.current) return;
         const autoEnableKey = `${role}:${workspaceId}`;
         if (
@@ -120,12 +99,11 @@ export default function WorkspaceNotificationSettings({
           && status.vapidPublicKey
           && status.permission === "granted"
           && isBrowserPushSupported()
-          && !explicitlyDismissed
+          && !explicitlyDisabled
           && !autoEnableAttempted.current.has(autoEnableKey)
         ) {
           autoEnableAttempted.current.add(autoEnableKey);
           pushActionInFlight.current = true;
-          setPushBusy(true);
           try {
             const endpoint = await enableWorkspacePushNotifications(
               headers,
@@ -135,6 +113,7 @@ export default function WorkspaceNotificationSettings({
             status = {
               ...status,
               enabled: true,
+              pushEnabled: true,
               endpoint,
               endpointKnown: true,
               permission: Notification.permission,
@@ -150,11 +129,19 @@ export default function WorkspaceNotificationSettings({
               : "Could not enable push notifications.";
           } finally {
             pushActionInFlight.current = false;
-            if (active) setPushBusy(false);
           }
         }
         if (!active || revision !== pushStatusRevision.current) return;
-        setPushEnabled(status.enabled);
+        setPushEnabled(status.pushEnabled);
+        try {
+          if (status.pushEnabled) {
+            window.localStorage.setItem(preferenceKey, "enabled");
+          } else if (localPreference === "disabled" || localPreference === "dismissed") {
+            window.localStorage.setItem(preferenceKey, "disabled");
+          }
+        } catch (storageError: unknown) {
+          console.warn("Could not sync the workspace push preference:", storageError);
+        }
         setPushAvailable(status.pushAvailable);
         setPushPermission(status.permission);
         setPushPublicKey(status.vapidPublicKey);
@@ -199,6 +186,7 @@ export default function WorkspaceNotificationSettings({
     pushActionInFlight.current = true;
     pushStatusRevision.current += 1;
     setPushBusy(true);
+    setPushEnabled(true);
     setError("");
     try {
       const endpoint = await enableWorkspacePushNotifications(
@@ -217,6 +205,7 @@ export default function WorkspaceNotificationSettings({
         console.warn("Could not save the workspace push preference:", storageError);
       }
     } catch (pushError: unknown) {
+      setPushEnabled(false);
       setError(pushError instanceof Error ? pushError.message : "Could not enable push notifications.");
     } finally {
       pushActionInFlight.current = false;
@@ -292,7 +281,7 @@ export default function WorkspaceNotificationSettings({
     && "Notification" in window
     && "PushManager" in window
     && "serviceWorker" in navigator;
-  const pushAlertsEnabled = pushEnabled && pushPermission === "granted" && Boolean(pushEndpoint);
+  const pushAlertsEnabled = pushEnabled && pushPermission !== "denied";
   const pushSettingsContextMissing = !accessToken || !workspaceId;
   const pushControlDisabled = pushSettingsContextMissing
     || !pushStatusResolved
