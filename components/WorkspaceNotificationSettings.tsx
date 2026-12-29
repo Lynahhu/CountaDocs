@@ -44,8 +44,8 @@ export default function WorkspaceNotificationSettings({
   const [pushPermission, setPushPermission] = useState<NotificationPermission | "unsupported">("default");
   const [pushPublicKey, setPushPublicKey] = useState("");
   const [pushEndpoint, setPushEndpoint] = useState("");
+  const [pushStatusResolved, setPushStatusResolved] = useState(false);
   const [pushBusy, setPushBusy] = useState(false);
-  const [pushStatusLoading, setPushStatusLoading] = useState(true);
   const [error, setError] = useState("");
   const headers = useMemo(() => {
     const workspaceHeaders: Record<string, string> = {};
@@ -62,10 +62,9 @@ export default function WorkspaceNotificationSettings({
     let active = true;
     let statusRequestInFlight = false;
     let focusRefreshTimer: number | null = null;
-    const refreshPushStatus = async (showLoading = false) => {
+    const refreshPushStatus = async () => {
       if (statusRequestInFlight) return;
       statusRequestInFlight = true;
-      if (showLoading) setPushStatusLoading(true);
       try {
         const status = await loadWorkspacePushStatus(headers);
         if (!active) return;
@@ -74,12 +73,13 @@ export default function WorkspaceNotificationSettings({
         setPushPermission(status.permission);
         setPushPublicKey(status.vapidPublicKey);
         setPushEndpoint(status.endpoint);
+        setPushStatusResolved(true);
         setError("");
       } catch (statusError: unknown) {
         if (active) {
           setError(
             statusError instanceof DOMException && statusError.name === "TimeoutError"
-              ? "Loading push notification settings timed out. Try again."
+              ? "Could not check push alerts. Please try again."
               : statusError instanceof Error
                 ? statusError.message
                 : "Could not load push notification settings.",
@@ -87,7 +87,6 @@ export default function WorkspaceNotificationSettings({
         }
       } finally {
         statusRequestInFlight = false;
-        if (active && showLoading) setPushStatusLoading(false);
       }
     };
     const refreshWhenVisible = () => {
@@ -97,7 +96,7 @@ export default function WorkspaceNotificationSettings({
         void refreshPushStatus();
       }, 250);
     };
-    void refreshPushStatus(true);
+    void refreshPushStatus();
     window.addEventListener("focus", refreshWhenVisible);
     document.addEventListener("visibilitychange", refreshWhenVisible);
     return () => {
@@ -173,20 +172,19 @@ export default function WorkspaceNotificationSettings({
     && "serviceWorker" in navigator;
   const pushAlertsEnabled = pushEnabled && pushPermission === "granted" && Boolean(pushEndpoint);
   const pushSettingsContextMissing = !accessToken || !workspaceId;
-  const pushSettingsPending = pushStatusLoading && !pushSettingsContextMissing;
   const pushControlDisabled = pushSettingsContextMissing
-    || pushSettingsPending
+    || !pushStatusResolved
     || pushBusy
     || !browserPushSupported
     || (!pushAvailable && !pushAlertsEnabled)
     || pushPermission === "denied";
   const pushHelperText = pushSettingsContextMissing
-    ? "Workspace access is required to load notification settings."
+    ? "Sign in and select a workspace to manage Push alerts."
     : pushPermission === "denied"
       ? "Blocked in browser settings — allow notifications for this site to enable."
       : !browserPushSupported
         ? "This browser does not support background push."
-        : !pushAvailable
+        : pushStatusResolved && !pushAvailable
           ? "Push service is not configured."
           : "Enable alerts on each device. They can arrive with the site closed when browser and system notifications are allowed.";
 
