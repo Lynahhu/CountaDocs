@@ -49,7 +49,7 @@ export async function GET(request: Request) {
   const authResult = await getWorkspaceTeamContext(request);
   if ("response" in authResult) return authResult.response;
 
-  const { adminClient, managerId, user } = authResult.context;
+  const { adminClient, managerId, user, role } = authResult.context;
   const [{ data, error }, publicKey] = await Promise.all([
     adminClient
       .from("workspace_push_subscriptions")
@@ -65,11 +65,61 @@ export async function GET(request: Request) {
     return Response.json({ error: "Could not load push notification settings." }, { status: 500 });
   }
 
+  let onboardingEligible = false;
+  if (role === "accountant") {
+    const { data: membership, error: membershipError } = await adminClient
+      .from("workspace_members")
+      .select("push_onboarding_seen_at")
+      .eq("manager_id", managerId)
+      .eq("user_id", user.id)
+      .maybeSingle();
+    if (membershipError) {
+      console.error("Could not check the Accountant's first-time push prompt:", membershipError);
+      return Response.json({ error: "Could not check the notification prompt status." }, { status: 500 });
+    }
+    onboardingEligible = membership?.push_onboarding_seen_at === null;
+  }
+
   return Response.json({
     pushAvailable: Boolean(publicKey),
     vapidPublicKey: publicKey,
     endpoints: (data ?? []).map((subscription) => subscription.endpoint),
+    onboardingEligible,
   }, { headers: { "Cache-Control": "no-store" } });
+}
+
+export async function PATCH(request: Request) {
+  const authResult = await getWorkspaceTeamContext(request);
+  if ("response" in authResult) return authResult.response;
+
+  const { adminClient, managerId, role, user } = authResult.context;
+  if (role !== "accountant") {
+    return Response.json({ error: "Only an Accountant can record this prompt." }, { status: 403 });
+  }
+
+  let payload: unknown;
+  try {
+    payload = await request.json();
+  } catch {
+    return Response.json({ error: "Request body must be valid JSON." }, { status: 400 });
+  }
+  if (!isRecord(payload) || payload.markOnboardingSeen !== true) {
+    return Response.json({ error: "A valid prompt acknowledgement is required." }, { status: 400 });
+  }
+
+  const { data, error } = await adminClient
+    .from("workspace_members")
+    .update({ push_onboarding_seen_at: new Date().toISOString() })
+    .eq("manager_id", managerId)
+    .eq("user_id", user.id)
+    .is("push_onboarding_seen_at", null)
+    .select("user_id")
+    .maybeSingle();
+  if (error) {
+    console.error("Could not record the Accountant's first-time push prompt:", error);
+    return Response.json({ error: "Could not save the notification prompt status." }, { status: 500 });
+  }
+  return Response.json({ seen: Boolean(data) });
 }
 
 export async function POST(request: Request) {

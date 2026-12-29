@@ -2,6 +2,7 @@ type WorkspacePushStatusResponse = {
   pushAvailable?: boolean;
   vapidPublicKey?: string | null;
   endpoints?: string[];
+  onboardingEligible?: boolean;
   error?: string;
 };
 
@@ -24,6 +25,7 @@ export type WorkspacePushStatus = {
   endpoint: string;
   enabled: boolean;
   permission: NotificationPermission | "unsupported";
+  onboardingEligible: boolean;
 };
 
 export function isBrowserPushSupported() {
@@ -57,11 +59,24 @@ async function fetchWorkspacePushStatus(headers: Record<string, string>): Promis
     endpoint,
     enabled: Boolean(permission === "granted" && endpoint && result.endpoints?.includes(endpoint)),
     permission,
+    onboardingEligible: Boolean(result.onboardingEligible),
   };
 }
 
 export function loadWorkspacePushStatus(headers: Record<string, string>): Promise<WorkspacePushStatus> {
   return withTimeout(fetchWorkspacePushStatus(headers), 15_000);
+}
+
+export async function markWorkspacePushOnboardingSeen(headers: Record<string, string>) {
+  const response = await fetch("/api/team/push-subscriptions", {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json", ...headers },
+    body: JSON.stringify({ markOnboardingSeen: true }),
+    signal: AbortSignal.timeout(10_000),
+  });
+  const result = await response.json() as { seen?: boolean; error?: string };
+  if (!response.ok) throw new Error(result.error || "Could not save the notification prompt status.");
+  return result.seen === true;
 }
 
 function decodeVapidPublicKey(value: string) {

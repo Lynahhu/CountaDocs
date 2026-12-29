@@ -8,6 +8,7 @@ import {
   enableWorkspacePushNotifications,
   isBrowserPushSupported,
   loadWorkspacePushStatus,
+  markWorkspacePushOnboardingSeen,
 } from "@/lib/workspace-push-client";
 import { getServerManagedAccessToken, getSupabaseClient } from "@/lib/supabase";
 
@@ -57,23 +58,21 @@ export default function WorkspaceNotificationPrompt({
 
     void (async () => {
       try {
-        if (requiresIosInstall) {
+        if (role === "manager") {
           let preference: string | null = null;
           try {
             preference = window.localStorage.getItem(preferenceKey);
           } catch (storageError: unknown) {
             console.warn("Could not read the workspace notification preference:", storageError);
           }
-          await Promise.resolve();
-          if (active && !preference) {
+          if (preference) return;
+          if (requiresIosInstall) {
             saveNotificationPreference(preferenceKey, "prompted");
             setIosInstallRequired(true);
             setOpen(true);
+            return;
           }
-          return;
         }
-        if (!isBrowserPushSupported() || Notification.permission === "denied") return;
-
         const token = await getAccessToken();
         if (!token) return;
         const headers = {
@@ -83,27 +82,25 @@ export default function WorkspaceNotificationPrompt({
         };
         const status = await loadWorkspacePushStatus(headers);
         if (!active) return;
+        if (role === "accountant") {
+          if (!status.onboardingEligible) return;
+          const seen = await markWorkspacePushOnboardingSeen(headers);
+          if (!active || !seen) return;
+        }
         if (status.enabled) {
-          try {
-            window.localStorage.setItem(preferenceKey, "enabled");
-          } catch (storageError: unknown) {
-            console.warn("Could not save the workspace notification preference:", storageError);
-          }
+          saveNotificationPreference(preferenceKey, "enabled");
           return;
         }
+        if (!requiresIosInstall && (!isBrowserPushSupported() || Notification.permission === "denied")) return;
         if (!status.pushAvailable || !status.vapidPublicKey) return;
 
-        let preference: string | null = null;
-        try {
-          preference = window.localStorage.getItem(preferenceKey);
-        } catch (storageError: unknown) {
-          console.warn("Could not read the workspace notification preference:", storageError);
-        }
-        if (active && !preference) {
+        if (role === "manager") {
           saveNotificationPreference(preferenceKey, "prompted");
-          setVapidPublicKey(status.vapidPublicKey);
-          setOpen(true);
         }
+        if (!active) return;
+        setVapidPublicKey(status.vapidPublicKey);
+        setIosInstallRequired(requiresIosInstall);
+        setOpen(true);
       } catch (statusError: unknown) {
         console.error("Could not check the workspace notification preference:", statusError);
       }

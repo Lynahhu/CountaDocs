@@ -79,7 +79,7 @@ The deadline status becomes **Overdue** when the deadline passes without an uplo
 
 ### Browser workspace push notifications
 
-The website's browser push subscriptions are scoped to the shared Manager/Accountant workspace. Apply `supabase/migrations/20261216000000_accountant_push_notifications.sql` before enabling Push alerts; it creates the protected `workspace_push_subscriptions` table used by both workspace roles.
+The website's browser push subscriptions are scoped to the shared Manager/Accountant workspace. Apply `supabase/migrations/20261216000000_accountant_push_notifications.sql` before enabling Push alerts; it creates the protected `workspace_push_subscriptions` table used by both workspace roles. Apply `supabase/migrations/20261231000003_accountant_push_onboarding_once.sql` to persist the Accountant's first-time notification onboarding state in the workspace membership.
 
 For local development, set `NEXT_PUBLIC_VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, and `WEB_PUSH_VAPID_SUBJECT` in the root `.env.local`. Generate a VAPID key pair with `npx web-push generate-vapid-keys`; keep the private key server-only and do not commit `.env.local`. The server also accepts the legacy `WEB_PUSH_VAPID_PUBLIC_KEY` and `WEB_PUSH_VAPID_PRIVATE_KEY` names for existing local setups.
 
