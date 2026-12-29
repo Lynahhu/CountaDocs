@@ -48,8 +48,6 @@ export default function WorkspaceNotificationSettings({
   const [pushSubscriptionKnown, setPushSubscriptionKnown] = useState(false);
   const [pushStatusResolved, setPushStatusResolved] = useState(false);
   const [pushBusy, setPushBusy] = useState(false);
-  const [pushTestBusy, setPushTestBusy] = useState(false);
-  const [pushTestResult, setPushTestResult] = useState("");
   const [error, setError] = useState("");
   const autoEnableAttempted = useRef(new Set<string>());
   const pushActionInFlight = useRef(false);
@@ -266,36 +264,6 @@ export default function WorkspaceNotificationSettings({
     }
   }
 
-  async function sendPushTest() {
-    if (pushTestBusy || !pushEndpoint) return;
-    setPushTestBusy(true);
-    setPushTestResult("");
-    setError("");
-    try {
-      const response = await fetch("/api/team/push-subscriptions/test", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", ...headers },
-        body: JSON.stringify({ endpoint: pushEndpoint }),
-        signal: AbortSignal.timeout(15_000),
-      });
-      const result = await response.json() as {
-        sent?: boolean;
-        providerStatusCode?: number | null;
-        error?: string;
-      };
-      if (!response.ok || !result.sent) {
-        throw new Error(result.error || "Could not send a test push notification.");
-      }
-      setPushTestResult(
-        `${t("Test push accepted by provider.")} (HTTP ${result.providerStatusCode ?? "—"})`,
-      );
-    } catch (testError: unknown) {
-      setError(testError instanceof Error ? testError.message : "Could not send a test push notification.");
-    } finally {
-      setPushTestBusy(false);
-    }
-  }
-
   function saveCustomSound(file: File | undefined) {
     if (!file || !onCustomSoundChange) return;
     if (!file.type.startsWith("audio/") || file.size < 1 || file.size > 512 * 1024) {
@@ -432,23 +400,6 @@ export default function WorkspaceNotificationSettings({
               type="checkbox"
             />
           </label>
-          {pushAlertsEnabled && (
-            <div className="team-setting-option team-setting-toggle">
-              <span>
-                <strong>{t("Test push alerts")}</strong>
-                <small>{t("Send one test notification to this device.")}</small>
-              </span>
-              <button
-                className="secondary-button"
-                disabled={pushBusy || pushTestBusy}
-                onClick={() => void sendPushTest()}
-                type="button"
-              >
-                {pushTestBusy ? t("Sending…") : t("Send test")}
-              </button>
-            </div>
-          )}
-          {pushTestResult && <p role="status">{pushTestResult}</p>}
           {error && <p className="team-error" role="alert">{t(error)}</p>}
         </div>
       </div>

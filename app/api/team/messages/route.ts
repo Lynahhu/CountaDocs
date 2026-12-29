@@ -207,7 +207,7 @@ export async function POST(request: Request) {
   after(async () => {
     const { data: notifications, error: notificationError } = await adminClient
       .from("workspace_notifications")
-      .select("id, recipient_id, title, message, related_message_id, related_file_id")
+      .select("id, recipient_id, sender_id, type, title, message, related_message_id, related_file_id")
       .eq("manager_id", managerId)
       .eq("related_message_id", data.id);
     if (notificationError) {

@@ -323,6 +323,7 @@ export default function WorkspaceTeam({
     recoveryPhone: "",
   });
   const [loading, setLoading] = useState(!joinOnly && !initialWorkspaceSnapshot);
+  const [notificationsLoaded, setNotificationsLoaded] = useState(Boolean(initialWorkspaceSnapshot));
   const [error, setError] = useState("");
   const [working, setWorking] = useState(false);
   const [invitationCode, setInvitationCode] = useState("");
@@ -406,7 +407,7 @@ export default function WorkspaceTeam({
     headers["x-workspace-role"] = role;
     return headers;
   }, [accessToken, role, workspaceId]);
-  useWorkspaceNotificationSounds(notifications, soundEnabled, loading, customSound);
+  useWorkspaceNotificationSounds(notifications, soundEnabled, loading || !notificationsLoaded, customSound);
 
   useEffect(() => {
     if (initialAccessToken) {
@@ -452,7 +453,10 @@ export default function WorkspaceTeam({
     const requestSeq = ++loadSeqRef.current;
     const loadRequest = { key: loadKey, requestSeq };
     activeLoadRef.current = loadRequest;
-    if (showLoading) setLoading(true);
+    if (showLoading) {
+      setLoading(true);
+      setNotificationsLoaded(false);
+    }
     try {
       let activeHeaders = workspaceHeaders;
       const fetchWithSessionRetry = async (url: string, init: RequestInit) => {
@@ -518,6 +522,7 @@ export default function WorkspaceTeam({
       if (role === "accountant") setLoading(false);
       if (!loadedTeam.joined) {
         setNotifications([]);
+        setNotificationsLoaded(true);
         setFiles([]);
         const snapshotKey = getAccountantWorkspaceSnapshotKey(workspaceId, loadedTeam.userProfile?.email);
         if (role === "accountant" && snapshotKey) accountantWorkspaceSnapshots.delete(snapshotKey);
@@ -576,6 +581,7 @@ export default function WorkspaceTeam({
         );
       const nextFiles = role === "manager" ? fileResult?.data ?? [] : [];
       setNotifications(nextNotifications);
+      setNotificationsLoaded(true);
       setFiles(nextFiles);
 
       const canMarkMessagesRead = role === "manager" || accountantView === "messages";

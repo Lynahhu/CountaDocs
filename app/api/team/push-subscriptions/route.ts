@@ -215,7 +215,7 @@ export async function POST(request: Request) {
     return Response.json({ error: "The browser push subscription is invalid." }, { status: 400 });
   }
 
-  const { adminClient, managerId, user } = authResult.context;
+  const { adminClient, managerId, role, user } = authResult.context;
   const { error } = await adminClient
     .from("workspace_push_subscriptions")
     .upsert({
@@ -233,6 +233,28 @@ export async function POST(request: Request) {
       message: error.message,
     });
     return Response.json({ error: "Could not enable push notifications for this workspace." }, { status: 500 });
+  }
+
+  if (role === "accountant") {
+    const { error: preferenceError } = await adminClient
+      .from("workspace_members")
+      .update({ push_enabled: true })
+      .eq("manager_id", managerId)
+      .eq("user_id", user.id)
+      .eq("role", "accountant");
+    if (preferenceError) {
+      console.error("Could not enable the Accountant's workspace push preference:", preferenceError);
+      return Response.json({ error: "Could not save the Push alerts preference." }, { status: 500 });
+    }
+  } else {
+    const { error: preferenceError } = await adminClient
+      .from("managers")
+      .update({ push_enabled: true })
+      .eq("user_id", user.id);
+    if (preferenceError) {
+      console.error("Could not enable the Manager's workspace push preference:", preferenceError);
+      return Response.json({ error: "Could not save the Push alerts preference." }, { status: 500 });
+    }
   }
 
   return Response.json({ enabled: true }, { status: 201 });
