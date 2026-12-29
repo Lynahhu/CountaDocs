@@ -111,6 +111,7 @@ export type AccountantWorkspaceChrome = {
   qrCode: string;
   userProfile: { fullName: string; email: string; recoveryPhone: string };
   notifications: TeamNotification[];
+  notificationsLoaded?: boolean;
   onMarkNotificationsRead: (id?: string) => Promise<void>;
 };
 type TeamData = {
@@ -1509,9 +1510,10 @@ export default function WorkspaceTeam({
       qrCode: team.workspace.qrCode || "",
       userProfile: accountantProfile,
       notifications,
+      notificationsLoaded,
       onMarkNotificationsRead: markNotificationsRead,
     });
-  }, [accountantProfile, markNotificationsRead, notifications, onWorkspaceChromeChange, role, team]);
+  }, [accountantProfile, markNotificationsRead, notifications, notificationsLoaded, onWorkspaceChromeChange, role, team]);
 
   useEffect(() => {
     if (role !== "accountant" || team?.joined || !accessToken) return;

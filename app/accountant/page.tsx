@@ -153,14 +153,23 @@ function AccountantWorkspaceFrame({
   const notificationRef = useRef<HTMLDivElement>(null);
 
   const notifications = chrome?.notifications ?? [];
+  const notificationsReady = chrome?.notificationsLoaded === true;
   const unreadCount = notifications.filter((item) => !item.is_read).length;
-  const prevUnreadRef = useRef(unreadCount);
+  const prevUnreadRef = useRef<number | null>(null);
   useEffect(() => {
+    if (!notificationsReady) {
+      prevUnreadRef.current = null;
+      return;
+    }
+    if (prevUnreadRef.current === null) {
+      prevUnreadRef.current = unreadCount;
+      return;
+    }
     if (unreadCount > prevUnreadRef.current) {
       setBellAnimationVersion((version) => version + 1);
     }
     prevUnreadRef.current = unreadCount;
-  }, [unreadCount]);
+  }, [notificationsReady, unreadCount]);
 
   useEffect(() => {
     if (!showNotifications) return;

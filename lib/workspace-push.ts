@@ -139,8 +139,10 @@ export async function sendWorkspacePushNotifications(
   const notificationsForRecipients = notifications.filter((notification) =>
     notification.recipient_id !== managerId
     || (
-      notification.type === "file"
-      && managerSubmissionTitles.has(notification.title)
+      (
+        (notification.type === "file" && managerSubmissionTitles.has(notification.title))
+        || notification.type === "message"
+      )
       && typeof notification.sender_id === "string"
       && notification.sender_id !== managerId
     ),
@@ -328,8 +330,10 @@ export async function sendWorkspacePushNotifications(
       if (notification.type === "nudge" || notification.type === "reminder") {
         url.set("view", "documents");
       }
-      let targetUrl = `/accountant?${url.toString()}`;
-      if (notification.target_url && notification.target_url.startsWith("/accountant?")) {
+      let targetUrl = notification.recipient_id === managerId
+        ? notification.type === "file" ? "/?view=documents" : "/?view=messages"
+        : `/accountant?${url.toString()}`;
+      if (notification.recipient_id !== managerId && notification.target_url && notification.target_url.startsWith("/accountant?")) {
         try {
           const parsedTarget = new URL(notification.target_url, "https://workspace.invalid");
           if (
