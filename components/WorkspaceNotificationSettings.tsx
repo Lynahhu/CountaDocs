@@ -389,7 +389,6 @@ export default function WorkspaceNotificationSettings({
             && pushAlertsEnabled
             && browserPushSupported
             && pushAvailable
-            && pushPermission !== "denied"
             && (pushPermission !== "granted" || !pushEndpoint || !pushSubscriptionKnown) && (
               <div className="team-setting-option team-setting-toggle">
                 <span>
