@@ -13,6 +13,9 @@ const corsHeaders = {
 type ChannelResult = {
   sent: number;
   skipped: number;
+  targetCount: number;
+  recipientCount: number;
+  checked: boolean;
   failures: string[];
 };
 
@@ -138,6 +141,9 @@ async function sendPushNotifications(
   return {
     sent: result.acceptedCount,
     skipped: result.skipped,
+    targetCount: result.targetCount,
+    recipientCount: result.recipientCount,
+    checked: true,
     failures: result.failures,
   };
 }
@@ -307,7 +313,7 @@ Deno.serve(async (request) => {
     return jsonResponse(500, { success: false, message: `Could not save the in-app reminder: ${notificationError.message}` });
   }
 
-  const push: ChannelResult = { sent: 0, skipped: 0, failures: [] };
+  const push: ChannelResult = { sent: 0, skipped: 0, targetCount: 0, recipientCount: 0, checked: false, failures: [] };
   try {
     Object.assign(
       push,
@@ -323,11 +329,14 @@ Deno.serve(async (request) => {
     push.failures.push(error instanceof Error ? error.message : "Could not send a push notification.");
   }
 
-  const whatsapp: ChannelResult = { sent: 0, skipped: 0, failures: [] };
+  const whatsapp: ChannelResult = { sent: 0, skipped: 0, targetCount: 0, recipientCount: 0, checked: false, failures: [] };
   if (client.whatsapp_opt_in) {
     try {
       await sendWhatsAppMessage(client.phone, client.company_name, client.document_set);
       whatsapp.sent = 1;
+      whatsapp.targetCount = 1;
+      whatsapp.recipientCount = 1;
+      whatsapp.checked = true;
     } catch (error) {
       whatsapp.failures.push(error instanceof Error ? error.message : "Could not send the WhatsApp reminder.");
     }
@@ -348,7 +357,14 @@ Deno.serve(async (request) => {
   return jsonResponse(200, {
     success: sentCount > 0,
     notificationId: notification.id,
-    push: { sent: push.sent, skipped: push.skipped, failures: push.failures },
+    push: {
+      sent: push.sent,
+      skipped: push.skipped,
+      targetCount: push.targetCount,
+      recipientCount: push.recipientCount,
+      checked: push.checked,
+      failures: push.failures,
+    },
     whatsapp: { sent: whatsapp.sent, skipped: whatsapp.skipped, failures: whatsapp.failures },
     message: messageSummary,
   });

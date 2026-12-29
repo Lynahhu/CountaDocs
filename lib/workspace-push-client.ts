@@ -72,10 +72,16 @@ export async function enableWorkspacePushNotifications(
     throw new Error("Allow notifications in your browser settings to enable push.");
   }
 
-  const registration = await navigator.serviceWorker.register("/sw.js", {
+  const serviceWorkerUrl = "/sw.js?v=2";
+  const serviceWorkerResponse = await fetch(serviceWorkerUrl, { cache: "no-store" });
+  if (!serviceWorkerResponse.ok) {
+    throw new Error("The workspace notification service worker could not be loaded.");
+  }
+  const registration = await navigator.serviceWorker.register(serviceWorkerUrl, {
     scope: "/",
     updateViaCache: "none",
   });
+  await registration.update();
   const activeRegistration = await navigator.serviceWorker.ready;
   if (activeRegistration.scope !== registration.scope) {
     throw new Error("The workspace notification service worker could not be activated.");

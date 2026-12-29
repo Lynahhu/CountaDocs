@@ -1,10 +1,11 @@
-import { createECDH, createHash } from "node:crypto";
+import { createECDH } from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { sendNotification, setVapidDetails, WebPushError, type PushSubscription } from "web-push";
 
 export type WorkspaceNotification = {
   id: string;
   recipient_id: string;
+  sender_id?: string | null;
   title: string;
   message: string;
   type?: string;
@@ -120,7 +121,62 @@ export async function sendWorkspacePushNotifications(
     };
   }
 
-  const recipientIds = Array.from(new Set(notifications.map((notification) => notification.recipient_id)));
+  const managerSubmissionTitles = new Set(["Document submitted", "Document uploaded", "Request complete"]);
+  const notificationsForRecipients = notifications.filter((notification) =>
+    notification.recipient_id !== managerId
+    || (
+      notification.type === "file"
+      && managerSubmissionTitles.has(notification.title)
+      && typeof notification.sender_id === "string"
+      && notification.sender_id !== managerId
+    ),
+  );
+  const membershipCheckIds = Array.from(new Set(notificationsForRecipients.flatMap((notification) =>
+    notification.recipient_id === managerId
+      ? notification.sender_id ? [notification.sender_id] : []
+      : [notification.recipient_id],
+  )));
+  if (!membershipCheckIds.length) {
+    return {
+      status: "no_subscriptions",
+      attempted: 0,
+      sent: 0,
+      failed: 0,
+      recipientsWithoutSubscription: 0,
+    };
+  }
+  const { data: accountantMembers, error: membershipError } = await adminClient
+    .from("workspace_members")
+    .select("user_id")
+    .eq("manager_id", managerId)
+    .eq("role", "accountant")
+    .in("user_id", membershipCheckIds);
+  if (membershipError) {
+    console.error("Could not verify workspace push recipients:", membershipError);
+    return {
+      status: "failed",
+      attempted: 0,
+      sent: 0,
+      failed: membershipCheckIds.length,
+      recipientsWithoutSubscription: 0,
+    };
+  }
+  const accountantUserIds = new Set((accountantMembers ?? []).map((member) => member.user_id));
+  const routedNotifications = notificationsForRecipients.filter((notification) =>
+    notification.recipient_id === managerId
+      ? typeof notification.sender_id === "string" && accountantUserIds.has(notification.sender_id)
+      : accountantUserIds.has(notification.recipient_id),
+  );
+  const recipientIds = Array.from(new Set(routedNotifications.map((notification) => notification.recipient_id)));
+  if (!recipientIds.length) {
+    return {
+      status: "no_subscriptions",
+      attempted: 0,
+      sent: 0,
+      failed: 0,
+      recipientsWithoutSubscription: 0,
+    };
+  }
   let subscriptionQuery = adminClient
     .from("workspace_push_subscriptions")
     .select("id, user_id, endpoint, p256dh, auth")
@@ -163,7 +219,7 @@ export async function sendWorkspacePushNotifications(
     !subscriptionsByUser.has(recipientId),
   ).length;
 
-  const deliveries = notifications.flatMap((notification) =>
+  const deliveries = routedNotifications.flatMap((notification) =>
     (subscriptionsByUser.get(notification.recipient_id) ?? []).map(async (subscription) => {
       const browserSubscription: PushSubscription = {
         endpoint: subscription.endpoint,
@@ -194,7 +250,14 @@ export async function sendWorkspacePushNotifications(
           console.warn("Ignoring an invalid workspace notification destination:", targetError);
         }
       }
-      const tag = createHash("sha256").update(notification.id).digest("hex").slice(0, 24);
+      const overdue = pushCopy.title.startsWith("Overdue:")
+        || notification.title === "Overdue documents";
+      const tagType = overdue
+        ? "overdue"
+        : notification.type === "reminder" || notification.type === "nudge"
+          ? "reminder"
+          : "workspace";
+      const tag = `${tagType}-${notification.id}`;
       try {
         await sendNotification(browserSubscription, JSON.stringify({
           title: pushCopy.title,

@@ -302,7 +302,7 @@ export async function POST(request: Request) {
         ? `${accountantName} completed ${requestedDocument.label} (${requiredCount} ${requiredCount === 1 ? "document" : "documents"} required).`
         : `${accountantName} uploaded ${safeName} for ${requestedDocument.label}; the request is still incomplete.`,
     })
-    .select("id, recipient_id, title, message, related_message_id, related_file_id");
+    .select("id, recipient_id, sender_id, title, message, related_message_id, related_file_id, type");
   if (managerNotifError) {
     console.error("Could not create the manager workspace document notification:", managerNotifError);
   } else if (managerNotifs?.length) {

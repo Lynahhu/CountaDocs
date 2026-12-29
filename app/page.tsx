@@ -5001,6 +5001,7 @@ export default function Home() {
               sentCount?: unknown;
               pushDelivery?: {
                 status?: string;
+                attempted?: number;
                 sent?: number;
                 failed?: number;
                 recipientsWithoutSubscription?: number;
@@ -5024,13 +5025,39 @@ export default function Home() {
           if (typeof data?.notificationId !== "string" || typeof data?.message !== "string") {
             throw new Error("The client notification service returned an invalid response.");
           }
-          return data.message;
+          const delivery = data as {
+            message: string;
+            push?: { sent?: unknown; targetCount?: unknown; recipientCount?: unknown; checked?: unknown };
+            whatsapp?: { sent?: unknown };
+          };
+          const clientPushChecked = delivery.push?.checked === true
+            && typeof delivery.push.targetCount === "number"
+            && Number.isFinite(delivery.push.targetCount)
+            && delivery.push.targetCount >= 0;
+          const count = (value: unknown) =>
+            typeof value === "number" && Number.isFinite(value) && value >= 0
+              ? Math.floor(value)
+              : 0;
+          return {
+            message: delivery.message,
+            clientPushSent: count(delivery.push?.sent),
+            clientPushTargetCount: count(delivery.push?.targetCount),
+            clientPushChecked,
+            clientAccountCount: count(delivery.push?.recipientCount),
+            whatsappSent: count(delivery.whatsapp?.sent),
+          };
         })(),
       ]);
 
       const workspaceSentCount = workspaceResult.status === "fulfilled" ? workspaceResult.value.sentCount : 0;
-      const clientReminderSaved = clientResult.status === "fulfilled";
-      if (workspaceSentCount === 0 && !clientReminderSaved) {
+      const clientDelivery = clientResult.status === "fulfilled" ? clientResult.value : null;
+      const clientReminderQueued = Boolean(
+        clientDelivery
+        && (clientDelivery.clientAccountCount > 0
+          || clientDelivery.clientPushSent > 0
+          || clientDelivery.whatsappSent > 0),
+      );
+      if (workspaceSentCount === 0 && !clientReminderQueued) {
         if (!wasAlreadyNudged) {
           setNudgedClients((current) => {
             const next = new Set(current);
@@ -5042,15 +5069,28 @@ export default function Home() {
       const pushDelivery = workspaceResult.status === "fulfilled"
         ? workspaceResult.value.pushDelivery
         : undefined;
-      const pushDeliveryNotice = pushDelivery?.status === "delivered"
-        ? t("Background push accepted by the push service.")
-        : pushDelivery?.status === "no_subscriptions"
-          ? t("Background push not sent: the Accountant has no active device subscription.")
+      const pushAccepted = (pushDelivery?.sent ?? 0) > 0 || (clientDelivery?.clientPushSent ?? 0) > 0;
+      const noPushDevicesFound = pushDelivery?.status === "no_subscriptions"
+        && (pushDelivery.recipientsWithoutSubscription ?? 0) > 0
+        && clientDelivery !== null
+        && clientDelivery.clientPushChecked
+        && clientDelivery.clientPushTargetCount === 0;
+      const pushDeliveryNotice = pushAccepted
+        ? t("Push notification accepted.")
+        : noPushDevicesFound
+          ? t("Sent to Accountant workspace. No push-enabled device found yet.")
           : pushDelivery?.status === "not_configured"
             ? t("Background push is not configured on the server.")
-            : pushDelivery
-              ? t("Background push delivery failed.")
-              : "";
+            : pushDelivery?.status === "failed" || (clientDelivery?.clientPushTargetCount ?? 0) > 0
+              ? t("Push delivery failed.")
+              : pushDelivery || clientDelivery
+                ? t("No push delivery was confirmed.")
+                : "";
+      const clientChannelNotice = clientDelivery?.whatsappSent
+        ? t("Client WhatsApp reminder accepted.")
+        : clientResult.status === "rejected"
+          ? `Client reminder failed: ${clientResult.reason instanceof Error ? clientResult.reason.message : "unknown error"}`
+          : "";
       const results = [
         workspaceSentCount > 0
           ? `Accountant workspace notified (${workspaceSentCount}).`
@@ -5058,9 +5098,7 @@ export default function Home() {
             ? `Accountant workspace alert failed: ${workspaceResult.reason instanceof Error ? workspaceResult.reason.message : "unknown error"}`
             : "No Accountant workspace members were notified.",
         pushDeliveryNotice,
-        clientResult.status === "fulfilled"
-          ? clientResult.value
-          : `Client reminder failed: ${clientResult.reason instanceof Error ? clientResult.reason.message : "unknown error"}`,
+        clientChannelNotice,
       ];
       setClientNotice(results.join(" "));
     } catch (error: unknown) {

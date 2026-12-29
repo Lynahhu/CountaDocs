@@ -18,9 +18,10 @@ self.addEventListener("push", (event) => {
 
   event.waitUntil(self.registration.showNotification(payload.title || "CountaDocs", {
     body: payload.body || "You have a new workspace notification.",
-    tag: payload.tag || "countadocs-workspace",
-    icon: "/countadocs-mark.png",
-    badge: "/countadocs-mark.png",
+    tag: payload.tag || "workspace-notification",
+    renotify: false,
+    icon: "/icons/push-icon-192.png?v=2",
+    badge: "/icons/push-icon-192.png?v=2",
     data: { url: payload.url || "/accountant" },
   }));
 });

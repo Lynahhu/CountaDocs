@@ -2,6 +2,7 @@ import { checkRateLimit } from "@/lib/rate-limit";
 import { resolveConnectedAccountantForWorkspace } from "@/lib/client-accountant-sync";
 import { getWorkspaceTeamContext } from "@/lib/workspace-team-server";
 import { isMissingWorkspaceNotificationTargetUrl } from "@/lib/workspace-notification-schema";
+import { getRequiredDocumentCount } from "@/lib/client-request-progress";
 import { sendWorkspacePushNotifications, type WorkspaceNotification } from "@/lib/workspace-push";
 
 const notificationTypes = new Set(["nudge", "reminder", "update"]);
@@ -81,12 +82,18 @@ export async function POST(request: Request) {
     deadline_at: string | null;
     status: string;
   } | null = null;
+  let linkedClient: {
+    label: string;
+    deadline_at: string | null;
+    required_document_count: number;
+    uploaded_count: number;
+  } | null = null;
   let uploadedCount = 0;
   let clientRecipientIds: string[] | null = null;
   if (clientId !== null) {
     const { data: client, error: clientError } = await adminClient
       .from("clients")
-      .select("email")
+      .select("email, document_set, deadline_at")
       .eq("id", clientId)
       .eq("manager_id", managerId)
       .maybeSingle();
@@ -96,6 +103,23 @@ export async function POST(request: Request) {
     }
     if (!client) {
       return Response.json({ error: "That client was not found in this workspace." }, { status: 404 });
+    }
+    const { count: clientUploadedCount, error: clientDocumentsError } = await adminClient
+      .from("client_documents")
+      .select("id", { count: "exact", head: true })
+      .eq("client_id", clientId);
+    if (clientDocumentsError) {
+      console.error("Could not check the client's uploaded documents for a workspace nudge:", clientDocumentsError);
+      return Response.json({ error: "Could not verify the client's upload progress." }, { status: 500 });
+    }
+    const requestLabel = typeof client.document_set === "string" ? client.document_set.trim() : "";
+    if (requestLabel) {
+      linkedClient = {
+        label: requestLabel,
+        deadline_at: typeof client.deadline_at === "string" ? client.deadline_at : null,
+        required_document_count: getRequiredDocumentCount(requestLabel),
+        uploaded_count: clientUploadedCount ?? 0,
+      };
     }
 
     const { data: requests, error: requestsError } = await adminClient
@@ -226,11 +250,18 @@ export async function POST(request: Request) {
   }
 
   const managerName = managerProfile?.full_name || user.email?.split("@")[0] || "Your manager";
-  const requestIsOverdue = linkedRequest
+  const now = Date.now();
+  const linkedRequestIsOverdue = linkedRequest
     && (type === "nudge" || type === "reminder")
     && linkedRequest.deadline_at !== null
-    && Date.parse(linkedRequest.deadline_at) < Date.now()
+    && Date.parse(linkedRequest.deadline_at) < now
     && uploadedCount < linkedRequest.required_document_count;
+  const linkedClientIsOverdue = linkedClient
+    && (type === "nudge" || type === "reminder")
+    && linkedClient.deadline_at !== null
+    && Date.parse(linkedClient.deadline_at) < now
+    && linkedClient.uploaded_count < linkedClient.required_document_count;
+  const requestIsOverdue = Boolean(linkedRequestIsOverdue || linkedClientIsOverdue);
   const titlePrefix = requestIsOverdue
     ? `Overdue ${type === "reminder" ? "reminder" : "nudge"}`
     : type === "update" ? "Important update" : type === "reminder" ? "Reminder" : "Nudge";
@@ -286,6 +317,20 @@ export async function POST(request: Request) {
       return {
         ...notification,
         pushTitle: `Overdue: ${linkedRequest.label}`,
+        pushBody: `Past deadline (${deadlineDate}) — action needed`,
+      };
+    }
+
+    if (linkedClientIsOverdue && linkedClient?.deadline_at) {
+      const deadlineDate = new Intl.DateTimeFormat("en-GB", {
+        day: "numeric",
+        month: "short",
+        year: "numeric",
+        timeZone: "UTC",
+      }).format(new Date(linkedClient.deadline_at));
+      return {
+        ...notification,
+        pushTitle: `Overdue: ${linkedClient.label}`,
         pushBody: `Past deadline (${deadlineDate}) — action needed`,
       };
     }

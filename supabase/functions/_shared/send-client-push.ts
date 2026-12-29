@@ -13,6 +13,7 @@ export type ExpoPushTicket = {
 
 export type ClientPushResult = {
   targetCount: number;
+  recipientCount: number;
   acceptedCount: number;
   skipped: number;
   tickets: ExpoPushTicket[];
@@ -31,6 +32,7 @@ export async function sendClientPush(
 ): Promise<ClientPushResult> {
   const result: ClientPushResult = {
     targetCount: 0,
+    recipientCount: 0,
     acceptedCount: 0,
     skipped: 0,
     tickets: [],
@@ -44,6 +46,7 @@ export async function sendClientPush(
   if (membersError) throw new Error(`Could not look up client app accounts: ${membersError.message}`);
 
   const memberIds = (members ?? []).map((member: { user_id: string }) => member.user_id);
+  result.recipientCount = memberIds.length;
   if (memberIds.length === 0) {
     result.skipped = 1;
     result.failures.push("No verified client app account is linked to this email yet.");
