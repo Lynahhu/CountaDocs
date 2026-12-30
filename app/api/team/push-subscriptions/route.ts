@@ -270,8 +270,10 @@ export async function DELETE(request: Request) {
   } catch {
     return Response.json({ error: "Request body must be valid JSON." }, { status: 400 });
   }
-  const endpoint = isRecord(payload) && typeof payload.endpoint === "string" ? payload.endpoint : "";
-  if (endpoint.length > 2048 || !isAllowedPushEndpoint(endpoint)) {
+  const endpoint = isRecord(payload) && typeof payload.endpoint === "string"
+    ? payload.endpoint.trim()
+    : "";
+  if (endpoint && (endpoint.length > 2048 || !isAllowedPushEndpoint(endpoint))) {
     return Response.json({ error: "A valid browser push endpoint is required." }, { status: 400 });
   }
 
@@ -308,6 +310,13 @@ export async function DELETE(request: Request) {
       });
       return Response.json({ error: "Could not save the Push alerts preference." }, { status: 500 });
     }
+  }
+  if (!endpoint) {
+    return Response.json({
+      enabled: false,
+      pushEnabled: false,
+      unsubscribeDevice: false,
+    });
   }
   const { error } = await adminClient
     .from("workspace_push_subscriptions")

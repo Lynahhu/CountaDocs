@@ -229,6 +229,7 @@ export default function WorkspaceNotificationSettings({
     pushActionInFlight.current = true;
     const revision = ++pushStatusRevision.current;
     setPushBusy(true);
+    setPushEnabled(false);
     setError("");
     try {
       const deviceDisabled = await disableWorkspacePushNotifications(headers, pushEndpoint);
