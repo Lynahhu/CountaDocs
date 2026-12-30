@@ -6,7 +6,7 @@ import {
   getWorkspaceTeamContext,
 } from "@/lib/workspace-team-server";
 import { isMissingColumnError } from "@/lib/workspace-access-server";
-import { sendWorkspacePushNotifications } from "@/lib/workspace-push";
+import { formatMessagePushCopy, sendWorkspacePushNotifications } from "@/lib/workspace-push";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -136,6 +136,23 @@ export async function POST(request: Request) {
       if (!insertedClientMessage) {
         return Response.json({ error: "The database did not confirm the message." }, { status: 502 });
       }
+
+      after(async () => {
+        try {
+          const pushCopy = formatMessagePushCopy(senderName, content, targetClient.document_set);
+          await sendWorkspacePushNotifications(adminClient, managerId, [{
+            id: insertedClientMessage.id,
+            recipient_id: managerId,
+            sender_id: user.id,
+            type: "message",
+            title: pushCopy.title,
+            message: pushCopy.body,
+            related_message_id: insertedClientMessage.id,
+          }]);
+        } catch (pushError: unknown) {
+          console.error("Could not send manager push notification for accountant message:", pushError);
+        }
+      });
 
       return Response.json({
         data: {

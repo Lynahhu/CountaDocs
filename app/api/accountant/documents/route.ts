@@ -283,9 +283,8 @@ export async function POST(request: Request) {
     return databaseErrorResponse("load the updated Accountant request for", requestUpdateError);
   }
 
-  const requiredCount = Math.max(1, requestedDocument.required_document_count);
-  const requestComplete = updatedRequest?.status === "submitted";
-  const submittedAt = requestComplete ? updatedRequest?.submitted_at ?? data.created_at : null;
+  const requestComplete = true;
+  const submittedAt = updatedRequest?.submitted_at ?? data.created_at;
 
   const accountantName = typeof user.user_metadata?.full_name === "string" && user.user_metadata.full_name.trim()
     ? user.user_metadata.full_name.trim()

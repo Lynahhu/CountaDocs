@@ -29,7 +29,8 @@ export async function GET(request: Request) {
     .from("workspace_notifications")
     .select("id, sender_id, type, title, message, related_message_id, related_file_id, target_url, is_read, created_at")
     .eq("manager_id", managerId)
-    .eq("recipient_id", user.id);
+    .eq("recipient_id", user.id)
+    .neq("type", "message");
   if (accountantView) {
     for (const title of managerOnlyDocumentNotificationTitles) {
       notificationsQuery = notificationsQuery.neq("title", title);
@@ -43,7 +44,8 @@ export async function GET(request: Request) {
       .from("workspace_notifications")
       .select("id, sender_id, type, title, message, related_message_id, related_file_id, is_read, created_at")
       .eq("manager_id", managerId)
-      .eq("recipient_id", user.id);
+      .eq("recipient_id", user.id)
+      .neq("type", "message");
     if (accountantView) {
       for (const title of managerOnlyDocumentNotificationTitles) {
         fallbackQuery = fallbackQuery.neq("title", title);
@@ -54,9 +56,12 @@ export async function GET(request: Request) {
       .limit(100);
     if (fallback.error) return databaseErrorResponse("load", fallback.error);
     const notifications = (fallback.data ?? []).filter((notification) =>
-      !accountantView
-      || notification.type !== "file"
-      || !managerOnlyDocumentNotificationTitles.includes(notification.title)
+      notification.type !== "message"
+      && (
+        !accountantView
+        || notification.type !== "file"
+        || !managerOnlyDocumentNotificationTitles.includes(notification.title)
+      )
     );
     return Response.json({
       data: notifications.map((notification) => ({ ...notification, target_url: null })),
@@ -65,9 +70,12 @@ export async function GET(request: Request) {
   if (error) return databaseErrorResponse("load", error);
 
   const notifications = (data ?? []).filter((notification) =>
-    !accountantView
-    || notification.type !== "file"
-    || !managerOnlyDocumentNotificationTitles.includes(notification.title)
+    notification.type !== "message"
+    && (
+      !accountantView
+      || notification.type !== "file"
+      || !managerOnlyDocumentNotificationTitles.includes(notification.title)
+    )
   );
   return Response.json({ data: notifications }, { headers: { "Cache-Control": "no-store" } });
 }

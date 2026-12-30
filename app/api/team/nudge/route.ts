@@ -156,7 +156,7 @@ export async function POST(request: Request) {
     }
     clientRecipientIds = Array.from(new Set(
       (requests ?? [])
-        .filter((item) => (uploadedCounts.get(item.id) ?? 0) < item.required_document_count)
+        .filter((item) => (uploadedCounts.get(item.id) ?? 0) < 1)
         .map((item) => item.accountant_id),
     ));
 

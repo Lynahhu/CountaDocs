@@ -1,4 +1,7 @@
+import { after } from "next/server";
 import { getRequestAuthContext } from "@/lib/manager-auth-server";
+import { resolveConnectedAccountantForWorkspace } from "@/lib/client-accountant-sync";
+import { formatMessagePushCopy, sendWorkspacePushNotifications } from "@/lib/workspace-push";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 
 const clientIdPattern = /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\d+)$/i;
@@ -503,7 +506,7 @@ export async function POST(request: Request) {
 
   const { data: client, error: clientError } = await adminClient
     .from("clients")
-    .select("id")
+    .select("id, email, document_set")
     .eq("id", clientId)
     .eq("manager_id", user.id)
     .abortSignal(AbortSignal.timeout(messageDatabaseTimeoutMs))
@@ -573,5 +576,35 @@ export async function POST(request: Request) {
   }
 
   if (!data) return errorResponse("The database returned no message row after insertion.", 502);
+
+  after(async () => {
+    try {
+      const connected = await resolveConnectedAccountantForWorkspace(adminClient, user.id, {
+        accountantEmail: typeof client.email === "string" ? client.email : null,
+      });
+      if (connected.error || !connected.accountantId) return;
+      const managerName = typeof user.user_metadata?.full_name === "string" && user.user_metadata.full_name.trim()
+        ? user.user_metadata.full_name.trim()
+        : user.email?.split("@")[0] || "Manager";
+      const insertedMessageId = (data as unknown as { id?: string }).id ?? `${Date.now()}`;
+      const pushCopy = formatMessagePushCopy(
+        managerName,
+        messageBody,
+        typeof client.document_set === "string" ? client.document_set : null,
+      );
+      await sendWorkspacePushNotifications(adminClient, user.id, [{
+        id: insertedMessageId,
+        recipient_id: connected.accountantId,
+        sender_id: user.id,
+        type: "message",
+        title: pushCopy.title,
+        message: pushCopy.body,
+        related_message_id: insertedMessageId,
+      }]);
+    } catch (pushError: unknown) {
+      console.error("Could not send accountant push notification for manager message:", pushError);
+    }
+  });
+
   return Response.json({ data, error: null }, { status: 201 });
 }

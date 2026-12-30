@@ -25,6 +25,7 @@ import {
 } from "@/lib/workspace-notifications";
 import WorkspaceNotificationSettings from "@/components/WorkspaceNotificationSettings";
 import { useWorkspaceNotificationSounds } from "@/components/useWorkspaceNotificationSounds";
+import { useWorkspaceTypingIndicator } from "@/components/useWorkspaceTypingIndicator";
 import { getServerManagedAccessToken, getSupabaseClient, restoreServerManagedSession } from "@/lib/supabase";
 
 type TeamRole = "manager" | "accountant";
@@ -112,6 +113,7 @@ export type AccountantWorkspaceChrome = {
   userProfile: { fullName: string; email: string; recoveryPhone: string };
   notifications: TeamNotification[];
   notificationsLoaded?: boolean;
+  unreadMessagesCount?: number;
   onMarkNotificationsRead: (id?: string) => Promise<void>;
 };
 type TeamData = {
@@ -371,7 +373,7 @@ export default function WorkspaceTeam({
   }
   const soundPreferenceKey = getWorkspaceSoundPreferenceKey(role);
   const [soundEnabled, setSoundEnabled] = useState(() => {
-    const defaultEnabled = role === "accountant";
+    const defaultEnabled = true;
     if (typeof window === "undefined") return defaultEnabled;
     try {
       const savedPreference = window.localStorage.getItem(soundPreferenceKey);
@@ -409,6 +411,20 @@ export default function WorkspaceTeam({
     return headers;
   }, [accessToken, role, workspaceId]);
   useWorkspaceNotificationSounds(notifications, soundEnabled, loading || !notificationsLoaded, customSound);
+  const typingSupabase = useMemo(() => getSupabaseClient(), []);
+  const {
+    typingSenderName,
+    handleTypingChange,
+    stopTyping,
+  } = useWorkspaceTypingIndicator({
+    supabase: typingSupabase,
+    accessToken,
+    workspaceId: team?.workspace?.id ?? workspaceId,
+    currentUserId: team?.currentUserId,
+    currentUserName: accountantProfile.fullName.trim() || (role === "manager" ? "Manager" : "Accountant"),
+    currentRole: role,
+    enabled: Boolean(team?.joined && (role === "manager" || accountantView === "messages")),
+  });
 
   useEffect(() => {
     if (initialAccessToken) {
@@ -1102,6 +1118,7 @@ export default function WorkspaceTeam({
     const content = messageDraft.trim();
     const replyToMessageId = options?.replyToMessageId ?? null;
     if (!content || sendingMessage || !team?.joined || !team.currentUserId) return;
+    stopTyping();
     loadSeqRef.current += 1;
     setSendingMessage(true);
     setError("");
@@ -1502,6 +1519,11 @@ export default function WorkspaceTeam({
 
   useEffect(() => {
     if (role !== "accountant" || !onWorkspaceChromeChange || !team?.joined || !team.workspace) return;
+    const unreadMessagesCount = (team.messages ?? []).filter((message) =>
+      (message.sender_id !== team.currentUserId || message.sender_role !== role)
+      && !message.read_by_ids.includes(team.currentUserId)
+      && !message.is_read
+    ).length;
     onWorkspaceChromeChange({
       workspaceId: team.workspace.id,
       publicWorkspaceId: team.workspace.publicWorkspaceId || "WS-00001",
@@ -1511,6 +1533,7 @@ export default function WorkspaceTeam({
       userProfile: accountantProfile,
       notifications,
       notificationsLoaded,
+      unreadMessagesCount,
       onMarkNotificationsRead: markNotificationsRead,
     });
   }, [accountantProfile, markNotificationsRead, notifications, notificationsLoaded, onWorkspaceChromeChange, role, team]);
@@ -2181,9 +2204,13 @@ export default function WorkspaceTeam({
               onTogglePin={(messageId, pinned) => toggleTeamMessagePin(messageId, pinned)}
               onDeleteMessage={deleteTeamMessage}
               messageDraft={messageDraft}
-              onMessageDraftChange={setMessageDraft}
+              onMessageDraftChange={(value) => {
+                setMessageDraft(value);
+                handleTypingChange(value);
+              }}
               onSend={(event, options) => void sendMessage(event, options)}
               sending={sendingMessage}
+              typingSenderName={typingSenderName}
               workspaceName={team.workspace?.name ?? "Workspace"}
             />
           ) : (

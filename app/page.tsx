@@ -12,6 +12,7 @@ import DeadlineTimerPreview from "@/components/DeadlineTimerPreview";
 import WorkspaceTeam from "@/components/WorkspaceTeam";
 import WorkspaceNotificationSettings from "@/components/WorkspaceNotificationSettings";
 import { useWorkspaceNotificationSounds } from "@/components/useWorkspaceNotificationSounds";
+import { useWorkspaceTypingIndicator } from "@/components/useWorkspaceTypingIndicator";
 import WorkspaceNotificationPrompt from "@/components/WorkspaceNotificationPrompt";
 import {
   getServerManagedAccessToken,
@@ -1236,18 +1237,19 @@ export default function Home() {
   const [workspaceNotificationError, setWorkspaceNotificationError] = useState("");
   const [workspaceRealtimeError, setWorkspaceRealtimeError] = useState("");
   const [workspaceSoundEnabled, setWorkspaceSoundEnabled] = useState(() => {
-    if (typeof window === "undefined") return false;
+    if (typeof window === "undefined") return true;
     try {
-      return window.localStorage.getItem("countadocs-workspace-sound-enabled") === "true";
+      const saved = window.localStorage.getItem("countadocs-workspace-sound-enabled");
+      return saved === null ? true : saved === "true";
     } catch (storageError: unknown) {
       console.warn("Could not load the workspace notification sound setting:", storageError);
-      return false;
+      return true;
     }
   });
   useWorkspaceNotificationSounds(
     workspaceNotifications,
     workspaceSoundEnabled,
-    !authUser || workspacePlan !== "pro" || !workspaceNotificationsLoaded,
+    !authUser || !workspaceNotificationsLoaded,
   );
   const [teamMessageToFocus, setTeamMessageToFocus] = useState<string | null>(null);
   const [teamFileToFocus, setTeamFileToFocus] = useState<string | null>(null);
@@ -1297,6 +1299,17 @@ export default function Home() {
   const [highlightedPinnedMessageId, setHighlightedPinnedMessageId] = useState<string | null>(null);
   const pinnedMessageHighlightTimeoutRef = useRef<number | null>(null);
   const [messagesToast, setMessagesToast] = useState("");
+  const [incomingMessageToast, setIncomingMessageToast] = useState<{ clientId: string; senderName: string; body: string } | null>(null);
+  const incomingMessageToastTimerRef = useRef<number | null>(null);
+  const viewRef = useRef(view);
+  const selectedMessageClientIdRef = useRef(selectedMessageClientId);
+  useEffect(() => {
+    viewRef.current = view;
+    selectedMessageClientIdRef.current = selectedMessageClientId;
+  }, [selectedMessageClientId, view]);
+  useEffect(() => () => {
+    if (incomingMessageToastTimerRef.current !== null) window.clearTimeout(incomingMessageToastTimerRef.current);
+  }, []);
   useEffect(() => () => {
     if (pinnedMessageHighlightTimeoutRef.current !== null) {
       window.clearTimeout(pinnedMessageHighlightTimeoutRef.current);
@@ -1385,6 +1398,9 @@ export default function Home() {
   const [secureLinkCopied, setSecureLinkCopied] = useState(false);
   const copiedLinkTimerRef = useRef<number | null>(null);
   const [selectedShareDocumentIds, setSelectedShareDocumentIds] = useState<Set<string>>(() => new Set());
+  const [documentSelectionMode, setDocumentSelectionMode] = useState(false);
+  const [bulkRemovingDocuments, setBulkRemovingDocuments] = useState(false);
+  const [bulkDownloadingDocuments, setBulkDownloadingDocuments] = useState(false);
   const longPressTimerRef = useRef<number | null>(null);
   const longPressStartRef = useRef<{ x: number; y: number } | null>(null);
   const [savedShareEmails, setSavedShareEmails] = useState<string[]>([]);
@@ -1417,6 +1433,21 @@ export default function Home() {
   useEffect(() => () => {
     if (longPressTimerRef.current !== null) window.clearTimeout(longPressTimerRef.current);
   }, []);
+  useEffect(() => {
+    if (view !== "Documents" || (!documentSelectionMode && selectedShareDocumentIds.size === 0)) return;
+    const handleDoubleClickAway = (event: MouseEvent) => {
+      if (
+        event.target instanceof Element
+        && event.target.closest(".document-card, .documents-bulk-toolbar, .document-share-modal")
+      ) {
+        return;
+      }
+      setDocumentSelectionMode(false);
+      setSelectedShareDocumentIds(new Set());
+    };
+    document.addEventListener("dblclick", handleDoubleClickAway);
+    return () => document.removeEventListener("dblclick", handleDoubleClickAway);
+  }, [documentSelectionMode, selectedShareDocumentIds.size, view]);
   useEffect(() => {
     let savedProvider: string | null;
     try {
@@ -1854,6 +1885,21 @@ export default function Home() {
   const localizedView = (item: View) => t(item);
   const localizedNavItem = (item: View) => item === "Dashboard" ? t("Home") : localizedView(item);
   const profileName = profileText(authUser, ["full_name", "name", "display_name"], authUser?.email?.split("@")[0] || authUser?.phone || t("Account owner"));
+  const typingSupabase = useMemo(() => getSupabaseClient(), []);
+  const {
+    typingSenderName: managerTypingSenderName,
+    handleTypingChange: handleManagerTypingChange,
+    stopTyping: stopManagerTyping,
+  } = useWorkspaceTypingIndicator({
+    supabase: typingSupabase,
+    accessToken: managerAccessToken,
+    workspaceId: authUser?.id,
+    currentUserId: authUser?.id,
+    currentUserName: profileName,
+    currentRole: "manager",
+    clientId: selectedMessageClientId,
+    enabled: Boolean(authUser && view === "Messages" && selectedMessageClientId),
+  });
   const profileContact = authUser?.email ?? authUser?.phone ?? "";
   const profileContactLabel = authUser?.email ? t("Email address") : t("Phone number");
   const profileContactType = authUser?.email ? "email" : "tel";
@@ -2229,7 +2275,6 @@ export default function Home() {
     const userId = authUser?.id;
     const supabase = getSupabaseClient();
     if (!userId || !supabase) return;
-    if (workspacePlan !== "pro") return;
 
     let active = true;
     let notificationRequestInFlight = false;
@@ -2241,12 +2286,11 @@ export default function Home() {
       }
       notificationRequestInFlight = true;
       try {
-        const { data: sessionData, error: sessionError } = await supabase.auth.getSession();
-        if (sessionError) throw sessionError;
-        if (!sessionData.session) return;
+        const token = await getServerManagedAccessToken(supabase);
+        if (!token) return;
         const response = await fetch("/api/team/notifications", {
           cache: "no-store",
-          headers: { Authorization: `Bearer ${sessionData.session.access_token}` },
+          headers: { Authorization: `Bearer ${token}` },
         });
         const result = await response.json() as { data?: WorkspaceNotification[]; error?: string };
         if (!response.ok) throw new Error(result.error || "Could not load workspace notifications.");
@@ -2315,7 +2359,7 @@ export default function Home() {
       document.removeEventListener("visibilitychange", refreshWhenVisible);
       if (channel) void supabase.removeChannel(channel);
     };
-  }, [authUser?.id, workspacePlan]);
+  }, [authUser?.id]);
 
   useEffect(() => {
     const userId = authUser?.id;
@@ -3160,6 +3204,24 @@ export default function Home() {
             next.push(incoming);
             return next.sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
           });
+          if (
+            payload.eventType === "INSERT"
+            && incoming.senderRole !== "manager"
+            && (viewRef.current !== "Messages" || selectedMessageClientIdRef.current !== incoming.clientId)
+          ) {
+            const senderClient = clientsById.get(incoming.clientId);
+            setIncomingMessageToast({
+              clientId: incoming.clientId,
+              senderName: senderClient?.name || t("Accountant"),
+              body: incoming.body,
+            });
+            if (incomingMessageToastTimerRef.current !== null) {
+              window.clearTimeout(incomingMessageToastTimerRef.current);
+            }
+            incomingMessageToastTimerRef.current = window.setTimeout(() => {
+              setIncomingMessageToast(null);
+            }, 5000);
+          }
         });
 
       if (supportsSystemEvents) {
@@ -3587,14 +3649,7 @@ export default function Home() {
       && request.label === client.documentSet
       && request.status !== "cancelled"
     );
-    const requiredCount = Math.max(
-      getRequiredDocumentCount(client.documentSet),
-      ...linkedRequests.map((request) =>
-        Number.isFinite(request.required_document_count)
-          ? Math.max(1, request.required_document_count)
-          : getRequiredDocumentCount(request.label)
-      ),
-    );
+    const requiredCount = 1;
     const accountantUploadedCount = linkedRequests.reduce(
       (count, request) => Math.max(count, Number.isFinite(request.uploaded_count) ? request.uploaded_count : 0),
       0,
@@ -3604,8 +3659,8 @@ export default function Home() {
     return {
       uploadedCount,
       requiredCount,
-      progress: Math.round((uploadedCount / requiredCount) * 100),
-      isComplete: uploadedCount >= requiredCount,
+      progress: uploadedCount >= 1 ? 100 : 0,
+      isComplete: uploadedCount >= 1,
     };
   };
   const realRequests: DocumentRequest[] = clients.map((client, index) => {
@@ -4570,6 +4625,7 @@ export default function Home() {
   }
 
   function toggleShareDocumentSelection(id: string) {
+    setDocumentSelectionMode(true);
     setSelectedShareDocumentIds((current) => {
       const next = new Set(current);
       if (next.has(id)) next.delete(id);
@@ -4578,9 +4634,15 @@ export default function Home() {
     });
   }
 
+  function exitDocumentSelectionMode() {
+    setDocumentSelectionMode(false);
+    setSelectedShareDocumentIds(new Set());
+  }
+
   function toggleSelectAllFilteredDocuments() {
     const visibleIds = filteredDocuments.map((doc) => doc.id);
     if (visibleIds.length === 0) return;
+    setDocumentSelectionMode(true);
     setSelectedShareDocumentIds((current) => {
       const allSelected = visibleIds.every((id) => current.has(id));
       const next = new Set(current);
@@ -4591,6 +4653,88 @@ export default function Home() {
       }
       return next;
     });
+  }
+
+  async function downloadSelectedDocuments(selectedDocs: ClientDocument[]) {
+    if (selectedDocs.length === 0 || bulkDownloadingDocuments) return;
+    setDocumentsError("");
+    setDocumentNotice("");
+    setBulkDownloadingDocuments(true);
+    try {
+      const supabase = getSupabaseClient();
+      for (const doc of selectedDocs) {
+        let downloadUrl = doc.signedUrl || "";
+        if (!downloadUrl && supabase && doc.storagePath) {
+          const bucket = doc.source === "accountant" ? "accountant-private-documents" : "client-documents";
+          const { data, error } = await supabase.storage
+            .from(bucket)
+            .createSignedUrl(doc.storagePath, 120, { download: doc.fileName });
+          if (error) throw error;
+          downloadUrl = data?.signedUrl || "";
+        }
+        if (!downloadUrl) continue;
+        const anchor = document.createElement("a");
+        anchor.href = downloadUrl;
+        anchor.download = doc.fileName;
+        anchor.rel = "noreferrer";
+        anchor.target = "_blank";
+        document.body.appendChild(anchor);
+        anchor.click();
+        anchor.remove();
+      }
+    } catch (error: unknown) {
+      setDocumentsError(error instanceof Error ? error.message : t("Could not download the selected documents."));
+    } finally {
+      setBulkDownloadingDocuments(false);
+    }
+  }
+
+  async function removeSelectedDocuments(selectedDocs: ClientDocument[]) {
+    if (selectedDocs.length === 0 || bulkRemovingDocuments) return;
+    if (!window.confirm(`${t("Remove")} ${selectedDocs.length} ${selectedDocs.length === 1 ? t("document") : t("documents")}?`)) {
+      return;
+    }
+    setDocumentsError("");
+    setDocumentNotice("");
+    setBulkRemovingDocuments(true);
+    try {
+      const supabase = getSupabaseClient();
+      if (!supabase) {
+        throw new Error(t("Supabase isn’t configured. Add the project URL and publishable key to .env.local, then restart the app."));
+      }
+      const accessToken = await getServerManagedAccessToken(supabase);
+      if (!accessToken) throw new Error(t("Sign in again to remove documents."));
+
+      const payloadItems = selectedDocs.map((doc) => ({
+        id: doc.id.startsWith("accountant:") ? doc.id.slice("accountant:".length) : doc.id,
+        source: doc.source === "accountant" ? "accountant" : "client",
+      }));
+      const response = await fetch("/api/documents/remove", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ items: payloadItems }),
+      });
+      const result = await response.json() as { data?: { removedIds?: string[] }; error?: string };
+      if (!response.ok || !result.data) {
+        throw new Error(result.error || t("Could not remove the selected documents."));
+      }
+      const removedSet = new Set(result.data.removedIds ?? []);
+      setDocuments((current) => current.filter((doc) => !removedSet.has(doc.id)));
+      setSelectedShareDocumentIds((current) => {
+        const next = new Set(current);
+        removedSet.forEach((id) => next.delete(id));
+        return next;
+      });
+      setDocumentSelectionMode(false);
+      setDocumentNotice(`${removedSet.size} ${removedSet.size === 1 ? t("document removed.") : t("documents removed.")}`);
+    } catch (error: unknown) {
+      setDocumentsError(error instanceof Error ? error.message : t("Could not remove the selected documents."));
+    } finally {
+      setBulkRemovingDocuments(false);
+    }
   }
 
   function cancelDocumentLongPress() {
@@ -5364,7 +5508,7 @@ export default function Home() {
           next.delete(client.email);
           return next;
         });
-      }, 1500);
+      }, 600);
       nudgeResetTimersRef.current.set(client.email, resetTimer);
     }
   }
@@ -6751,11 +6895,33 @@ export default function Home() {
         </div>
         <div className="workspace-label">{t("WORKSPACE")}</div>
         <nav className="side-nav" aria-label={t("Main navigation")}>
-          {primaryNavItems.map((item) => (
-            <button aria-label={localizedNavItem(item.label)} className={`nav-item${view === item.label ? " active" : ""}`} key={item.label} onClick={() => { setView(item.label); setSearch(""); setSelectedClientId(null); setDocumentClientId(null); setSelectedDocumentId(null); if (item.label === "Messages" && !selectedMessageClientId && clients[0]?.id) openConversation(clients[0].id); }} type="button">
-              <Icon name={item.icon} /><span>{localizedNavItem(item.label)}</span>
-            </button>
-          ))}
+          {primaryNavItems.map((item) => {
+            const unreadMessagesCount = item.label === "Messages"
+              ? messages.filter((message) => message.senderRole !== "manager" && !message.managerReadAt).length
+              : 0;
+            return (
+              <button aria-label={localizedNavItem(item.label)} className={`nav-item${view === item.label ? " active" : ""}`} key={item.label} onClick={() => { setView(item.label); setSearch(""); setSelectedClientId(null); setDocumentClientId(null); setSelectedDocumentId(null); if (item.label === "Messages" && !selectedMessageClientId && clients[0]?.id) openConversation(clients[0].id); }} type="button">
+                <Icon name={item.icon} />
+                <span>{localizedNavItem(item.label)}</span>
+                {unreadMessagesCount > 0 && (
+                  <span
+                    style={{
+                      marginLeft: "auto",
+                      padding: "1px 7px",
+                      borderRadius: "9999px",
+                      background: "#168447",
+                      color: "#ffffff",
+                      fontSize: "11px",
+                      fontWeight: 700,
+                      lineHeight: 1.4,
+                    }}
+                  >
+                    {unreadMessagesCount}
+                  </span>
+                )}
+              </button>
+            );
+          })}
         </nav>
         <div className="sidebar-bottom">
           <nav className="side-nav sidebar-utility" aria-label={t("Secondary navigation")}>
@@ -7407,15 +7573,39 @@ export default function Home() {
                           </button>
                         </div>
                       )}
-                      <form className="messages-composer" onSubmit={sendMessage}>
+                      <div
+                        aria-live="polite"
+                        style={{
+                          minHeight: "20px",
+                          lineHeight: "20px",
+                          padding: "0 16px",
+                          fontSize: "12px",
+                          color: "#6b7280",
+                          fontStyle: "italic",
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                          whiteSpace: "nowrap",
+                        }}
+                      >
+                        {managerTypingSenderName ? `${managerTypingSenderName} ${t("is typing...")}` : ""}
+                      </div>
+                      <form
+                        className="messages-composer"
+                        onSubmit={(event) => {
+                          stopManagerTyping();
+                          void sendMessage(event);
+                        }}
+                      >
                         <textarea
                           aria-label={t(editingMessageId ? "Edit message" : "Write a message...")}
                           disabled={clientsLoading || !selectedMessageClient?.id}
                           maxLength={4000}
                           ref={messageComposerRef}
                           onChange={(event) => {
-                            setMessageDraft(event.target.value);
+                            const nextValue = event.target.value;
+                            setMessageDraft(nextValue);
                             setMessagesError("");
+                            handleManagerTypingChange(nextValue);
                           }}
                           onKeyDown={(event) => {
                             if (event.key === "Escape" && editingMessageId) {
@@ -7525,10 +7715,12 @@ export default function Home() {
                     ))}
                   </div>
                 </div>
-                {filteredDocuments.length > 0 && (() => {
+                {filteredDocuments.length > 1 && (() => {
                   const visibleIds = filteredDocuments.map((doc) => doc.id);
+                  const selectionActive = documentSelectionMode || selectedShareDocumentIds.size > 0;
                   const selectedVisibleCount = visibleIds.filter((id) => selectedShareDocumentIds.has(id)).length;
-                  const allVisibleSelected = selectedVisibleCount === visibleIds.length;
+                  const allVisibleSelected = visibleIds.length > 0 && selectedVisibleCount === visibleIds.length;
+                  const selectedDocs = documents.filter((doc) => selectedShareDocumentIds.has(doc.id));
                   return (
                     <div
                       className="documents-bulk-toolbar"
@@ -7537,57 +7729,147 @@ export default function Home() {
                         alignItems: "center",
                         justifyContent: "space-between",
                         flexWrap: "wrap",
-                        gap: "12px",
-                        padding: "10px 14px",
-                        marginBottom: "14px",
-                        border: "1px solid #d1e7da",
+                        gap: "8px",
+                        minHeight: "42px",
+                        padding: "6px 12px",
+                        marginBottom: "12px",
+                        border: "1px solid #e2e8f0",
                         borderRadius: "10px",
-                        background: "#f4faf6",
+                        background: "#ffffff",
                       }}
                     >
                       <label
                         style={{
                           display: "inline-flex",
                           alignItems: "center",
-                          gap: "8px",
+                          gap: "7px",
                           cursor: "pointer",
-                          fontSize: "13px",
+                          fontSize: "12px",
                           fontWeight: 600,
                           color: "#163826",
+                          whiteSpace: "nowrap",
                         }}
                       >
                         <input
-                          aria-label={t("Select all documents")}
+                          aria-label={t("Select all")}
                           checked={allVisibleSelected}
                           onChange={toggleSelectAllFilteredDocuments}
-                          style={{ width: "16px", height: "16px", accentColor: "#166534", cursor: "pointer" }}
+                          style={{ width: "14px", height: "14px", accentColor: "#168447", cursor: "pointer", borderRadius: "4px", margin: 0, flexShrink: 0 }}
                           type="checkbox"
                         />
                         <span>{t("Select all")}</span>
-                        {selectedVisibleCount > 0 && (
-                          <span style={{ color: "#166534", fontWeight: 700 }}>
-                            ({selectedVisibleCount} {t("selected")})
-                          </span>
-                        )}
                       </label>
-                      {selectedShareDocumentIds.size > 0 && (
-                        <div style={{ display: "inline-flex", alignItems: "center", gap: "8px" }}>
-                          <button
-                            className="secondary-button"
-                            onClick={() => setSelectedShareDocumentIds(new Set())}
-                            type="button"
+                      {selectionActive && (
+                        <div style={{ display: "inline-flex", alignItems: "center", flexWrap: "wrap", gap: "6px" }}>
+                          <span
+                            style={{
+                              padding: "3px 9px",
+                              borderRadius: "9999px",
+                              background: "#dcfce7",
+                              color: "#166534",
+                              fontSize: "11.5px",
+                              fontWeight: 600,
+                              whiteSpace: "nowrap",
+                            }}
                           >
-                            {t("Clear")}
-                          </button>
+                            {selectedShareDocumentIds.size} {t("selected")}
+                          </span>
+                          {selectedDocs.length > 0 && (
+                            <>
+                              <button
+                                onClick={() => void shareDocuments(selectedDocs)}
+                                style={{
+                                  display: "inline-flex",
+                                  alignItems: "center",
+                                  gap: "5px",
+                                  padding: "4px 10px",
+                                  borderRadius: "6px",
+                                  border: "1px solid #cbd5e1",
+                                  background: "#ffffff",
+                                  color: "#1f2937",
+                                  fontSize: "11.5px",
+                                  fontWeight: 600,
+                                  lineHeight: 1.3,
+                                  whiteSpace: "nowrap",
+                                  cursor: "pointer",
+                                }}
+                                type="button"
+                              >
+                                <Icon name="share" size={12} /> {t("Share")}
+                              </button>
+                              <button
+                                disabled={bulkDownloadingDocuments}
+                                onClick={() => void downloadSelectedDocuments(selectedDocs)}
+                                style={{
+                                  display: "inline-flex",
+                                  alignItems: "center",
+                                  gap: "5px",
+                                  padding: "4px 10px",
+                                  borderRadius: "6px",
+                                  border: "none",
+                                  background: "#168447",
+                                  color: "#ffffff",
+                                  fontSize: "11.5px",
+                                  fontWeight: 600,
+                                  lineHeight: 1.3,
+                                  whiteSpace: "nowrap",
+                                  cursor: bulkDownloadingDocuments ? "wait" : "pointer",
+                                }}
+                                type="button"
+                              >
+                                <svg aria-hidden="true" fill="none" height="12" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" viewBox="0 0 24 24" width="12">
+                                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                                  <polyline points="7 10 12 15 17 10" />
+                                  <line x1="12" x2="12" y1="15" y2="3" />
+                                </svg>
+                                {bulkDownloadingDocuments ? t("Downloading…") : t("Download")}
+                              </button>
+                              <button
+                                disabled={bulkRemovingDocuments}
+                                onClick={() => void removeSelectedDocuments(selectedDocs)}
+                                style={{
+                                  display: "inline-flex",
+                                  alignItems: "center",
+                                  gap: "5px",
+                                  padding: "4px 10px",
+                                  borderRadius: "6px",
+                                  border: "1px solid #fecaca",
+                                  background: "#fef2f2",
+                                  color: "#dc2626",
+                                  fontSize: "11.5px",
+                                  fontWeight: 600,
+                                  lineHeight: 1.3,
+                                  whiteSpace: "nowrap",
+                                  cursor: bulkRemovingDocuments ? "wait" : "pointer",
+                                }}
+                                type="button"
+                              >
+                                <svg aria-hidden="true" fill="none" height="12" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" viewBox="0 0 24 24" width="12">
+                                  <polyline points="3 6 5 6 21 6" />
+                                  <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+                                  <line x1="10" x2="10" y1="11" y2="17" />
+                                  <line x1="14" x2="14" y1="11" y2="17" />
+                                </svg>
+                                {bulkRemovingDocuments ? t("Removing…") : t("Remove")}
+                              </button>
+                            </>
+                          )}
                           <button
-                            className="primary-button"
-                            onClick={() => {
-                              const selectedDocs = documents.filter((doc) => selectedShareDocumentIds.has(doc.id));
-                              void shareDocuments(selectedDocs);
+                            onClick={exitDocumentSelectionMode}
+                            style={{
+                              padding: "4px 6px",
+                              border: "none",
+                              background: "transparent",
+                              color: "#374151",
+                              fontSize: "11.5px",
+                              fontWeight: 500,
+                              lineHeight: 1.3,
+                              whiteSpace: "nowrap",
+                              cursor: "pointer",
                             }}
                             type="button"
                           >
-                            <Icon name="share" size={15} /> {t("Share selected")} ({selectedShareDocumentIds.size})
+                            {t("Cancel")}
                           </button>
                         </div>
                       )}
@@ -7598,48 +7880,66 @@ export default function Home() {
                   {filteredDocuments.map((document) => {
                     const client = clients.find((item) => item.id === document.clientId);
                     const fileType = documentFileType(document.fileName, document.mimeType);
-                    const isCheckedForShare = selectedShareDocumentIds.has(document.id);
+                    const multiSelectAvailable = filteredDocuments.length > 1;
+                    const selectionActive = multiSelectAvailable && (documentSelectionMode || selectedShareDocumentIds.size > 0);
+                    const isCheckedForShare = multiSelectAvailable && selectedShareDocumentIds.has(document.id);
                     return (
                       <article
                         className={`document-card${selectedDocumentId === document.id || isCheckedForShare ? " selected" : ""}`}
                         key={document.id}
+                        onClick={() => {
+                          if (selectionActive) toggleShareDocumentSelection(document.id);
+                        }}
                         onDoubleClick={(event) => {
+                          if (!multiSelectAvailable) return;
                           if (event.target instanceof Element && event.target.closest("button, input, a, label")) return;
                           toggleShareDocumentSelection(document.id);
                         }}
                         onPointerCancel={cancelDocumentLongPress}
-                        onPointerDown={(event) => startDocumentLongPress(event, document.id)}
+                        onPointerDown={(event) => {
+                          if (multiSelectAvailable) startDocumentLongPress(event, document.id);
+                        }}
                         onPointerMove={moveDocumentLongPress}
                         onPointerUp={cancelDocumentLongPress}
-                        style={isCheckedForShare ? { outline: "2px solid #166534", outlineOffset: "-1px" } : undefined}
+                        style={isCheckedForShare ? { outline: "2px solid #168447", outlineOffset: "-1px" } : undefined}
                       >
-                        <div className={`document-preview document-preview-${fileType.toLowerCase()}`} style={{ position: "relative" }}>
-                          <label
-                            aria-label={`${t("Select")} ${document.fileName}`}
-                            onClick={(event) => event.stopPropagation()}
-                            style={{
-                              position: "absolute",
-                              top: "8px",
-                              left: "8px",
-                              zIndex: 2,
-                              display: "inline-flex",
-                              alignItems: "center",
-                              justifyContent: "center",
-                              width: "22px",
-                              height: "22px",
-                              borderRadius: "6px",
-                              background: "rgba(255,255,255,0.92)",
-                              boxShadow: "0 1px 3px rgba(0,0,0,0.14)",
-                              cursor: "pointer",
-                            }}
-                          >
-                            <input
-                              checked={isCheckedForShare}
-                              onChange={() => toggleShareDocumentSelection(document.id)}
-                              style={{ width: "14px", height: "14px", accentColor: "#166534", cursor: "pointer" }}
-                              type="checkbox"
-                            />
-                          </label>
+                        <div className={`document-preview document-preview-${fileType.toLowerCase()}`}>
+                          {selectionActive && (
+                            <button
+                              aria-checked={isCheckedForShare}
+                              aria-label={`${t("Select")} ${document.fileName}`}
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                toggleShareDocumentSelection(document.id);
+                              }}
+                              role="checkbox"
+                              style={{
+                                position: "absolute",
+                                top: "10px",
+                                right: "10px",
+                                zIndex: 2,
+                                display: "inline-flex",
+                                alignItems: "center",
+                                justifyContent: "center",
+                                width: "22px",
+                                height: "22px",
+                                padding: 0,
+                                borderRadius: "6px",
+                                border: isCheckedForShare ? "1.5px solid #168447" : "1.5px solid #cbd5e1",
+                                background: isCheckedForShare ? "#168447" : "#ffffff",
+                                color: "#ffffff",
+                                boxShadow: "0 1px 2px rgba(0,0,0,0.08)",
+                                cursor: "pointer",
+                              }}
+                              type="button"
+                            >
+                              {isCheckedForShare && (
+                                <svg aria-hidden="true" fill="none" height="13" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.6" viewBox="0 0 24 24" width="13">
+                                  <path d="M20 6 9 17l-5-5" />
+                                </svg>
+                              )}
+                            </button>
+                          )}
                           <span className="document-preview-icon"><Icon name="fileStack" size={35} /></span>
                           <span className="document-type-badge">{fileType}</span>
                         </div>
@@ -8289,16 +8589,12 @@ export default function Home() {
                         <div className="directory-request-children">
                           {clientRequests.map((request) => {
                             const uploadedCount = Number.isFinite(request.uploaded_count) ? request.uploaded_count : 0;
-                            const requiredCount = Number.isFinite(request.required_document_count)
-                              ? Math.max(1, request.required_document_count)
-                              : getRequiredDocumentCount(request.label);
+                            const requiredCount = 1;
                             const requestStatus = request.status === "cancelled"
                               ? t("Cancelled")
                               : uploadedCount >= requiredCount
                                 ? t("Complete")
-                                : uploadedCount > 0
-                                  ? t("Incomplete")
-                                  : null;
+                                : null;
                             return (
                               <div className="directory-request-child" key={request.id}>
                                 <div>
@@ -8456,6 +8752,42 @@ export default function Home() {
           )}
         </div>
       </main>
+      {incomingMessageToast && (
+        <button
+          onClick={() => {
+            openConversation(incomingMessageToast.clientId);
+            setIncomingMessageToast(null);
+          }}
+          role="status"
+          style={{
+            position: "fixed",
+            right: "20px",
+            bottom: "20px",
+            zIndex: 60,
+            display: "flex",
+            flexDirection: "column",
+            alignItems: "flex-start",
+            gap: "2px",
+            maxWidth: "320px",
+            padding: "12px 16px",
+            borderRadius: "12px",
+            border: "1px solid #c7e5d2",
+            background: "#ffffff",
+            color: "#163826",
+            boxShadow: "0 12px 28px rgba(0, 0, 0, 0.14)",
+            cursor: "pointer",
+            textAlign: "left",
+          }}
+          type="button"
+        >
+          <strong style={{ fontSize: "13px", color: "#168447" }}>
+            {t("New message from")} {incomingMessageToast.senderName}
+          </strong>
+          <span style={{ fontSize: "12.5px", color: "#475e51", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: "100%" }}>
+            {incomingMessageToast.body}
+          </span>
+        </button>
+      )}
 
       {pinReplacementMessage && (
         <div

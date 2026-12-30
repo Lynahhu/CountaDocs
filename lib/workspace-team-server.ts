@@ -17,6 +17,7 @@ export type MatchingAccountantClient = {
   name: string | null;
   company_name: string | null;
   email: string | null;
+  document_set: string | null;
   created_at: string;
 };
 
@@ -33,7 +34,7 @@ export async function findMatchingClientsForAccountant(
   const emailPattern = normalizedEmail.replace(/[\\%_]/g, "\\$&");
   const { data, error } = await adminClient
     .from("clients")
-    .select("id, name, company_name, email, created_at")
+    .select("id, name, company_name, email, document_set, created_at")
     .eq("manager_id", managerId)
     .ilike("email", `%${emailPattern}%`)
     .order("created_at", { ascending: false })

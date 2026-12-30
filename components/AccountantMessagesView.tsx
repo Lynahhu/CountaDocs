@@ -73,6 +73,7 @@ export default function AccountantMessagesView({
   messageDraft,
   onMessageDraftChange,
   sending,
+  typingSenderName,
   workspaceName,
 }: {
   currentUserId: string;
@@ -87,6 +88,7 @@ export default function AccountantMessagesView({
   messageDraft: string;
   onMessageDraftChange: (value: string) => void;
   sending: boolean;
+  typingSenderName?: string | null;
   workspaceName: string;
 }) {
   const locale = useLocale();
@@ -552,6 +554,22 @@ export default function AccountantMessagesView({
           </div>
         )}
         {editError && <p className="messages-error" role="alert">{t(editError)}</p>}
+        <div
+          aria-live="polite"
+          style={{
+            minHeight: "20px",
+            lineHeight: "20px",
+            padding: "0 16px",
+            fontSize: "12px",
+            color: "#6b7280",
+            fontStyle: "italic",
+            overflow: "hidden",
+            textOverflow: "ellipsis",
+            whiteSpace: "nowrap",
+          }}
+        >
+          {typingSenderName ? `${typingSenderName} ${t("is typing...")}` : ""}
+        </div>
         <form className="messages-composer" onSubmit={(event) => void handleSubmit(event)}>
           <textarea
             aria-label={t(editingMessageId ? "Edit message" : "Write a message")}

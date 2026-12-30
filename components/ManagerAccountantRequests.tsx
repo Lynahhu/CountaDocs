@@ -71,9 +71,7 @@ function formatFileSize(size: number) {
 }
 
 function getRequestSubmissionState(request: AccountantRequest) {
-  const requiredCount = Number.isFinite(request.required_document_count)
-    ? Math.max(1, request.required_document_count)
-    : getRequiredDocumentCount(request.label);
+  const requiredCount = 1;
   if (request.status === "cancelled") {
     return {
       status: request.status,
@@ -88,7 +86,7 @@ function getRequestSubmissionState(request: AccountantRequest) {
   const completionFile = isComplete
     ? request.files
       .slice()
-      .sort((left, right) => Date.parse(left.created_at) - Date.parse(right.created_at))[requiredCount - 1]
+      .sort((left, right) => Date.parse(left.created_at) - Date.parse(right.created_at))[0]
     : null;
 
   return {

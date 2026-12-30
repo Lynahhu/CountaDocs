@@ -18,16 +18,35 @@ self.addEventListener("push", (event) => {
 
   const tag = payload.tag || "workspace-notification";
 
-  event.waitUntil(self.registration.showNotification(payload.title || "CountaDocs", {
-    body: payload.body || "You have a new workspace notification.",
-    tag,
-    renotify: false,
-    silent: false,
-    vibrate: [200, 100, 200],
-    icon: "/icons/push-icon-192.png?v=2",
-    badge: "/icons/push-icon-192.png?v=2",
-    data: { url: payload.url || "/accountant" },
-  }));
+  event.waitUntil((async () => {
+    if (payload.type === "message") {
+      const openClients = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+      const threadAlreadyOpen = openClients.some((client) => {
+        if (client.visibilityState !== "visible" && !client.focused) return false;
+        try {
+          const clientUrl = new URL(client.url);
+          const viewParam = clientUrl.searchParams.get("view");
+          return viewParam === "messages"
+            || clientUrl.pathname === "/messages"
+            || clientUrl.pathname === "/accountant/messages";
+        } catch {
+          return false;
+        }
+      });
+      if (threadAlreadyOpen) return;
+    }
+
+    await self.registration.showNotification(payload.title || "CountaDocs", {
+      body: payload.body || "You have a new workspace notification.",
+      tag,
+      renotify: false,
+      silent: false,
+      vibrate: [200, 100, 200],
+      icon: "/icons/push-icon-192.png?v=2",
+      badge: "/icons/push-icon-192.png?v=2",
+      data: { url: payload.url || "/accountant" },
+    });
+  })());
 });
 
 self.addEventListener("notificationclick", (event) => {

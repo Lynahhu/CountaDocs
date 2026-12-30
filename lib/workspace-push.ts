@@ -92,6 +92,22 @@ function getWorkspacePushCopy(notification: WorkspaceNotification) {
   return { title: notification.title, body: notification.message };
 }
 
+export function formatMessagePushCopy(
+  senderName: string,
+  messageText: string,
+  requestName?: string | null,
+) {
+  const trimmedRequest = typeof requestName === "string" ? requestName.trim() : "";
+  const title = trimmedRequest ? `${senderName} · ${trimmedRequest}` : senderName;
+  const normalized = messageText.replace(/\s+/g, " ").trim();
+  const body = !normalized
+    ? "Sent an attachment"
+    : normalized.length > 90
+      ? `${normalized.slice(0, 87).trimEnd()}...`
+      : normalized;
+  return { title, body };
+}
+
 export function getWebPushPublicKey() {
   const vapid = getVapidConfiguration();
   if (!vapid) return null;
@@ -357,6 +373,8 @@ export async function sendWorkspacePushNotifications(
       if (targetId && targetParam) url.set(targetParam, targetId);
       if (notification.type === "nudge" || notification.type === "reminder") {
         url.set("view", "documents");
+      } else if (notification.type === "message") {
+        url.set("view", "messages");
       }
       let targetUrl = !isAccountantTargetedNotification(notification)
         ? notification.type === "file" || isManagerOverdueNotification(notification)
@@ -391,6 +409,7 @@ export async function sendWorkspacePushNotifications(
           body: pushCopy.body,
           url: targetUrl,
           tag,
+          type: notification.type ?? "workspace",
         }), { TTL: 60 * 60 * 24 * 28, urgency: "high", timeout: 10_000 });
         console.log("[PUSH DEBUG] sendNotification OK", {
           managerId,

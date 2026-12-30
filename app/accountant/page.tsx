@@ -258,11 +258,31 @@ function AccountantWorkspaceFrame({
         </div>
         <div className="workspace-label">{t("WORKSPACE")}</div>
         <nav aria-label={t("Accountant workspace sections")} className="side-nav">
-          {sections.slice(0, 2).map((item) => (
-            <button aria-current={section === item ? "page" : undefined} className={`nav-item${section === item ? " active" : ""}`} disabled={loading} key={item} onClick={() => onSectionChange(item)} type="button">
-              <AccountantSectionIcon section={item} /><span>{t(item[0].toUpperCase() + item.slice(1))}</span>
-            </button>
-          ))}
+          {sections.slice(0, 2).map((item) => {
+            const unreadMessages = item === "messages" ? (chrome?.unreadMessagesCount ?? 0) : 0;
+            return (
+              <button aria-current={section === item ? "page" : undefined} className={`nav-item${section === item ? " active" : ""}`} disabled={loading} key={item} onClick={() => onSectionChange(item)} type="button">
+                <AccountantSectionIcon section={item} />
+                <span>{t(item[0].toUpperCase() + item.slice(1))}</span>
+                {unreadMessages > 0 && (
+                  <span
+                    style={{
+                      marginLeft: "auto",
+                      padding: "1px 7px",
+                      borderRadius: "9999px",
+                      background: "#168447",
+                      color: "#ffffff",
+                      fontSize: "11px",
+                      fontWeight: 700,
+                      lineHeight: 1.4,
+                    }}
+                  >
+                    {unreadMessages}
+                  </span>
+                )}
+              </button>
+            );
+          })}
         </nav>
         <div className="sidebar-bottom">
           <nav aria-label={t("Account settings")} className="side-nav sidebar-utility">

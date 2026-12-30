@@ -1,12 +1,5 @@
-const requiredDocumentCounts: Record<string, number> = {
-  "Monthly bookkeeping": 8,
-  "Year-end tax preparation": 12,
-  "Monthly payroll": 5,
-  "New client onboarding": 7,
-};
-
-export function getRequiredDocumentCount(requestName: string) {
-  return requiredDocumentCounts[requestName.trim()] ?? 1;
+export function getRequiredDocumentCount(_requestName: string) {
+  return 1;
 }
 
 export function formatNudgeDeadline(deadlineAt: string) {
