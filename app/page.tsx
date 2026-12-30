@@ -1489,6 +1489,7 @@ export default function Home() {
   const documentSetPickerRef = useRef<HTMLDivElement>(null);
   const [nudgedClients, setNudgedClients] = useState<Set<string>>(() => new Set());
   const sendingNudgeClientsRef = useRef(new Set<string>());
+  const nudgeSuccessRef = useRef<{ clientEmail: string; timestamp: number } | null>(null);
   const nudgeResetTimersRef = useRef(new Map<string, number>());
   useEffect(() => {
     const timers = nudgeResetTimersRef.current;
@@ -5332,20 +5333,13 @@ export default function Home() {
       return;
     }
     const progress = getClientRequestProgress(client);
-    if (progress.isComplete) {
-      setClientNotice(t("All requested documents are already uploaded."));
-      return;
-    }
+    // Removed isComplete check to allow manual nudging even when complete
     const reminderMessage = getClientRequestNudgeMessage({
       requestName: client.documentSet,
       uploadedCount: progress.uploadedCount,
       requiredCount: progress.requiredCount,
       deadlineAt: client.deadlineAt,
-    });
-    if (!reminderMessage) {
-      setClientNotice(t("All requested documents are already uploaded."));
-      return;
-    }
+    }) || `Reminder: Please upload the requested documents for ${client.documentSet}`;
     const supabase = getSupabaseClient();
     if (!supabase) {
       setClientNotice(t("Supabase isn’t configured. Add the project URL and publishable key to .env.local, then restart the app."));
@@ -5354,6 +5348,8 @@ export default function Home() {
 
     sendingNudgeClientsRef.current.add(client.email);
     setNudgedClients((current) => new Set(current).add(client.email));
+    nudgeSuccessRef.current = { clientEmail: client.email, timestamp: Date.now() };
+    setClientNotice((val) => val);
     try {
       const accessToken = await getServerManagedAccessToken(supabase);
       if (!accessToken) throw new Error("Sign in again before sending a workspace nudge.");
@@ -5380,7 +5376,7 @@ export default function Home() {
               clientId,
               targetView: "documents",
             }),
-            signal: AbortSignal.timeout(30_000),
+            signal: AbortSignal.timeout(60_000),
           });
           const result = await response.json() as {
             data?: {
@@ -5502,13 +5498,18 @@ export default function Home() {
       if (existingTimer !== undefined) window.clearTimeout(existingTimer);
       const resetTimer = window.setTimeout(() => {
         nudgeResetTimersRef.current.delete(client.email);
+        if (nudgeSuccessRef.current?.clientEmail === client.email) {
+          nudgeSuccessRef.current = null;
+        }
         setNudgedClients((current) => {
           if (!current.has(client.email)) return current;
           const next = new Set(current);
           next.delete(client.email);
           return next;
         });
-      }, 600);
+        // Force a re-render or state update so the button text updates immediately
+        setClientNotice((val) => val);
+      }, 2000);
       nudgeResetTimersRef.current.set(client.email, resetTimer);
     }
   }
@@ -8498,11 +8499,6 @@ export default function Home() {
                               )}
                             </div>
                             <span className="directory-company">{client.company}</span>
-                            {(clientProgress.isComplete || clientProgress.uploadedCount > 0) && (
-                              <span className={`client-document-progress${clientProgress.isComplete ? " complete" : " pending"}`}>
-                                {t(clientProgress.isComplete ? "Complete" : "Incomplete")}
-                              </span>
-                            )}
                           </div>
                         </div>
                         <div className="directory-contact">
@@ -8551,24 +8547,25 @@ export default function Home() {
                           <Icon name="clock" size={15} />
                           <span>{t("Deadline")}</span>
                         </button>
-                        {clientProgress.isComplete ? (
-                          <span className="request-complete-badge">
-                            <Icon name="check" size={14} />
-                            {t("Complete")}
+                        <button
+                          aria-label={`${t("Nudge")} ${client.name} ${client.company}`}
+                          aria-pressed={nudgedClients.has(client.email)}
+                          className={`nudge-button${nudgedClients.has(client.email) ? " nudged" : ""}`}
+                          onClick={() => void sendClientNudge(client)}
+                          title={t("Accountant reminder")}
+                          type="button"
+                        >
+                          <BellIcon />
+                          <span>
+                            {t(
+                              nudgeSuccessRef.current?.clientEmail === client.email
+                                ? "Nudged"
+                                : nudgedClients.has(client.email)
+                                ? "Nudged"
+                                : "Nudge"
+                            )}
                           </span>
-                        ) : (
-                          <button
-                            aria-label={`${t("Nudge")} ${client.name} ${client.company}`}
-                            aria-pressed={nudgedClients.has(client.email)}
-                            className={`nudge-button${nudgedClients.has(client.email) ? " nudged" : ""}`}
-                            onClick={() => void sendClientNudge(client)}
-                            title={t("Accountant reminder")}
-                            type="button"
-                          >
-                            <BellIcon />
-                            <span>{t(nudgedClients.has(client.email) ? "Nudge queued" : "Nudge")}</span>
-                          </button>
-                        )}
+                        </button>
                       </div>
 
                       <button
@@ -8588,13 +8585,7 @@ export default function Home() {
                       {isRequestsExpanded && clientRequests.length > 0 && (
                         <div className="directory-request-children">
                           {clientRequests.map((request) => {
-                            const uploadedCount = Number.isFinite(request.uploaded_count) ? request.uploaded_count : 0;
-                            const requiredCount = 1;
-                            const requestStatus = request.status === "cancelled"
-                              ? t("Cancelled")
-                              : uploadedCount >= requiredCount
-                                ? t("Complete")
-                                : null;
+                            const requestStatus = request.status === "cancelled" ? t("Cancelled") : null;
                             return (
                               <div className="directory-request-child" key={request.id}>
                                 <div>

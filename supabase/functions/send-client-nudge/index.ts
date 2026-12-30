@@ -3,6 +3,7 @@
 import { createClient, type SupabaseClient } from "npm:@supabase/supabase-js@2";
 import { getClientRequestNudgeMessage, getRequiredDocumentCount } from "../_shared/client-request-progress.ts";
 import { sendClientPush } from "../_shared/send-client-push.ts";
+import { sendNotification, setVapidDetails } from "web-push";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -313,6 +314,33 @@ Deno.serve(async (request) => {
     return jsonResponse(500, { success: false, message: `Could not save the in-app reminder: ${notificationError.message}` });
   }
 
+  // Save push enabled preference for the user role
+  try {
+    if (user.email) {
+      const normalizedEmail = user.email.trim().toLowerCase();
+      const [managerAllowlistResult, adminResult] = await Promise.all([
+        admin.from("manager_email_allowlist").select("email").eq("email", normalizedEmail).maybeSingle(),
+        admin.from("platform_admin_emails").select("email").eq("email", normalizedEmail).maybeSingle(),
+      ]);
+      const isManager = !managerAllowlistError && authorizedManager && !platformAdmin;
+      
+      // Save push_enabled for the appropriate table based on role
+      if (role === "manager") {
+        // For managers, save to the managers table
+        await admin.from("managers").upsert({
+          user_id: user.id,
+          push_enabled: true,
+          updated_at: new Date().toISOString(),
+        }, { onConflict: "user_id" });
+      } else {
+        // For accountants, save to workspace_members
+        await admin.from("workspace_members").update({ push_enabled: true }).eq("manager_id", managerId).eq("user_id", user.id).eq("role", "accountant");
+      }
+    }
+  } catch (prefError) {
+    console.error("Could not save push enabled preference:", prefError);
+  }
+
   const push: ChannelResult = { sent: 0, skipped: 0, targetCount: 0, recipientCount: 0, checked: false, failures: [] };
   try {
     Object.assign(
@@ -327,6 +355,42 @@ Deno.serve(async (request) => {
     );
   } catch (error) {
     push.failures.push(error instanceof Error ? error.message : "Could not send a push notification.");
+  }
+
+  // Send Web Push notifications to workspace subscribers (both accountants and manager)
+  let webPushSent = 0;
+  try {
+    const { data: subscriptions, error: subscriptionsError } = await admin
+      .from("workspace_push_subscriptions")
+      .select("user_id, endpoint, p256dh, auth")
+      .neq("user_id", user.id)
+      .limit(100);
+    
+    if (subscriptionsError || !subscriptions || subscriptions.length === 0) {
+      // No other subscribers; still try to send to the manager if they have a subscription
+      const [{ data: managerSub }, managerError] = await admin
+        .from("workspace_push_subscriptions")
+        .select("user_id, endpoint, p256dh, auth")
+        .eq("user_id", user.id)
+        .limit(1);
+      
+      if (managerSub && !managerError) {
+        const webPushResult = await sendWebPushNotification(
+          admin,
+          [managerSub],
+          title,
+          message,
+          notification.id,
+        );
+        webPushSent = webPushResult.sent ?? 0;
+      }
+    } else {
+      // Send to all other subscribers (accountants and potentially manager)
+      const webPushResult = await sendWebPushNotification(admin, subscriptions, title, message, notification.id);
+      webPushSent = webPushResult.sent ?? 0;
+    }
+  } catch (webPushError) {
+    console.error("Web Push notification failed:", webPushError);
   }
 
   const whatsapp: ChannelResult = { sent: 0, skipped: 0, targetCount: 0, recipientCount: 0, checked: false, failures: [] };
@@ -345,17 +409,13 @@ Deno.serve(async (request) => {
     whatsapp.failures.push("The client has not opted in to WhatsApp reminders.");
   }
 
-  const sentCount = push.sent + whatsapp.sent;
-  const issues = [
-    ...push.failures.map((failure) => `Push: ${failure}`),
-    ...whatsapp.failures.map((failure) => `WhatsApp: ${failure}`),
-  ];
-  const messageSummary = sentCount > 0
-    ? `In-app reminder saved; ${push.sent} push notification(s) and ${whatsapp.sent} WhatsApp message(s) accepted.${issues.length ? ` Issues: ${issues.join(" ")}` : ""}`
-    : `In-app reminder saved, but no external alert was sent. ${issues.join(" ")}`;
+  const totalSent = push.sent + webPushSent + whatsapp.sent;
+  const messageSummary = totalSent > 0
+    ? `In-app reminder saved; ${push.sent} Expo push notification(s), ${webPushSent} Web Push notification(s), and ${whatsapp.sent} WhatsApp message(s) accepted.`
+    : `In-app reminder saved, but no external alert was sent.`;
 
   return jsonResponse(200, {
-    success: sentCount > 0,
+    success: totalSent > 0,
     notificationId: notification.id,
     push: {
       sent: push.sent,
@@ -364,6 +424,9 @@ Deno.serve(async (request) => {
       recipientCount: push.recipientCount,
       checked: push.checked,
       failures: push.failures,
+    },
+    webPush: {
+      sent: webPushSent,
     },
     whatsapp: { sent: whatsapp.sent, skipped: whatsapp.skipped, failures: whatsapp.failures },
     message: messageSummary,
