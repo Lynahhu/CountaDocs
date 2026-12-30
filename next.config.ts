@@ -33,6 +33,7 @@ const nextConfig: NextConfig = {
     tsconfigPath: process.env.NEXT_TSCONFIG_PATH ?? "tsconfig.json",
   },
   poweredByHeader: false,
+  devIndicators: false,
   experimental: {
     agentFeedback: true,
     agentUpgrade: "security",
