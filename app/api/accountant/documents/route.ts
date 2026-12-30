@@ -297,16 +297,22 @@ export async function POST(request: Request) {
       recipient_id: managerId,
       sender_id: user.id,
       type: "file",
-      title: requestComplete ? "Request complete" : "Document uploaded",
-      message: requestComplete
-        ? `${accountantName} completed ${requestedDocument.label} (${requiredCount} ${requiredCount === 1 ? "document" : "documents"} required).`
-        : `${accountantName} uploaded ${safeName} for ${requestedDocument.label}; the request is still incomplete.`,
+      title: "Document submitted",
+      message: `${accountantName} uploaded a file for ${requestedDocument.label}.`,
     })
     .select("id, recipient_id, sender_id, title, message, related_message_id, related_file_id, type");
   if (managerNotifError) {
-    console.error("Could not create the manager workspace document notification:", managerNotifError);
+    console.error("[Document Submit Push] Notification DB insert FAILED:", managerNotifError);
   } else if (managerNotifs?.length) {
-    await sendWorkspacePushNotifications(adminClient, managerId, managerNotifs);
+    console.info("[Document Submit Push] Notification DB insert OK:", {
+      managerId,
+      notificationId: managerNotifs[0].id,
+      recipientId: managerNotifs[0].recipient_id,
+      senderId: managerNotifs[0].sender_id,
+      title: managerNotifs[0].title,
+    });
+    const pushSummary = await sendWorkspacePushNotifications(adminClient, managerId, managerNotifs);
+    console.info("[Document Submit Push] Web Push delivery summary:", pushSummary);
   }
 
   return Response.json(

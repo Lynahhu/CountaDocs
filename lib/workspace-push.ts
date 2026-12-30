@@ -136,20 +136,29 @@ export async function sendWorkspacePushNotifications(
   }
 
   const managerSubmissionTitles = new Set(["Document submitted", "Document uploaded", "Request complete"]);
+  const isManagerOverdueNotification = (notification: WorkspaceNotification) =>
+    notification.recipient_id === managerId
+    && notification.type === "reminder"
+    && notification.title.startsWith("Overdue: ");
   const isAccountantTargetedNotification = (notification: WorkspaceNotification) =>
     notification.recipient_id !== managerId
-    || notification.type === "nudge"
-    || notification.type === "reminder"
-    || notification.type === "update";
+    || (
+      !isManagerOverdueNotification(notification)
+      && (
+        notification.type === "nudge"
+        || notification.type === "reminder"
+        || notification.type === "update"
+      )
+    );
   const notificationsForRecipients = notifications.filter((notification) =>
     isAccountantTargetedNotification(notification)
+    || isManagerOverdueNotification(notification)
     || (
       (
         (notification.type === "file" && managerSubmissionTitles.has(notification.title))
-        || notification.type === "message"
+        || (notification.type === "message" && notification.sender_id !== managerId)
       )
       && typeof notification.sender_id === "string"
-      && notification.sender_id !== managerId
     ),
   );
   const membershipCheckIds = Array.from(new Set(notificationsForRecipients.flatMap((notification) =>
@@ -250,8 +259,13 @@ export async function sendWorkspacePushNotifications(
   const routedNotifications = notificationsForRecipients.filter((notification) =>
     !isAccountantTargetedNotification(notification)
       ? managerPushEnabled
-        && typeof notification.sender_id === "string"
-        && accountantUserIds.has(notification.sender_id)
+        && (
+          isManagerOverdueNotification(notification)
+          || (
+            typeof notification.sender_id === "string"
+            && accountantUserIds.has(notification.sender_id)
+          )
+        )
       : memberByUserId.get(notification.recipient_id)?.push_enabled !== false,
   );
   const recipientIds = Array.from(new Set(routedNotifications.map((notification) => notification.recipient_id)));
@@ -345,7 +359,9 @@ export async function sendWorkspacePushNotifications(
         url.set("view", "documents");
       }
       let targetUrl = !isAccountantTargetedNotification(notification)
-        ? notification.type === "file" ? "/?view=documents" : "/?view=messages"
+        ? notification.type === "file" || isManagerOverdueNotification(notification)
+          ? "/?view=documents"
+          : "/?view=messages"
         : `/accountant?${url.toString()}`;
       if (isAccountantTargetedNotification(notification) && notification.target_url && notification.target_url.startsWith("/accountant?")) {
         try {

@@ -120,6 +120,41 @@ export async function POST(request: Request) {
         throw new Error("Could not update an overdue workspace push result.");
       }
 
+      if (notification.attempt_count === 1) {
+        const overdueMatch = notification.message.match(
+          /^Your documents for (.+) were due on (.+?)\. Please upload the remaining \d+ document\(s\)\.$/,
+        );
+        if (overdueMatch) {
+          const requestName = overdueMatch[1].trim();
+          const deadlineDate = overdueMatch[2].split(",")[0].replace(/\u00a0/g, " ").trim();
+          const { data: accountantProfile } = await adminClient
+            .from("profiles")
+            .select("full_name, email")
+            .eq("id", notification.recipient_id)
+            .maybeSingle();
+          const accountantName = accountantProfile?.full_name?.trim()
+            || accountantProfile?.email?.split("@")[0]
+            || "Accountant";
+          const { data: managerOverdueNotifs, error: managerOverdueError } = await adminClient
+            .from("workspace_notifications")
+            .insert({
+              manager_id: notification.manager_id,
+              recipient_id: notification.manager_id,
+              sender_id: notification.recipient_id,
+              type: "reminder",
+              title: `Overdue: ${requestName}`,
+              message: `${accountantName} hasn't submitted the required documents (due ${deadlineDate}).`,
+              web_push_status: "sent",
+            })
+            .select("id, recipient_id, sender_id, title, message, type, target_url");
+          if (managerOverdueError) {
+            console.error("Could not create Manager overdue workspace notification:", managerOverdueError);
+          } else if (managerOverdueNotifs?.length) {
+            await sendWorkspacePushNotifications(adminClient, notification.manager_id, managerOverdueNotifs);
+          }
+        }
+      }
+
       return status;
     }));
   } catch (processingError: unknown) {
