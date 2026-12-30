@@ -1197,6 +1197,7 @@ export default function Home() {
   const [otpSent, setOtpSent] = useState(restoredOtpState?.sent ?? false);
   const [otpCooldown, setOtpCooldown] = useState(restoredOtpState?.cooldown ?? 0);
   const [otpRequestPending, setOtpRequestPending] = useState(false);
+  const otpRequestInFlightRef = useRef(false);
   const [authNotice, setAuthNotice] = useState("");
   const [authBusy, setAuthBusy] = useState(false);
   const otpRequestSequenceRef = useRef(0);
@@ -3273,12 +3274,14 @@ export default function Home() {
   }
 
   async function sendEmailOtpCode() {
+    if (otpRequestInFlightRef.current) return;
     setAuthNotice("");
     const email = authIdentifier.trim();
     if (!isValidAuthEmail(email)) {
       setAuthNotice(t("Please enter user@domain.com"));
       return;
     }
+    otpRequestInFlightRef.current = true;
     const requestSequence = ++otpRequestSequenceRef.current;
     const wasAlreadySent = otpSent;
     let requestIntent = authIntent;
@@ -3361,6 +3364,7 @@ export default function Home() {
         ? t("Could not send the verification code. Please try again later.")
         : error instanceof Error ? error.message : t("Authentication request failed. Please try again."));
     } finally {
+      otpRequestInFlightRef.current = false;
       if (requestSequence === otpRequestSequenceRef.current) setOtpRequestPending(false);
     }
   }

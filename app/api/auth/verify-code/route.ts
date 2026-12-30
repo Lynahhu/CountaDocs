@@ -67,15 +67,30 @@ export async function POST(request: Request) {
 
   const adminClient = createAdminClient(config);
   const authClient = createAuthClient(config);
-  const { data, error } = await authClient.auth.verifyOtp({
+  let { data, error } = await authClient.auth.verifyOtp({
     email,
     token: tokenValue,
     type: "email",
   });
   if (error) {
+    for (const fallbackType of ["magiclink", "signup"] as const) {
+      const fallbackResult = await authClient.auth.verifyOtp({
+        email,
+        token: tokenValue,
+        type: fallbackType,
+      });
+      if (!fallbackResult.error && fallbackResult.data.session) {
+        data = fallbackResult.data;
+        error = null;
+        break;
+      }
+    }
+  }
+  if (error) {
     console.error("Supabase rejected a manager email code:", {
       status: error.status ?? null,
       code: error.code ?? null,
+      message: error.message,
     });
     return Response.json({ error: "The code is invalid or expired. Request a new code and try again." }, { status: 401 });
   }
