@@ -149,7 +149,7 @@ type ClientDocument = {
   createdAt: string;
   source?: "client" | "accountant";
 };
-type DocumentShareDraft = {
+type DocumentShareItem = {
   documentId: string;
   source: "client" | "accountant";
   fileName: string;
@@ -159,6 +159,12 @@ type DocumentShareDraft = {
   url: string;
   linkError: string;
 };
+type DocumentShareDraft = DocumentShareItem & {
+  items: DocumentShareItem[];
+};
+const savedShareEmailsStorageKey = "countadocs_saved_share_emails";
+const savedSharePhonesStorageKey = "countadocs_saved_share_phones";
+const dontAskSaveShareContactStorageKey = "countadocs_dont_ask_save_share_contact";
 type EmailProvider = "gmail" | "outlook" | "yahoo" | "zoho";
 
 const emailProviderStorageKey = "countadocs_email_provider";
@@ -1377,6 +1383,39 @@ export default function Home() {
   const [shareCopyError, setShareCopyError] = useState("");
   const [secureLinkCopied, setSecureLinkCopied] = useState(false);
   const copiedLinkTimerRef = useRef<number | null>(null);
+  const [selectedShareDocumentIds, setSelectedShareDocumentIds] = useState<Set<string>>(() => new Set());
+  const longPressTimerRef = useRef<number | null>(null);
+  const longPressStartRef = useRef<{ x: number; y: number } | null>(null);
+  const [savedShareEmails, setSavedShareEmails] = useState<string[]>([]);
+  const [savedSharePhones, setSavedSharePhones] = useState<string[]>([]);
+  const [dontAskSaveShareContact, setDontAskSaveShareContact] = useState(false);
+  const [pendingSaveEmail, setPendingSaveEmail] = useState<string | null>(null);
+  const [pendingSavePhone, setPendingSavePhone] = useState<string | null>(null);
+  const [dontAskCheckboxChecked, setDontAskCheckboxChecked] = useState(false);
+  useEffect(() => {
+    try {
+      const rawEmails = window.localStorage.getItem(savedShareEmailsStorageKey);
+      const rawPhones = window.localStorage.getItem(savedSharePhonesStorageKey);
+      const dontAsk = window.localStorage.getItem(dontAskSaveShareContactStorageKey) === "true";
+      const parsedEmails = rawEmails ? JSON.parse(rawEmails) : [];
+      const parsedPhones = rawPhones ? JSON.parse(rawPhones) : [];
+      const frame = window.requestAnimationFrame(() => {
+        if (Array.isArray(parsedEmails)) {
+          setSavedShareEmails(parsedEmails.filter((item): item is string => typeof item === "string" && item.trim().length > 0));
+        }
+        if (Array.isArray(parsedPhones)) {
+          setSavedSharePhones(parsedPhones.filter((item): item is string => typeof item === "string" && item.trim().length > 0));
+        }
+        setDontAskSaveShareContact(dontAsk);
+      });
+      return () => window.cancelAnimationFrame(frame);
+    } catch (error: unknown) {
+      console.warn("Could not load saved share contacts:", error);
+    }
+  }, []);
+  useEffect(() => () => {
+    if (longPressTimerRef.current !== null) window.clearTimeout(longPressTimerRef.current);
+  }, []);
   useEffect(() => {
     let savedProvider: string | null;
     try {
@@ -1418,6 +1457,14 @@ export default function Home() {
   const documentSetPickerRef = useRef<HTMLDivElement>(null);
   const [nudgedClients, setNudgedClients] = useState<Set<string>>(() => new Set());
   const sendingNudgeClientsRef = useRef(new Set<string>());
+  const nudgeResetTimersRef = useRef(new Map<string, number>());
+  useEffect(() => {
+    const timers = nudgeResetTimersRef.current;
+    return () => {
+      timers.forEach((timerId) => window.clearTimeout(timerId));
+      timers.clear();
+    };
+  }, []);
   const [clientNotice, setClientNotice] = useState("");
   const [deadlineClient, setDeadlineClient] = useState<Client | null>(null);
   const [deadlineDate, setDeadlineDate] = useState("");
@@ -3621,7 +3668,9 @@ export default function Home() {
     }
   }
   const documentShareMessage = documentShareDraft
-    ? `${documentShareDraft.label} · ${documentShareDraft.fileType}`
+    ? documentShareDraft.items.length > 1
+      ? `${documentShareDraft.items.length} ${t("documents selected")}`
+      : `${documentShareDraft.label} · ${documentShareDraft.fileType}`
     : "";
   const realUploads = documents
     .slice()
@@ -4449,34 +4498,156 @@ export default function Home() {
     }
   }
 
-  async function shareDocument(fileDocument: ClientDocument) {
+  function persistSavedShareEmails(next: string[]) {
+    setSavedShareEmails(next);
+    try {
+      window.localStorage.setItem(savedShareEmailsStorageKey, JSON.stringify(next));
+    } catch (error: unknown) {
+      console.warn("Could not save share emails:", error);
+    }
+  }
+
+  function persistSavedSharePhones(next: string[]) {
+    setSavedSharePhones(next);
+    try {
+      window.localStorage.setItem(savedSharePhonesStorageKey, JSON.stringify(next));
+    } catch (error: unknown) {
+      console.warn("Could not save share phones:", error);
+    }
+  }
+
+  function markDontAskSaveShareContact() {
+    setDontAskSaveShareContact(true);
+    try {
+      window.localStorage.setItem(dontAskSaveShareContactStorageKey, "true");
+    } catch (error: unknown) {
+      console.warn("Could not save contact prompt preference:", error);
+    }
+  }
+
+  function confirmSaveShareEmail(email: string) {
+    const normalized = email.trim();
+    if (normalized && !savedShareEmails.some((item) => item.toLowerCase() === normalized.toLowerCase())) {
+      persistSavedShareEmails([normalized, ...savedShareEmails].slice(0, 15));
+    }
+    if (dontAskCheckboxChecked) markDontAskSaveShareContact();
+    setPendingSaveEmail(null);
+    setDontAskCheckboxChecked(false);
+  }
+
+  function dismissSaveShareEmail() {
+    if (dontAskCheckboxChecked) markDontAskSaveShareContact();
+    setPendingSaveEmail(null);
+    setDontAskCheckboxChecked(false);
+  }
+
+  function deleteSavedShareEmail(email: string) {
+    persistSavedShareEmails(savedShareEmails.filter((item) => item !== email));
+  }
+
+  function confirmSaveSharePhone(phone: string) {
+    const normalized = phone.trim();
+    if (normalized && !savedSharePhones.includes(normalized)) {
+      persistSavedSharePhones([normalized, ...savedSharePhones].slice(0, 15));
+    }
+    if (dontAskCheckboxChecked) markDontAskSaveShareContact();
+    setPendingSavePhone(null);
+    setDontAskCheckboxChecked(false);
+  }
+
+  function dismissSaveSharePhone() {
+    if (dontAskCheckboxChecked) markDontAskSaveShareContact();
+    setPendingSavePhone(null);
+    setDontAskCheckboxChecked(false);
+  }
+
+  function deleteSavedSharePhone(phone: string) {
+    persistSavedSharePhones(savedSharePhones.filter((item) => item !== phone));
+  }
+
+  function toggleShareDocumentSelection(id: string) {
+    setSelectedShareDocumentIds((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  function toggleSelectAllFilteredDocuments() {
+    const visibleIds = filteredDocuments.map((doc) => doc.id);
+    if (visibleIds.length === 0) return;
+    setSelectedShareDocumentIds((current) => {
+      const allSelected = visibleIds.every((id) => current.has(id));
+      const next = new Set(current);
+      if (allSelected) {
+        visibleIds.forEach((id) => next.delete(id));
+      } else {
+        visibleIds.forEach((id) => next.add(id));
+      }
+      return next;
+    });
+  }
+
+  function cancelDocumentLongPress() {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    longPressStartRef.current = null;
+  }
+
+  function startDocumentLongPress(event: React.PointerEvent<HTMLElement>, documentId: string) {
+    if (event.target instanceof Element && event.target.closest("button, input, a, label")) return;
+    if (event.pointerType === "mouse" && event.button !== 0) return;
+    cancelDocumentLongPress();
+    longPressStartRef.current = { x: event.clientX, y: event.clientY };
+    longPressTimerRef.current = window.setTimeout(() => {
+      toggleShareDocumentSelection(documentId);
+      cancelDocumentLongPress();
+    }, 450);
+  }
+
+  function moveDocumentLongPress(event: React.PointerEvent<HTMLElement>) {
+    if (!longPressStartRef.current) return;
+    const dx = Math.abs(event.clientX - longPressStartRef.current.x);
+    const dy = Math.abs(event.clientY - longPressStartRef.current.y);
+    if (dx > 10 || dy > 10) cancelDocumentLongPress();
+  }
+
+  async function shareDocuments(fileDocuments: ClientDocument[]) {
+    if (fileDocuments.length === 0) return;
     setDocumentsError("");
     setDocumentNotice("");
     if (!rememberEmailProvider) setEmailProvider("gmail");
-    const documentId = fileDocument.id.startsWith("accountant:")
-      ? fileDocument.id.slice("accountant:".length)
-      : fileDocument.id;
-    const source = fileDocument.source === "accountant" ? "accountant" : "client";
-    const associatedClient = fileDocument.clientId
-      ? clients.find((client) => client.id === fileDocument.clientId)
-      : undefined;
-    const uploadedByName = fileDocument.uploadedByName?.trim()
-      || (fileDocument.uploadedBy === authUser?.id ? profileName : associatedClient?.name)
-      || profileName;
+    const items: DocumentShareItem[] = fileDocuments.map((fileDocument) => {
+      const documentId = fileDocument.id.startsWith("accountant:")
+        ? fileDocument.id.slice("accountant:".length)
+        : fileDocument.id;
+      const source = fileDocument.source === "accountant" ? "accountant" : "client";
+      const associatedClient = fileDocument.clientId
+        ? clients.find((client) => client.id === fileDocument.clientId)
+        : undefined;
+      const uploadedByName = fileDocument.uploadedByName?.trim()
+        || (fileDocument.uploadedBy === authUser?.id ? profileName : associatedClient?.name)
+        || profileName;
+      return {
+        documentId,
+        source,
+        fileName: fileDocument.fileName,
+        label: documentCategoryLabel(fileDocument.category),
+        uploadedByName,
+        fileType: documentFileType(fileDocument.fileName, fileDocument.mimeType),
+        url: "",
+        linkError: "",
+      };
+    });
+    const first = items[0];
     if (copiedLinkTimerRef.current !== null) {
       window.clearTimeout(copiedLinkTimerRef.current);
       copiedLinkTimerRef.current = null;
     }
-    setDocumentShareDraft({
-      documentId,
-      source,
-      fileName: fileDocument.fileName,
-      label: documentCategoryLabel(fileDocument.category),
-      uploadedByName,
-      fileType: documentFileType(fileDocument.fileName, fileDocument.mimeType),
-      url: "",
-      linkError: "",
-    });
+    setDocumentShareDraft({ ...first, items });
     setShareEmail("");
     setSharePhone("");
     setShareEmailNotice("");
@@ -4486,6 +4657,9 @@ export default function Home() {
     setShareWhatsAppError("");
     setShareCopyError("");
     setSecureLinkCopied(false);
+    setPendingSaveEmail(null);
+    setPendingSavePhone(null);
+    setDontAskCheckboxChecked(false);
 
     try {
       const supabase = getSupabaseClient();
@@ -4495,35 +4669,68 @@ export default function Home() {
       const accessToken = await getServerManagedAccessToken(supabase);
       if (!accessToken) throw new Error(t("Sign in again to share this document."));
 
-      const response = await fetch("/api/documents/share-links", {
-        method: "POST",
-        cache: "no-store",
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ documentId, source }),
-      });
-      const result = await response.json() as {
-        data?: { url?: string };
-        error?: string;
-      };
-      if (!response.ok || !result.data?.url) {
-        throw new Error(result.error || "Could not create a fresh document link.");
-      }
-      const shareUrl = result.data.url;
+      const linkResults = await Promise.allSettled(
+        items.map(async (item) => {
+          const response = await fetch("/api/documents/share-links", {
+            method: "POST",
+            cache: "no-store",
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({ documentId: item.documentId, source: item.source }),
+          });
+          const result = await response.json() as { data?: { url?: string }; error?: string };
+          if (!response.ok || !result.data?.url) {
+            throw new Error(result.error || "Could not create a fresh document link.");
+          }
+          return { ...item, url: result.data.url, linkError: "" };
+        }),
+      );
 
-      setDocumentShareDraft((current) => current?.documentId === documentId && current.source === source
-        ? { ...current, url: shareUrl }
-        : current);
+      const updatedItems = linkResults.map((res, index) =>
+        res.status === "fulfilled"
+          ? res.value
+          : {
+            ...items[index],
+            url: "",
+            linkError: res.reason instanceof Error ? res.reason.message : t("Could not create the secure share link."),
+          },
+      );
+      const validUrls = updatedItems.map((item) => item.url).filter(Boolean);
+      const combinedUrl = updatedItems.length === 1
+        ? (updatedItems[0].url || "")
+        : updatedItems
+          .filter((item) => item.url)
+          .map((item) => `${item.fileName}: ${item.url}`)
+          .join("\n");
+      const firstError = validUrls.length === 0
+        ? (updatedItems.find((item) => item.linkError)?.linkError || t("Could not create the secure share link."))
+        : "";
+      setDocumentShareDraft((current) =>
+        current && current.documentId === first.documentId && current.items.length === items.length
+          ? {
+            ...current,
+            url: combinedUrl,
+            linkError: firstError ? `${t("Could not create the secure share link.")} ${firstError}` : "",
+            items: updatedItems,
+          }
+          : current,
+      );
     } catch (error: unknown) {
       const linkError = error instanceof Error
         ? `${t("Could not create the secure share link.")} ${error.message}`
         : t("Could not create the secure share link.");
-      setDocumentShareDraft((current) => current?.documentId === documentId && current.source === source
-        ? { ...current, linkError }
-        : current);
+      setDocumentShareDraft((current) =>
+        current && current.documentId === first.documentId && current.items.length === items.length
+          ? { ...current, linkError }
+          : current,
+      );
     }
+  }
+
+  async function shareDocument(fileDocument: ClientDocument) {
+    await shareDocuments([fileDocument]);
   }
 
   function closeDocumentShareDialog() {
@@ -4576,33 +4783,57 @@ export default function Home() {
     setDocumentNotice("");
     setSendingDocumentEmail(true);
 
-    const formData = new FormData();
-    formData.set("email", email);
-    formData.set("document_id", draft.documentId);
-    formData.set("document_source", draft.source);
-    formData.set("document_title", draft.label);
-    formData.set("provider", emailProvider);
-
     void (async () => {
       try {
-        const response = await fetch("/api/documents/share-email", {
-          method: "POST",
-          headers: { Authorization: `Bearer ${managerAccessToken}` },
-          body: formData,
-          signal: AbortSignal.timeout(120_000),
-        });
-        let result: { status?: string; error?: string };
-        try {
-          result = await response.json() as { status?: string; error?: string };
-        } catch {
-          throw new Error(t("Could not confirm the email request. Check before retrying."));
+        const itemsToSend = draft.items.length > 0 ? draft.items : [draft];
+        let sentCount = 0;
+        let lastError = "";
+        for (const item of itemsToSend) {
+          const formData = new FormData();
+          formData.set("email", email);
+          formData.set("document_id", item.documentId);
+          formData.set("document_source", item.source);
+          formData.set("document_title", item.label);
+          formData.set("provider", emailProvider);
+          const response = await fetch("/api/documents/share-email", {
+            method: "POST",
+            headers: { Authorization: `Bearer ${managerAccessToken}` },
+            body: formData,
+            signal: AbortSignal.timeout(120_000),
+          });
+          let result: { status?: string; error?: string };
+          try {
+            result = await response.json() as { status?: string; error?: string };
+          } catch {
+            lastError = t("Could not confirm the email request. Check before retrying.");
+            continue;
+          }
+          if (!response.ok) {
+            lastError = result.error || t("Could not send this email.");
+            continue;
+          }
+          if (result.status !== "sent") {
+            lastError = t("Could not confirm the email request. Check before retrying.");
+            continue;
+          }
+          sentCount += 1;
         }
-        if (!response.ok) throw new Error(result.error || t("Could not send this email."));
-        if (result.status !== "sent") {
-          throw new Error(t("Could not confirm the email request. Check before retrying."));
+        if (sentCount === 0) {
+          throw new Error(lastError || t("Could not send this email."));
         }
         setShareEmailError("");
-        setShareEmailNotice(t("Email sent successfully!"));
+        setShareEmailNotice(
+          itemsToSend.length > 1
+            ? `${sentCount}/${itemsToSend.length} ${t("emails sent successfully!")}`
+            : t("Email sent successfully!"),
+        );
+        if (
+          !dontAskSaveShareContact
+          && !savedShareEmails.some((item) => item.toLowerCase() === email.toLowerCase())
+        ) {
+          setPendingSaveEmail(email);
+          setDontAskCheckboxChecked(false);
+        }
       } catch (error: unknown) {
         const requestUnconfirmed = (error instanceof DOMException && error.name === "TimeoutError")
           || error instanceof TypeError;
@@ -4623,7 +4854,8 @@ export default function Home() {
       setShareWhatsAppError(documentShareDraft.linkError || t("Secure link is still being prepared."));
       return;
     }
-    const digits = sharePhone.replace(/\D/g, "");
+    const rawPhone = sharePhone.trim();
+    const digits = rawPhone.replace(/\D/g, "");
     const cleanPhone = digits.startsWith("00")
       ? digits.slice(2)
       : digits.startsWith("0") ? `213${digits.slice(1)}` : digits;
@@ -4636,13 +4868,19 @@ export default function Home() {
     setShareWhatsAppError("");
     setShareWhatsAppNotice("");
 
-    const documentDescription = [
-      documentShareDraft.label,
-      documentShareDraft.fileName,
-      `${t("Uploaded by")} ${documentShareDraft.uploadedByName}`,
-    ].join(" · ");
-    const message = `${t("Hello, please review the document")} "${documentDescription}" ${t("via this secure link:")}\n${documentShareDraft.url}`;
+    const validItems = documentShareDraft.items.filter((item) => item.url);
+    const message = validItems.length > 1
+      ? `${t("Hello, please review these documents via these secure links:")}\n${validItems.map((item) => `• ${item.label} (${item.fileName}): ${item.url}`).join("\n")}`
+      : `${t("Hello, please review the document")} "${[
+        documentShareDraft.label,
+        documentShareDraft.fileName,
+        `${t("Uploaded by")} ${documentShareDraft.uploadedByName}`,
+      ].join(" · ")}" ${t("via this secure link:")}\n${documentShareDraft.url}`;
     window.open(`https://wa.me/${cleanPhone}?text=${encodeURIComponent(message)}`, "_blank", "noopener,noreferrer");
+    if (!dontAskSaveShareContact && !savedSharePhones.includes(rawPhone)) {
+      setPendingSavePhone(rawPhone);
+      setDontAskCheckboxChecked(false);
+    }
   }
 
   async function copySecureDocumentLink() {
@@ -5112,6 +5350,18 @@ export default function Home() {
       setClientNotice(error instanceof Error ? error.message : "Could not send the client reminder.");
     } finally {
       sendingNudgeClientsRef.current.delete(client.email);
+      const existingTimer = nudgeResetTimersRef.current.get(client.email);
+      if (existingTimer !== undefined) window.clearTimeout(existingTimer);
+      const resetTimer = window.setTimeout(() => {
+        nudgeResetTimersRef.current.delete(client.email);
+        setNudgedClients((current) => {
+          if (!current.has(client.email)) return current;
+          const next = new Set(current);
+          next.delete(client.email);
+          return next;
+        });
+      }, 1500);
+      nudgeResetTimersRef.current.set(client.email, resetTimer);
     }
   }
 
@@ -7271,16 +7521,121 @@ export default function Home() {
                     ))}
                   </div>
                 </div>
+                {filteredDocuments.length > 0 && (() => {
+                  const visibleIds = filteredDocuments.map((doc) => doc.id);
+                  const selectedVisibleCount = visibleIds.filter((id) => selectedShareDocumentIds.has(id)).length;
+                  const allVisibleSelected = selectedVisibleCount === visibleIds.length;
+                  return (
+                    <div
+                      className="documents-bulk-toolbar"
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        flexWrap: "wrap",
+                        gap: "12px",
+                        padding: "10px 14px",
+                        marginBottom: "14px",
+                        border: "1px solid #d1e7da",
+                        borderRadius: "10px",
+                        background: "#f4faf6",
+                      }}
+                    >
+                      <label
+                        style={{
+                          display: "inline-flex",
+                          alignItems: "center",
+                          gap: "8px",
+                          cursor: "pointer",
+                          fontSize: "13px",
+                          fontWeight: 600,
+                          color: "#163826",
+                        }}
+                      >
+                        <input
+                          aria-label={t("Select all documents")}
+                          checked={allVisibleSelected}
+                          onChange={toggleSelectAllFilteredDocuments}
+                          style={{ width: "16px", height: "16px", accentColor: "#166534", cursor: "pointer" }}
+                          type="checkbox"
+                        />
+                        <span>{t("Select all")}</span>
+                        {selectedVisibleCount > 0 && (
+                          <span style={{ color: "#166534", fontWeight: 700 }}>
+                            ({selectedVisibleCount} {t("selected")})
+                          </span>
+                        )}
+                      </label>
+                      {selectedShareDocumentIds.size > 0 && (
+                        <div style={{ display: "inline-flex", alignItems: "center", gap: "8px" }}>
+                          <button
+                            className="secondary-button"
+                            onClick={() => setSelectedShareDocumentIds(new Set())}
+                            type="button"
+                          >
+                            {t("Clear")}
+                          </button>
+                          <button
+                            className="primary-button"
+                            onClick={() => {
+                              const selectedDocs = documents.filter((doc) => selectedShareDocumentIds.has(doc.id));
+                              void shareDocuments(selectedDocs);
+                            }}
+                            type="button"
+                          >
+                            <Icon name="share" size={15} /> {t("Share selected")} ({selectedShareDocumentIds.size})
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
                 <div className="documents-grid">
                   {filteredDocuments.map((document) => {
                     const client = clients.find((item) => item.id === document.clientId);
                     const fileType = documentFileType(document.fileName, document.mimeType);
+                    const isCheckedForShare = selectedShareDocumentIds.has(document.id);
                     return (
                       <article
-                        className={`document-card${selectedDocumentId === document.id ? " selected" : ""}`}
+                        className={`document-card${selectedDocumentId === document.id || isCheckedForShare ? " selected" : ""}`}
                         key={document.id}
+                        onDoubleClick={(event) => {
+                          if (event.target instanceof Element && event.target.closest("button, input, a, label")) return;
+                          toggleShareDocumentSelection(document.id);
+                        }}
+                        onPointerCancel={cancelDocumentLongPress}
+                        onPointerDown={(event) => startDocumentLongPress(event, document.id)}
+                        onPointerMove={moveDocumentLongPress}
+                        onPointerUp={cancelDocumentLongPress}
+                        style={isCheckedForShare ? { outline: "2px solid #166534", outlineOffset: "-1px" } : undefined}
                       >
-                        <div className={`document-preview document-preview-${fileType.toLowerCase()}`}>
+                        <div className={`document-preview document-preview-${fileType.toLowerCase()}`} style={{ position: "relative" }}>
+                          <label
+                            aria-label={`${t("Select")} ${document.fileName}`}
+                            onClick={(event) => event.stopPropagation()}
+                            style={{
+                              position: "absolute",
+                              top: "8px",
+                              left: "8px",
+                              zIndex: 2,
+                              display: "inline-flex",
+                              alignItems: "center",
+                              justifyContent: "center",
+                              width: "22px",
+                              height: "22px",
+                              borderRadius: "6px",
+                              background: "rgba(255,255,255,0.92)",
+                              boxShadow: "0 1px 3px rgba(0,0,0,0.14)",
+                              cursor: "pointer",
+                            }}
+                          >
+                            <input
+                              checked={isCheckedForShare}
+                              onChange={() => toggleShareDocumentSelection(document.id)}
+                              style={{ width: "14px", height: "14px", accentColor: "#166534", cursor: "pointer" }}
+                              type="checkbox"
+                            />
+                          </label>
                           <span className="document-preview-icon"><Icon name="fileStack" size={35} /></span>
                           <span className="document-type-badge">{fileType}</span>
                         </div>
@@ -7439,6 +7794,80 @@ export default function Home() {
                           </label>
                         </div>
                         {shareEmailError && <p className="document-share-inline-error" id="document-share-email-error" role="alert">{shareEmailError}</p>}
+                        {savedShareEmails.length > 0 && (
+                          <div style={{ display: "flex", flexWrap: "wrap", gap: "6px", marginTop: "8px" }}>
+                            {savedShareEmails.map((savedEmail) => (
+                              <span
+                                key={savedEmail}
+                                style={{
+                                  display: "inline-flex",
+                                  alignItems: "center",
+                                  gap: "4px",
+                                  padding: "3px 8px",
+                                  borderRadius: "9999px",
+                                  border: "1px solid #c7e5d2",
+                                  background: "#f2f8f4",
+                                  fontSize: "12px",
+                                  color: "#163826",
+                                }}
+                              >
+                                <button
+                                  onClick={() => {
+                                    setShareEmail(savedEmail);
+                                    setShareEmailError("");
+                                    setShareEmailNotice("");
+                                  }}
+                                  style={{ background: "none", border: "none", padding: 0, cursor: "pointer", color: "inherit", font: "inherit" }}
+                                  type="button"
+                                >
+                                  {savedEmail}
+                                </button>
+                                <button
+                                  aria-label={`${t("Delete")} ${savedEmail}`}
+                                  onClick={() => deleteSavedShareEmail(savedEmail)}
+                                  style={{ background: "none", border: "none", padding: "0 2px", cursor: "pointer", color: "#6b7280", fontWeight: 700, lineHeight: 1 }}
+                                  type="button"
+                                >
+                                  ×
+                                </button>
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                        {pendingSaveEmail && (
+                          <div
+                            role="status"
+                            style={{
+                              marginTop: "10px",
+                              padding: "10px 12px",
+                              borderRadius: "8px",
+                              border: "1px solid #c7e5d2",
+                              background: "#f4faf6",
+                              fontSize: "12.5px",
+                              color: "#163826",
+                            }}
+                          >
+                            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "8px" }}>
+                              <span>{t("Save this email for next time?")} <strong>{pendingSaveEmail}</strong></span>
+                              <div style={{ display: "inline-flex", gap: "6px" }}>
+                                <button className="secondary-button" onClick={dismissSaveShareEmail} type="button">
+                                  {t("No")}
+                                </button>
+                                <button className="primary-button" onClick={() => confirmSaveShareEmail(pendingSaveEmail)} type="button">
+                                  {t("Save")}
+                                </button>
+                              </div>
+                            </div>
+                            <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", marginTop: "6px", fontSize: "12px", color: "#475e51", cursor: "pointer" }}>
+                              <input
+                                checked={dontAskCheckboxChecked}
+                                onChange={(event) => setDontAskCheckboxChecked(event.target.checked)}
+                                type="checkbox"
+                              />
+                              <span>{t("Don't ask this again")}</span>
+                            </label>
+                          </div>
+                        )}
                       </section>
                       <section className="document-share-option-card">
                         <div className="document-share-option-heading">
@@ -7478,6 +7907,81 @@ export default function Home() {
                         {sharePhoneError && <p className="document-share-inline-error" id="document-share-phone-error" role="alert">{sharePhoneError}</p>}
                         {shareWhatsAppError && <p className="document-share-inline-error" role="alert">{shareWhatsAppError}</p>}
                         {shareWhatsAppNotice && <p className="document-share-inline-success" role="status">{shareWhatsAppNotice}</p>}
+                        {savedSharePhones.length > 0 && (
+                          <div style={{ display: "flex", flexWrap: "wrap", gap: "6px", marginTop: "8px" }}>
+                            {savedSharePhones.map((savedPhone) => (
+                              <span
+                                key={savedPhone}
+                                style={{
+                                  display: "inline-flex",
+                                  alignItems: "center",
+                                  gap: "4px",
+                                  padding: "3px 8px",
+                                  borderRadius: "9999px",
+                                  border: "1px solid #c7e5d2",
+                                  background: "#f2f8f4",
+                                  fontSize: "12px",
+                                  color: "#163826",
+                                }}
+                              >
+                                <button
+                                  onClick={() => {
+                                    setSharePhone(savedPhone);
+                                    setSharePhoneError("");
+                                    setShareWhatsAppError("");
+                                    setShareWhatsAppNotice("");
+                                  }}
+                                  style={{ background: "none", border: "none", padding: 0, cursor: "pointer", color: "inherit", font: "inherit" }}
+                                  type="button"
+                                >
+                                  {savedPhone}
+                                </button>
+                                <button
+                                  aria-label={`${t("Delete")} ${savedPhone}`}
+                                  onClick={() => deleteSavedSharePhone(savedPhone)}
+                                  style={{ background: "none", border: "none", padding: "0 2px", cursor: "pointer", color: "#6b7280", fontWeight: 700, lineHeight: 1 }}
+                                  type="button"
+                                >
+                                  ×
+                                </button>
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                        {pendingSavePhone && (
+                          <div
+                            role="status"
+                            style={{
+                              marginTop: "10px",
+                              padding: "10px 12px",
+                              borderRadius: "8px",
+                              border: "1px solid #c7e5d2",
+                              background: "#f4faf6",
+                              fontSize: "12.5px",
+                              color: "#163826",
+                            }}
+                          >
+                            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "8px" }}>
+                              <span>{t("Save this phone number for next time?")} <strong>{pendingSavePhone}</strong></span>
+                              <div style={{ display: "inline-flex", gap: "6px" }}>
+                                <button className="secondary-button" onClick={dismissSaveSharePhone} type="button">
+                                  {t("No")}
+                                </button>
+                                <button className="primary-button" onClick={() => confirmSaveSharePhone(pendingSavePhone)} type="button">
+                                  {t("Save")}
+                                </button>
+                              </div>
+                            </div>
+                            <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", marginTop: "6px", fontSize: "12px", color: "#475e51", cursor: "pointer" }}>
+                              <input
+                                checked={dontAskCheckboxChecked}
+                                onChange={(event) => setDontAskCheckboxChecked(event.target.checked)}
+                                type="checkbox"
+                              />
+                              <span>{t("Don't ask this again")}</span>
+                            </label>
+                          </div>
+                        )}
                       </section>
                       <section className="document-share-option-card document-share-copy-card">
                         <div className="document-share-option-heading">
