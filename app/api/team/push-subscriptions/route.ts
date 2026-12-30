@@ -98,7 +98,7 @@ export async function GET(request: Request) {
       return Response.json({ error: "Could not check the notification prompt status." }, { status: 500 });
     }
     onboardingEligible = membership?.push_onboarding_seen_at === null;
-    pushEnabled = membership?.push_enabled === true;
+    pushEnabled = membership?.push_enabled !== false;
   } else {
     const { data: manager, error: managerError } = await adminClient
       .from("managers")
@@ -109,7 +109,7 @@ export async function GET(request: Request) {
       console.error("Could not check the Manager's workspace push preference:", managerError);
       return Response.json({ error: "Could not check the Push alerts preference." }, { status: 500 });
     }
-    pushEnabled = manager?.push_enabled === true;
+    pushEnabled = manager?.push_enabled !== false;
   }
 
   return Response.json({

@@ -82,7 +82,6 @@ export default function WorkspaceNotificationSettings({
         } catch (storageError: unknown) {
           console.warn("Could not read the workspace push preference:", storageError);
         }
-        const explicitlyDisabled = localPreference === "disabled" || localPreference === "dismissed";
         if (!active || revision !== pushStatusRevision.current) return;
         const autoEnableKey = `${role}:${workspaceId}`;
         if (
@@ -92,7 +91,6 @@ export default function WorkspaceNotificationSettings({
           && status.vapidPublicKey
           && status.permission === "granted"
           && isBrowserPushSupported()
-          && !explicitlyDisabled
           && !autoEnableAttempted.current.has(autoEnableKey)
         ) {
           autoEnableAttempted.current.add(autoEnableKey);
@@ -183,10 +181,20 @@ export default function WorkspaceNotificationSettings({
     setPushEnabled(true);
     setError("");
     try {
+      let publicKey = pushPublicKey;
+      let shouldReplace = Boolean(pushEndpoint && !pushSubscriptionKnown);
+      if (!publicKey) {
+        const status = await loadWorkspacePushStatus(headers);
+        publicKey = status.vapidPublicKey;
+        shouldReplace = Boolean(status.endpoint && !status.endpointKnown);
+        setPushAvailable(status.pushAvailable);
+        setPushPublicKey(status.vapidPublicKey);
+        setPushPermission(status.permission);
+      }
       const endpoint = await enableWorkspacePushNotifications(
         headers,
-        pushPublicKey,
-        Boolean(pushEndpoint && !pushSubscriptionKnown),
+        publicKey,
+        shouldReplace,
       );
       await setWorkspacePushPreference(headers, true);
       setPushEnabled(true);
@@ -199,7 +207,6 @@ export default function WorkspaceNotificationSettings({
         console.warn("Could not save the workspace push preference:", storageError);
       }
     } catch (pushError: unknown) {
-      setPushEnabled(false);
       setError(pushError instanceof Error ? pushError.message : "Could not enable push notifications.");
     } finally {
       pushActionInFlight.current = false;
@@ -231,7 +238,7 @@ export default function WorkspaceNotificationSettings({
       try {
         const status = await loadWorkspacePushStatus(headers);
         if (revision !== pushStatusRevision.current) return;
-        setPushEnabled(status.enabled);
+        setPushEnabled(status.pushEnabled);
         setPushPermission(status.permission);
         setPushEndpoint(status.endpoint);
         setPushSubscriptionKnown(status.endpointKnown);
