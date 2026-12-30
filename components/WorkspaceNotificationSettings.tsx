@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 import { useLocale } from "@/lib/locale";
 import { translate } from "@/lib/translations";
@@ -59,6 +59,16 @@ export default function WorkspaceNotificationSettings({
     workspaceHeaders["x-workspace-role"] = role;
     return workspaceHeaders;
   }, [accessToken, role, workspaceId]);
+
+  useLayoutEffect(() => {
+    if (!workspaceId) return;
+    try {
+      const saved = window.localStorage.getItem(`countadocs-push-opt-in:${role}:${workspaceId}`);
+      setPushEnabled(saved !== "disabled" && saved !== "dismissed");
+    } catch {
+      setPushEnabled(true);
+    }
+  }, [role, workspaceId]);
 
   useEffect(() => {
     if (!accessToken || !workspaceId) {
