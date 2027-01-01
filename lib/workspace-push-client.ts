@@ -156,17 +156,26 @@ export async function enableWorkspacePushNotifications(
 
   const serviceWorkerUrl = "/sw.js";
   const serviceWorkerResponse = await fetch(serviceWorkerUrl, { cache: "no-store" });
-  if (!serviceWorkerResponse.ok) {
+  const workerContentType = serviceWorkerResponse.headers.get("content-type")?.toLowerCase() ?? "";
+  const workerResponsePath = new URL(serviceWorkerResponse.url).pathname;
+  if (
+    !serviceWorkerResponse.ok
+    || workerResponsePath !== serviceWorkerUrl
+    || !/^(application|text)\/javascript\b/.test(workerContentType)
+  ) {
     throw new Error("The workspace notification service worker could not be loaded.");
   }
-  const registration = await withTimeout(
+  const existingRegistration = await withTimeout(
+    navigator.serviceWorker.getRegistration("/"),
+    5_000,
+  );
+  const registration = existingRegistration ?? await withTimeout(
     navigator.serviceWorker.register(serviceWorkerUrl, {
       scope: "/",
       updateViaCache: "none",
     }),
     15_000,
   );
-  await withTimeout(registration.update(), 15_000);
   const activeRegistration = await withTimeout(navigator.serviceWorker.ready, 15_000);
   if (activeRegistration.scope !== registration.scope) {
     throw new Error("The workspace notification service worker could not be activated.");

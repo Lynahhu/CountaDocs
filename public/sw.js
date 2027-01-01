@@ -20,15 +20,20 @@ self.addEventListener("push", (event) => {
 
   event.waitUntil((async () => {
     if (payload.type === "message") {
-      const openClients = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
-      const threadAlreadyOpen = openClients.some((client) => {
-        if (client.visibilityState !== "visible" && !client.focused) return false;
+      const target = new URL(payload.url || "/", self.location.origin);
+      const targetsMessages = target.searchParams.get("view")?.toLowerCase() === "messages";
+      const targetWorkspaceId = target.searchParams.get("workspaceId");
+      const openClients = targetsMessages
+        ? await self.clients.matchAll({ type: "window", includeUncontrolled: true })
+        : [];
+      const threadAlreadyOpen = targetsMessages && openClients.some((client) => {
+        if (client.visibilityState !== "visible" || !client.focused) return false;
         try {
           const clientUrl = new URL(client.url);
-          const viewParam = clientUrl.searchParams.get("view");
-          return viewParam === "messages"
-            || clientUrl.pathname === "/messages"
-            || clientUrl.pathname === "/accountant/messages";
+          return clientUrl.origin === target.origin
+            && clientUrl.pathname === target.pathname
+            && clientUrl.searchParams.get("view")?.toLowerCase() === "messages"
+            && (!targetWorkspaceId || clientUrl.searchParams.get("workspaceId") === targetWorkspaceId);
         } catch {
           return false;
         }

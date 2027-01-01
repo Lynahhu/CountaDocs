@@ -52,7 +52,10 @@ const nextConfig: NextConfig = {
     return [
       {
         source: "/sw.js",
-        headers: [{ key: "Cache-Control", value: "no-store, max-age=0" }],
+        headers: [
+          { key: "Cache-Control", value: "no-store, max-age=0" },
+          { key: "Content-Type", value: "application/javascript; charset=utf-8" },
+        ],
       },
       {
         source: "/(.*)",

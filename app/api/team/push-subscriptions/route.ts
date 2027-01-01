@@ -60,6 +60,7 @@ export async function GET(request: Request) {
       .select("endpoint")
       .eq("manager_id", managerId)
       .eq("user_id", user.id)
+      .eq("role", role)
       .limit(100)
       .abortSignal(AbortSignal.timeout(15_000)),
     Promise.resolve(getWebPushPublicKey()),
@@ -221,6 +222,7 @@ export async function POST(request: Request) {
     .upsert({
       manager_id: managerId,
       user_id: user.id,
+      role,
       ...subscription,
       updated_at: new Date().toISOString(),
     }, { onConflict: "endpoint,manager_id" });

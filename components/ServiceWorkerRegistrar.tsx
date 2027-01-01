@@ -13,7 +13,11 @@ export default function ServiceWorkerRegistrar() {
     }
 
     navigator.serviceWorker
-      .register("/sw.js", { scope: "/", updateViaCache: "none" })
+      .getRegistration("/")
+      .then((existing) => existing ?? navigator.serviceWorker.register(
+        "/sw.js",
+        { scope: "/", updateViaCache: "none" },
+      ))
       .then((registration) => {
         console.info("[ServiceWorker] registered:", registration.scope);
       })

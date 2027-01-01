@@ -10,6 +10,7 @@ import {
 
 type ClaimedOverdueNotification = WorkspaceNotification & {
   manager_id: string;
+  accountant_request_id: string;
   attempt_count: number;
 };
 
@@ -20,8 +21,10 @@ function isClaimedOverdueNotification(value: unknown): value is ClaimedOverdueNo
     && typeof notification.manager_id === "string"
     && typeof notification.recipient_id === "string"
     && notification.type === "reminder"
-    && notification.title === "Overdue documents"
+    && typeof notification.title === "string"
+    && notification.title.startsWith("Overdue: ")
     && typeof notification.message === "string"
+    && typeof notification.accountant_request_id === "string"
     && (notification.target_url === null || typeof notification.target_url === "string")
     && typeof notification.attempt_count === "number"
     && Number.isInteger(notification.attempt_count)
@@ -72,6 +75,45 @@ export async function POST(request: Request) {
       let withoutSubscription = false;
       let pushDisabled = false;
       let withoutWorkspaceMembership = false;
+      const { data: request, error: requestError } = await adminClient
+        .from("accountant_document_requests")
+        .select("id, status, required_document_count")
+        .eq("id", notification.accountant_request_id)
+        .eq("manager_id", notification.manager_id)
+        .eq("accountant_id", notification.recipient_id)
+        .maybeSingle();
+      if (requestError) {
+        console.error("Could not verify the Accountant request before overdue push delivery:", requestError);
+        throw new Error("Could not verify the Accountant request before overdue push delivery.");
+      }
+      if (!request || request.status === "cancelled") {
+        const { error } = await adminClient
+          .from("workspace_notifications")
+          .update({ web_push_status: "skipped", web_push_claimed_at: null, is_read: true })
+          .eq("id", notification.id)
+          .eq("web_push_status", "processing");
+        if (error) throw error;
+        return "skipped";
+      }
+      const { count: uploadedCount, error: uploadCountError } = await adminClient
+        .from("accountant_private_documents")
+        .select("id", { count: "exact", head: true })
+        .eq("accountant_request_id", request.id)
+        .eq("manager_id", notification.manager_id)
+        .eq("accountant_id", notification.recipient_id);
+      if (uploadCountError) {
+        console.error("Could not verify the Accountant request's upload progress before overdue push:", uploadCountError);
+        throw new Error("Could not verify the Accountant request's upload progress.");
+      }
+      if ((uploadedCount ?? 0) >= request.required_document_count) {
+        const { error } = await adminClient
+          .from("workspace_notifications")
+          .update({ web_push_status: "skipped", web_push_claimed_at: null, is_read: true })
+          .eq("id", notification.id)
+          .eq("web_push_status", "processing");
+        if (error) throw error;
+        return "skipped";
+      }
       try {
         const delivery = await sendWorkspacePushNotifications(
           adminClient,
@@ -121,12 +163,10 @@ export async function POST(request: Request) {
       }
 
       if (notification.attempt_count === 1) {
-        const overdueMatch = notification.message.match(
-          /^Your documents for (.+) were due on (.+?)\. Please upload the remaining \d+ document\(s\)\.$/,
-        );
+        const overdueMatch = notification.message.match(/^Documents are past due \((.+)\)\./);
         if (overdueMatch) {
-          const requestName = overdueMatch[1].trim();
-          const deadlineDate = overdueMatch[2].split(",")[0].replace(/\u00a0/g, " ").trim();
+          const requestName = notification.title.slice("Overdue: ".length).trim();
+          const deadlineDate = overdueMatch[1].trim();
           const { data: accountantProfile } = await adminClient
             .from("profiles")
             .select("full_name, email")
@@ -141,6 +181,7 @@ export async function POST(request: Request) {
               manager_id: notification.manager_id,
               recipient_id: notification.manager_id,
               sender_id: notification.recipient_id,
+              accountant_request_id: notification.accountant_request_id,
               type: "reminder",
               title: `Overdue: ${requestName}`,
               message: `${accountantName} hasn't submitted the required documents (due ${deadlineDate}).`,

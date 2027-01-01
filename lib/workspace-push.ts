@@ -11,6 +11,7 @@ export type WorkspaceNotification = {
   type?: string;
   related_message_id?: string | null;
   related_file_id?: string | null;
+  accountant_request_id?: string | null;
   target_url?: string | null;
   pushTitle?: string;
   pushBody?: string;
@@ -19,6 +20,7 @@ export type WorkspaceNotification = {
 type PushSubscriptionRow = {
   id: string;
   user_id: string;
+  role: "manager" | "accountant";
   endpoint: string;
   p256dh: string;
   auth: string;
@@ -72,6 +74,13 @@ function getWorkspacePushCopy(notification: WorkspaceNotification) {
       title: notification.pushTitle?.trim() || notification.title,
       body: notification.pushBody?.trim() || notification.message,
     };
+  }
+
+  if (notification.type === "message") {
+    const messageMatch = notification.message.match(/^(.+?) sent a message: ([\s\S]*)$/);
+    if (messageMatch) {
+      return formatMessagePushCopy(messageMatch[1].trim(), messageMatch[2]);
+    }
   }
 
   if (notification.type === "reminder" && notification.title === "Overdue documents") {
@@ -298,7 +307,7 @@ export async function sendWorkspacePushNotifications(
   }
   let subscriptionQuery = adminClient
     .from("workspace_push_subscriptions")
-    .select("id, user_id, endpoint, p256dh, auth")
+    .select("id, user_id, role, endpoint, p256dh, auth")
     .eq("manager_id", managerId)
     .in("user_id", recipientIds);
   if (targetEndpoint) {
@@ -334,6 +343,16 @@ export async function sendWorkspacePushNotifications(
   }
   const subscriptionsByUser = new Map<string, PushSubscriptionRow[]>();
   for (const subscription of (subscriptions ?? []) as PushSubscriptionRow[]) {
+    const expectedRole = subscription.user_id === managerId ? "manager" : "accountant";
+    if (subscription.role !== expectedRole) {
+      console.error("Workspace push subscription role does not match its recipient:", {
+        managerId,
+        recipientId: subscription.user_id,
+        expectedRole,
+        storedRole: subscription.role,
+      });
+      continue;
+    }
     const userSubscriptions = subscriptionsByUser.get(subscription.user_id) ?? [];
     userSubscriptions.push(subscription);
     subscriptionsByUser.set(subscription.user_id, userSubscriptions);

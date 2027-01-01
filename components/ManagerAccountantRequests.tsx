@@ -1,9 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import DeadlineTimerPreview from "@/components/DeadlineTimerPreview";
 import { getAccountantRequestTiming, type AccountantRequestStatus } from "@/lib/accountant-request-time";
-import { getRequiredDocumentCount } from "@/lib/client-request-progress";
 import { useLocale } from "@/lib/locale";
 import { getSupabaseClient } from "@/lib/supabase";
 import { translate } from "@/lib/translations";
@@ -71,7 +70,7 @@ function formatFileSize(size: number) {
 }
 
 function getRequestSubmissionState(request: AccountantRequest) {
-  const requiredCount = 1;
+  const requiredCount = Math.max(1, request.required_document_count);
   if (request.status === "cancelled") {
     return {
       status: request.status,
@@ -125,11 +124,22 @@ export default function ManagerAccountantRequests({
   const [clientDrafts, setClientDrafts] = useState<Record<string, string>>({});
   const [newDeadlineDrafts, setNewDeadlineDrafts] = useState<Record<string, string>>({});
   const [trackedRequestId, setTrackedRequestId] = useState<string | null>(null);
+  const [nudgingRequestIds, setNudgingRequestIds] = useState<Set<string>>(() => new Set());
+  const [nudgedRequestIds, setNudgedRequestIds] = useState<Set<string>>(() => new Set());
+  const nudgeResetTimersRef = useRef(new Map<string, number>());
   const [now, setNow] = useState(() => Date.now());
   const [loading, setLoading] = useState(true);
   const [working, setWorking] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+
+  useEffect(() => {
+    const timers = nudgeResetTimersRef.current;
+    return () => {
+      for (const timer of timers.values()) window.clearTimeout(timer);
+      timers.clear();
+    };
+  }, []);
 
   const refresh = useCallback(async () => {
     if (!accessToken) return;
@@ -320,6 +330,48 @@ export default function ManagerAccountantRequests({
     }
   }
 
+  async function sendRequestNudge(request: AccountantRequest) {
+    if (nudgingRequestIds.has(request.id) || nudgedRequestIds.has(request.id)) return;
+    setNudgingRequestIds((current) => new Set(current).add(request.id));
+    setError("");
+    setNotice("");
+    try {
+      const response = await fetch("/api/team/nudge", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...headers },
+        body: JSON.stringify({ requestId: request.id, type: "nudge" }),
+      });
+      const result = await response.json() as {
+        error?: string;
+        data?: { sentCount?: number };
+      };
+      if (!response.ok) throw new Error(result.error || "Could not send the nudge.");
+      setNudgedRequestIds((current) => new Set(current).add(request.id));
+      const timer = window.setTimeout(() => {
+        setNudgedRequestIds((current) => {
+          const next = new Set(current);
+          next.delete(request.id);
+          return next;
+        });
+        nudgeResetTimersRef.current.delete(request.id);
+      }, 5_000);
+      const previousTimer = nudgeResetTimersRef.current.get(request.id);
+      if (previousTimer !== undefined) window.clearTimeout(previousTimer);
+      nudgeResetTimersRef.current.set(request.id, timer);
+      setNotice("Nudge sent.");
+      await refresh();
+      onRequestsChanged?.();
+    } catch (actionError: unknown) {
+      setError(actionError instanceof Error ? actionError.message : "Could not send the nudge.");
+    } finally {
+      setNudgingRequestIds((current) => {
+        const next = new Set(current);
+        next.delete(request.id);
+        return next;
+      });
+    }
+  }
+
   return (
     <section className="team-card manager-accountant-requests">
       <div className="team-card-heading">
@@ -453,6 +505,16 @@ export default function ManagerAccountantRequests({
                                   </button>
                                   <button className="team-text-button" disabled={working} onClick={() => void cancelRequest(request)} type="button">
                                     Cancel request
+                                  </button>
+                                  <button
+                                    className="secondary-button"
+                                    disabled={nudgingRequestIds.has(request.id) || nudgedRequestIds.has(request.id)}
+                                    onClick={() => void sendRequestNudge(request)}
+                                    type="button"
+                                  >
+                                    {t(nudgingRequestIds.has(request.id)
+                                      ? "Sending…"
+                                      : nudgedRequestIds.has(request.id) ? "Nudged" : "Nudge")}
                                   </button>
                                 </div>
                               )}

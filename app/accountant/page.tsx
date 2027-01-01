@@ -3,7 +3,7 @@
 import Link from "next/link";
 import Image from "next/image";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { ReactNode } from "react";
 import WorkspaceTeam, {
   clearAccountantWorkspaceCache,
@@ -149,27 +149,13 @@ function AccountantWorkspaceFrame({
   const [copyAccessCodeError, setCopyAccessCodeError] = useState("");
   const [rotatingAccessCode, setRotatingAccessCode] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(true);
-  const [bellAnimationVersion, setBellAnimationVersion] = useState(0);
   const notificationRef = useRef<HTMLDivElement>(null);
 
-  const notifications = chrome?.notifications ?? [];
-  const notificationsReady = chrome?.notificationsLoaded === true;
-  const unreadCount = notifications.filter((item) => !item.is_read).length;
-  const prevUnreadRef = useRef<number | null>(null);
-  useEffect(() => {
-    if (!notificationsReady) {
-      prevUnreadRef.current = null;
-      return;
-    }
-    if (prevUnreadRef.current === null) {
-      prevUnreadRef.current = unreadCount;
-      return;
-    }
-    if (unreadCount > prevUnreadRef.current) {
-      setBellAnimationVersion((version) => version + 1);
-    }
-    prevUnreadRef.current = unreadCount;
-  }, [notificationsReady, unreadCount]);
+  const notifications = useMemo(() => chrome?.notifications ?? [], [chrome?.notifications]);
+  const unreadCount = useMemo(
+    () => notifications.filter((item) => !item.is_read).length,
+    [notifications],
+  );
 
   useEffect(() => {
     if (!showNotifications) return;
@@ -333,15 +319,17 @@ function AccountantWorkspaceFrame({
                   <Image
                     alt=""
                     aria-hidden="true"
-                    className={`notification-bell${bellAnimationVersion > 0 ? " notification-bell-ring" : ""}`}
+                    className="notification-bell"
                     height={22}
-                    key={bellAnimationVersion}
                     src={unreadCount > 0 ? "/bell-active.png" : "/bell-idle.png"}
                     style={{ width: 22, height: 22, objectFit: "contain", flexShrink: 0 }}
                     unoptimized
                     width={22}
                   />
-                  {unreadCount > 0 && <span aria-hidden="true" className="notification-dot" />}
+                  <span
+                    aria-hidden="true"
+                    className={`notification-dot${unreadCount > 0 ? " active" : ""}`}
+                  />
                 </span>
               </button>
               {showNotifications && (

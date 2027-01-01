@@ -1,6 +1,6 @@
 import { getWorkspaceTeamContext } from "@/lib/workspace-team-server";
 import { resolveConnectedAccountantForWorkspace } from "@/lib/client-accountant-sync";
-import { sendWorkspacePushNotifications } from "@/lib/workspace-push";
+import { createAndSendWorkspaceNotifications } from "@/lib/workspace-notification-delivery";
 
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const documentTypePattern = /^[a-z0-9]+(?:_[a-z0-9]+)*$/;
@@ -268,28 +268,47 @@ export async function POST(request: Request) {
     .single();
   if (error) return databaseErrorResponse("create", error);
 
-  const remainingDocuments = data.required_document_count;
-  const { data: createdNotifs, error: createdNotifError } = await adminClient
-    .from("workspace_notifications")
-    .insert({
-      manager_id: managerId,
-      recipient_id: accountantId,
-      sender_id: user.id,
-      type: "reminder",
-      title: "Document reminder",
-      message: `${data.label} — ${remainingDocuments} ${remainingDocuments === 1 ? "document" : "documents"} left`,
-    })
-    .select("id, recipient_id, title, message, related_message_id, related_file_id, type");
-  if (createdNotifError) {
-    console.error("Could not create the Accountant workspace notification:", createdNotifError);
-  } else if (createdNotifs?.length) {
-    const pushDelivery = await sendWorkspacePushNotifications(adminClient, managerId, createdNotifs);
-    console.info("Accountant document reminder Web Push delivery result:", {
+  const { data: managerProfile, error: managerProfileError } = await adminClient
+    .from("profiles")
+    .select("full_name")
+    .eq("id", user.id)
+    .maybeSingle();
+  if (managerProfileError) {
+    console.error("Could not load the Manager name for the new request notification:", managerProfileError);
+  }
+  const managerName = managerProfile?.full_name?.trim() || user.email?.split("@")[0] || "Your manager";
+  const dueDate = data.deadline_at
+    ? new Intl.DateTimeFormat("en-GB", {
+      day: "numeric",
+      month: "short",
+      year: "numeric",
+      timeZone: "UTC",
+    }).format(new Date(data.deadline_at))
+    : "no due date set";
+  try {
+    const { notifications, pushDelivery } = await createAndSendWorkspaceNotifications(
+      adminClient,
       managerId,
-      notificationIds: createdNotifs.map((notification) => notification.id),
-      recipientIds: createdNotifs.map((notification) => notification.recipient_id),
-      ...pushDelivery,
-    });
+      [{
+        manager_id: managerId,
+        recipient_id: accountantId,
+        sender_id: user.id,
+        accountant_request_id: data.id,
+        type: "reminder",
+        title: `New request: ${data.label}`,
+        message: `${managerName} requested documents (due ${dueDate}).`,
+      }],
+    );
+    if (notifications.length > 0) {
+      console.info("Accountant new request Web Push delivery result:", {
+        managerId,
+        notificationIds: notifications.map((notification) => notification.id),
+        recipientIds: notifications.map((notification) => notification.recipient_id),
+        ...pushDelivery,
+      });
+    }
+  } catch (notificationError: unknown) {
+    console.error("Could not create and deliver the new Accountant request notification:", notificationError);
   }
 
   return Response.json({ data }, { status: 201, headers: { "Cache-Control": "no-store" } });
@@ -343,21 +362,17 @@ export async function PATCH(request: Request) {
   const dueText = deadlineAt
     ? new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short", hourCycle: "h23" }).format(new Date(deadlineAt))
     : "cleared";
-  const { data: updatedNotifs, error: updatedNotifError } = await adminClient
-    .from("workspace_notifications")
-    .insert({
+  try {
+    await createAndSendWorkspaceNotifications(adminClient, managerId, [{
       manager_id: managerId,
       recipient_id: data.accountant_id,
       sender_id: user.id,
       type: "update",
       title: "Request deadline updated",
       message: `${data.label} deadline: ${dueText}.`,
-    })
-    .select("id, recipient_id, title, message, related_message_id, related_file_id, type");
-  if (updatedNotifError) {
-    console.error("Could not create the updated Accountant workspace notification:", updatedNotifError);
-  } else if (updatedNotifs?.length) {
-    await sendWorkspacePushNotifications(adminClient, managerId, updatedNotifs);
+    }]);
+  } catch (notificationError: unknown) {
+    console.error("Could not create and deliver the updated Accountant request notification:", notificationError);
   }
 
   return Response.json({ data }, { headers: { "Cache-Control": "no-store" } });

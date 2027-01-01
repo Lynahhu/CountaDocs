@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { getRequestAuthContext } from "@/lib/manager-auth-server";
 import { checkRateLimit } from "@/lib/rate-limit";
 import { isMissingColumnError } from "@/lib/workspace-access-server";
-import { sendWorkspacePushNotifications } from "@/lib/workspace-push";
+import { createAndSendWorkspaceNotifications } from "@/lib/workspace-notification-delivery";
 
 const bucketName = "accountant-private-documents";
 const maximumFileBytes = 20 * 1024 * 1024;
@@ -283,35 +283,65 @@ export async function POST(request: Request) {
     return databaseErrorResponse("load the updated Accountant request for", requestUpdateError);
   }
 
-  const requestComplete = true;
+  const { count: uploadedRequestDocuments, error: requestProgressError } = await adminClient
+    .from("accountant_private_documents")
+    .select("id", { count: "exact", head: true })
+    .eq("accountant_request_id", requestedDocument.id)
+    .eq("manager_id", managerId)
+    .eq("accountant_id", user.id);
+  if (requestProgressError) {
+    console.error("Could not verify Accountant request completion after upload:", requestProgressError);
+  }
+  const requestComplete = requestProgressError
+    ? false
+    : (uploadedRequestDocuments ?? 0) >= requestedDocument.required_document_count;
   const submittedAt = updatedRequest?.submitted_at ?? data.created_at;
+
+  if (requestComplete) {
+    const { error: overdueCleanupError } = await adminClient
+      .from("workspace_notifications")
+      .update({ is_read: true, web_push_status: "skipped", web_push_claimed_at: null })
+      .eq("manager_id", managerId)
+      .eq("recipient_id", user.id)
+      .eq("accountant_request_id", requestedDocument.id)
+      .eq("type", "reminder")
+      .in("title", [`Overdue: ${requestedDocument.label}`, `Reminder: ${requestedDocument.label}`])
+      .eq("is_read", false)
+      .or("web_push_status.is.null,web_push_status.eq.pending");
+    if (overdueCleanupError) {
+      console.error("Could not clear pending reminders for the completed Accountant request:", overdueCleanupError);
+    }
+  }
 
   const accountantName = typeof user.user_metadata?.full_name === "string" && user.user_metadata.full_name.trim()
     ? user.user_metadata.full_name.trim()
     : user.email?.split("@")[0] || "Accountant";
-  const { data: managerNotifs, error: managerNotifError } = await adminClient
-    .from("workspace_notifications")
-    .insert({
-      manager_id: managerId,
-      recipient_id: managerId,
-      sender_id: user.id,
-      type: "file",
-      title: "Document submitted",
-      message: `${accountantName} uploaded a file for ${requestedDocument.label}.`,
-    })
-    .select("id, recipient_id, sender_id, title, message, related_message_id, related_file_id, type");
-  if (managerNotifError) {
-    console.error("[Document Submit Push] Notification DB insert FAILED:", managerNotifError);
-  } else if (managerNotifs?.length) {
-    console.info("[Document Submit Push] Notification DB insert OK:", {
+  try {
+    const { notifications: managerNotifs, pushDelivery } = await createAndSendWorkspaceNotifications(
+      adminClient,
       managerId,
-      notificationId: managerNotifs[0].id,
-      recipientId: managerNotifs[0].recipient_id,
-      senderId: managerNotifs[0].sender_id,
-      title: managerNotifs[0].title,
-    });
-    const pushSummary = await sendWorkspacePushNotifications(adminClient, managerId, managerNotifs);
-    console.info("[Document Submit Push] Web Push delivery summary:", pushSummary);
+      [{
+        manager_id: managerId,
+        recipient_id: managerId,
+        sender_id: user.id,
+        accountant_request_id: requestedDocument.id,
+        type: "file",
+        title: "Document submitted",
+        message: `${accountantName} uploaded a file for ${requestedDocument.label}.`,
+      }],
+    );
+    if (managerNotifs.length > 0) {
+      console.info("[Document Submit Push] Notification DB insert and delivery result:", {
+        managerId,
+        notificationId: managerNotifs[0].id,
+        recipientId: managerNotifs[0].recipient_id,
+        senderId: managerNotifs[0].sender_id,
+        title: managerNotifs[0].title,
+        ...pushDelivery,
+      });
+    }
+  } catch (notificationError: unknown) {
+    console.error("[Document Submit Push] Notification creation or delivery failed:", notificationError);
   }
 
   return Response.json(

@@ -1,9 +1,12 @@
 import { checkRateLimit } from "@/lib/rate-limit";
 import { resolveConnectedAccountantForWorkspace } from "@/lib/client-accountant-sync";
 import { getWorkspaceTeamContext } from "@/lib/workspace-team-server";
-import { isMissingWorkspaceNotificationTargetUrl } from "@/lib/workspace-notification-schema";
 import { getRequiredDocumentCount } from "@/lib/client-request-progress";
-import { sendWorkspacePushNotifications, type WorkspaceNotification } from "@/lib/workspace-push";
+import {
+  createAndSendWorkspaceNotifications,
+  type WorkspaceNotificationInsert,
+} from "@/lib/workspace-notification-delivery";
+import type { WorkspaceNotification, WorkspacePushDeliverySummary } from "@/lib/workspace-push";
 
 const notificationTypes = new Set(["nudge", "reminder", "update"]);
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -52,7 +55,8 @@ export async function POST(request: Request) {
       : typeof clientIdValue === "string" && /^\d+$/.test(clientIdValue)
         ? Number(clientIdValue)
         : Number.NaN;
-  if (!message || message.length > 500) {
+  const requestSpecificNudge = type === "nudge" && typeof requestId === "string";
+  if ((!message && !requestSpecificNudge) || message.length > 500) {
     return Response.json({ error: "Enter a notification message of 1 to 500 characters." }, { status: 400 });
   }
   if (typeof type !== "string" || !notificationTypes.has(type)) {
@@ -265,49 +269,36 @@ export async function POST(request: Request) {
   const titlePrefix = requestIsOverdue
     ? `Overdue ${type === "reminder" ? "reminder" : "nudge"}`
     : type === "update" ? "Important update" : type === "reminder" ? "Reminder" : "Nudge";
+  const requestDueDate = linkedRequest?.deadline_at
+    ? new Intl.DateTimeFormat("en-GB", {
+      day: "numeric",
+      month: "short",
+      year: "numeric",
+      timeZone: "UTC",
+    }).format(new Date(linkedRequest.deadline_at))
+    : "date not set";
+  const notificationTitle = requestSpecificNudge && linkedRequest
+    ? `Reminder: ${linkedRequest.label}`
+    : `${titlePrefix} from ${managerName}`;
+  const notificationMessage = requestSpecificNudge && linkedRequest
+    ? `${managerName} sent a nudge to upload documents for ${linkedRequest.label} (due ${requestDueDate}).`
+    : message;
   const targetUrl = targetView === "documents" || linkedRequest
     ? `/accountant?workspaceId=${encodeURIComponent(managerId)}&view=documents`
     : null;
-  const notificationRows = (includeTargetUrl: boolean) => recipients.map((member) => ({
+  const notificationRows: WorkspaceNotificationInsert[] = recipients.map((member) => ({
     manager_id: managerId,
     recipient_id: member.user_id,
     sender_id: user.id,
+    ...(linkedRequest ? { accountant_request_id: linkedRequest.id } : {}),
     type,
-    title: `${titlePrefix} from ${managerName}`,
-    message,
+    title: notificationTitle,
+    message: notificationMessage,
     is_read: false,
-    ...(includeTargetUrl ? { target_url: targetUrl } : {}),
+    target_url: targetUrl,
   }));
-  const notificationFields = "id, recipient_id, sender_id, title, message, type";
-  const { data, error } = await adminClient
-    .from("workspace_notifications")
-    .insert(notificationRows(true))
-    .select(`${notificationFields}, target_url`);
-  let notifications: WorkspaceNotification[];
-  if (error) {
-    if (!isMissingWorkspaceNotificationTargetUrl(error)) {
-      console.error("Could not send workspace accountant nudges:", error);
-      return Response.json({ error: "Could not send the nudge to workspace accountants." }, { status: 500 });
-    }
-
-    const fallback = await adminClient
-      .from("workspace_notifications")
-      .insert(notificationRows(false))
-      .select(notificationFields);
-    if (fallback.error) {
-      console.error("Could not send workspace accountant nudges:", fallback.error);
-      return Response.json({ error: "Could not send the nudge to workspace accountants." }, { status: 500 });
-    }
-    notifications = (fallback.data ?? []).map((notification) => ({
-      ...notification,
-      target_url: null,
-    }));
-  } else {
-    notifications = data ?? [];
-  }
-
-  const pushNotifications = notifications.map((notification) => {
-    if (requestIsOverdue && linkedRequest?.deadline_at) {
+  const preparePushNotifications = (notifications: WorkspaceNotification[]) => notifications.map((notification) => {
+    if (!requestSpecificNudge && requestIsOverdue && linkedRequest?.deadline_at) {
       const deadlineDate = new Intl.DateTimeFormat("en-GB", {
         day: "numeric",
         month: "short",
@@ -317,7 +308,7 @@ export async function POST(request: Request) {
       return {
         ...notification,
         pushTitle: `Overdue: ${linkedRequest.label}`,
-        pushBody: `Past deadline (${deadlineDate}) — action needed`,
+        pushBody: `Documents are past due (${deadlineDate}). Please upload them as soon as possible.`,
       };
     }
 
@@ -331,7 +322,7 @@ export async function POST(request: Request) {
       return {
         ...notification,
         pushTitle: `Overdue: ${linkedClient.label}`,
-        pushBody: `Past deadline (${deadlineDate}) — action needed`,
+        pushBody: `Documents are past due (${deadlineDate}). Please upload them as soon as possible.`,
       };
     }
 
@@ -348,6 +339,26 @@ export async function POST(request: Request) {
       ? { ...notification, pushTitle: "Document reminder" }
       : notification;
   });
-  const pushDelivery = await sendWorkspacePushNotifications(adminClient, managerId, pushNotifications);
+  let notifications: WorkspaceNotification[] = [];
+  let pushDelivery: WorkspacePushDeliverySummary = {
+    status: "no_subscriptions",
+    attempted: 0,
+    sent: 0,
+    failed: 0,
+    recipientsWithoutSubscription: 0,
+    recipientsPushDisabled: 0,
+    recipientsWithoutWorkspaceMembership: 0,
+  };
+  try {
+    ({ notifications, pushDelivery } = await createAndSendWorkspaceNotifications(
+      adminClient,
+      managerId,
+      notificationRows,
+      preparePushNotifications,
+    ));
+  } catch (deliveryError: unknown) {
+    console.error("Could not create and deliver workspace Accountant nudges:", deliveryError);
+    return Response.json({ error: "Could not send the nudge to workspace accountants." }, { status: 500 });
+  }
   return Response.json({ data: { sentCount: notifications.length, pushDelivery } }, { status: 201 });
 }

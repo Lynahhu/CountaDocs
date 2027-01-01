@@ -5,6 +5,7 @@ import { getWorkspaceTeamContext } from "@/lib/workspace-team-server";
 
 type PushSubscriptionRow = {
   id: string;
+  role: "manager" | "accountant";
   endpoint: string;
   p256dh: string;
   auth: string;
@@ -85,9 +86,10 @@ export async function POST(request: Request) {
 
   const { data: row, error: subscriptionError } = await adminClient
     .from("workspace_push_subscriptions")
-    .select("id, endpoint, p256dh, auth")
+    .select("id, role, endpoint, p256dh, auth")
     .eq("manager_id", managerId)
     .eq("user_id", user.id)
+    .eq("role", role)
     .eq("endpoint", endpoint)
     .maybeSingle();
   if (subscriptionError) {

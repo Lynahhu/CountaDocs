@@ -1343,8 +1343,10 @@ export default function Home() {
     });
     return () => window.cancelAnimationFrame(animationFrame);
   }, [messages, selectedMessageClientId, view]);
-  const unreadCount = notifications.filter((notification) => !notification.read).length
-    + workspaceNotifications.filter((notification) => !notification.is_read).length;
+  const unreadCount = useMemo(() =>
+    notifications.filter((notification) => !notification.read).length
+      + workspaceNotifications.filter((notification) => !notification.is_read).length,
+  [notifications, workspaceNotifications]);
   const displayedNotifications: NotificationItem[] = [
     ...notifications,
     ...workspaceNotifications.map((notification) => ({
@@ -1471,8 +1473,6 @@ export default function Home() {
   const [showRequestForm, setShowRequestForm] = useState(false);
   const [editingClient, setEditingClient] = useState<Client | null>(null);
   const [showNotifications, setShowNotifications] = useState(false);
-  const [bellAnimationVersion, setBellAnimationVersion] = useState(0);
-  const previousUnreadCount = useRef(unreadCount);
   // Wraps the bell button + popover so clicks outside can close it.
   const notificationRef = useRef<HTMLDivElement>(null);
   const [newClient, setNewClient] = useState("");
@@ -1803,13 +1803,6 @@ export default function Home() {
     const timer = window.setInterval(updateGreeting, 60_000);
     return () => window.clearInterval(timer);
   }, []);
-
-  useEffect(() => {
-    if (unreadCount > previousUnreadCount.current) {
-      setBellAnimationVersion((version) => version + 1);
-    }
-    previousUnreadCount.current = unreadCount;
-  }, [unreadCount]);
 
   // Close the notifications popover on outside click or Escape.
   useEffect(() => {
@@ -6999,11 +6992,13 @@ export default function Home() {
               >
                 <span aria-hidden="true" className="notification-icon">
                   <BellIcon
-                    className={`notification-bell${bellAnimationVersion > 0 ? " notification-bell-ring" : ""}`}
-                    key={bellAnimationVersion}
+                    className="notification-bell"
                     ringing={unreadCount > 0}
                   />
-                  {unreadCount > 0 && <span aria-hidden="true" className="notification-dot" />}
+                  <span
+                    aria-hidden="true"
+                    className={`notification-dot${unreadCount > 0 ? " active" : ""}`}
+                  />
                 </span>
               </button>
               {showNotifications && (
