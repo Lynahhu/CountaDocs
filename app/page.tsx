@@ -9,6 +9,7 @@ import { createPortal } from "react-dom";
 import { getCountries, getCountryCallingCode, parsePhoneNumberFromString, type CountryCode } from "libphonenumber-js";
 import type { Session, User } from "@supabase/supabase-js";
 import DeadlineTimerPreview from "@/components/DeadlineTimerPreview";
+import BellIcon from "@/components/WorkspaceBellIcon";
 import WorkspaceTeam from "@/components/WorkspaceTeam";
 import WorkspaceNotificationSettings from "@/components/WorkspaceNotificationSettings";
 import { useWorkspaceNotificationSounds } from "@/components/useWorkspaceNotificationSounds";
@@ -40,7 +41,6 @@ import type { Locale } from "@/lib/locale";
 import { translate } from "@/lib/translations";
 import { isOverdueWorkspaceNotification } from "@/lib/workspace-notifications";
 import {
-  getClientRequestNudgeMessage,
   getRequiredDocumentCount,
 } from "@/lib/client-request-progress";
 
@@ -385,8 +385,11 @@ function getManagerNotificationClassName(notification: NotificationItem) {
   const classes = ["notification-item"];
   if (!notification.read) classes.push("unread");
   if (
+    notification.type === "file"
+    ||
     notification.type === "nudge"
     || notification.type === "reminder"
+    || /\b(?:new request|document submitted)\b/i.test(notification.title)
     || /\b(?:nudge|reminder)\b/i.test(notification.title)
   ) {
     classes.push("deadline-reminder");
@@ -1096,25 +1099,6 @@ function Icon({ name, size = 18 }: { name: string; size?: number }) {
   return <svg {...common}>{paths[name] ?? paths.file}</svg>;
 }
 
-// One bell component used everywhere (header + Nudge button) so both are always the same size.
-// Change BELL_SIZE to resize every bell in the app at once.
-const BELL_SIZE = 22;
-
-function BellIcon({ ringing = false, size = BELL_SIZE, className = "" }: { ringing?: boolean; size?: number; className?: string }) {
-  return (
-    <Image
-      alt=""
-      aria-hidden="true"
-      className={className}
-      height={size}
-      src={ringing ? "/bell-active.png" : "/bell-idle.png"}
-      style={{ width: size, height: size, objectFit: "contain", flexShrink: 0 }}
-      unoptimized
-      width={size}
-    />
-  );
-}
-
 function profileText(user: User | null, keys: string[], fallback: string) {
   for (const key of keys) {
     const value = user?.user_metadata[key];
@@ -1583,8 +1567,13 @@ export default function Home() {
     const url = new URL(window.location.href);
     url.pathname = "/";
     url.searchParams.set("view", workspaceViewSlugs[view]);
+    if (view === "Messages" && selectedMessageClientId) {
+      url.searchParams.set("clientId", selectedMessageClientId);
+    } else {
+      url.searchParams.delete("clientId");
+    }
     window.history.replaceState(null, "", `${url.pathname}?${url.searchParams.toString()}`);
-  }, [screen, view]);
+  }, [screen, selectedMessageClientId, view]);
 
   useEffect(() => {
     const saveCurrentScroll = () => {
@@ -3643,18 +3632,25 @@ export default function Home() {
       && request.label === client.documentSet
       && request.status !== "cancelled"
     );
-    const requiredCount = 1;
+    const requiredCount = linkedRequests.length > 0
+      ? linkedRequests.reduce((count, request) => count + Math.max(1, request.required_document_count), 0)
+      : getRequiredDocumentCount(client.documentSet);
     const accountantUploadedCount = linkedRequests.reduce(
-      (count, request) => Math.max(count, Number.isFinite(request.uploaded_count) ? request.uploaded_count : 0),
+      (count, request) => count + Math.min(
+        Math.max(0, request.uploaded_count),
+        Math.max(1, request.required_document_count),
+      ),
       0,
     );
-    const clientUploadedCount = client.id ? documentCountsByClient.get(client.id) ?? 0 : 0;
-    const uploadedCount = Math.min(requiredCount, Math.max(clientUploadedCount, accountantUploadedCount));
+    const clientUploadedCount = linkedRequests.length > 0
+      ? 0
+      : client.id ? documentCountsByClient.get(client.id) ?? 0 : 0;
+    const uploadedCount = Math.min(requiredCount, accountantUploadedCount + clientUploadedCount);
     return {
       uploadedCount,
       requiredCount,
-      progress: uploadedCount >= 1 ? 100 : 0,
-      isComplete: uploadedCount >= 1,
+      progress: requiredCount > 0 ? Math.min(100, Math.round((uploadedCount / requiredCount) * 100)) : 0,
+      isComplete: requiredCount > 0 && uploadedCount >= requiredCount,
     };
   };
   const realRequests: DocumentRequest[] = clients.map((client, index) => {
@@ -5319,20 +5315,16 @@ export default function Home() {
 
   async function sendClientNudge(client: Client) {
     if (sendingNudgeClientsRef.current.has(client.email)) return;
-    const wasAlreadyNudged = nudgedClients.has(client.email);
     setClientNotice("");
     if (!client.id) {
       setClientNotice(t("This sample client is not connected to notifications. Add a real client record first."));
       return;
     }
     const progress = getClientRequestProgress(client);
-    // Removed isComplete check to allow manual nudging even when complete
-    const reminderMessage = getClientRequestNudgeMessage({
-      requestName: client.documentSet,
-      uploadedCount: progress.uploadedCount,
-      requiredCount: progress.requiredCount,
-      deadlineAt: client.deadlineAt,
-    }) || `Reminder: Please upload the requested documents for ${client.documentSet}`;
+    if (progress.isComplete) {
+      setClientNotice(t("This request is complete. No reminder was sent."));
+      return;
+    }
     const supabase = getSupabaseClient();
     if (!supabase) {
       setClientNotice(t("Supabase isn’t configured. Add the project URL and publishable key to .env.local, then restart the app."));
@@ -5342,156 +5334,60 @@ export default function Home() {
     sendingNudgeClientsRef.current.add(client.email);
     setSendingNudgeClients((current) => new Set(current).add(client.email));
     setClientNotice(t("Sending…"));
+    let nudgeSent = false;
     try {
       const accessToken = await getServerManagedAccessToken(supabase);
       if (!accessToken) throw new Error("Sign in again before sending a workspace nudge.");
 
-      const [workspaceResult, clientResult] = await Promise.allSettled([
-        (async () => {
-          const clientId = client.id;
-          if (!clientId) {
-            throw new Error(t("Choose a valid client before sending a workspace nudge."));
-          }
-          const isOverdueNudge = currentTime !== null && client.deadlineAt !== null && Date.parse(client.deadlineAt) <= currentTime;
-          const workspaceReminderMessage = `${client.name}${client.company ? ` (${client.company})` : ""}: ${reminderMessage}`.slice(0, 500);
-          const response = await fetch("/api/team/nudge", {
-            method: "POST",
-            cache: "no-store",
-            headers: {
-              Authorization: `Bearer ${accessToken}`,
-              "Content-Type": "application/json",
-            },
-            body: JSON.stringify({
-              type: "nudge",
-              title: isOverdueNudge ? `Overdue reminder from ${profileName}` : `Reminder from ${profileName}`,
-              message: workspaceReminderMessage,
-              clientId,
-              targetView: "documents",
-            }),
-            signal: AbortSignal.timeout(60_000),
-          });
-          const result = await response.json() as {
-            data?: {
-              sentCount?: unknown;
-              pushDelivery?: {
-                status?: string;
-                attempted?: number;
-                sent?: number;
-                failed?: number;
-                recipientsWithoutSubscription?: number;
-                errors?: Array<{ statusCode?: number | null; message?: string }>;
-              };
-            };
-            error?: string;
+      const response = await fetch("/api/team/nudge", {
+        method: "POST",
+        cache: "no-store",
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          type: "nudge",
+          clientId: client.id,
+          targetView: "documents",
+        }),
+        signal: AbortSignal.timeout(60_000),
+      });
+      const result = await response.json() as {
+        data?: {
+          sentCount?: unknown;
+          pushDelivery?: {
+            status?: string;
+            sent?: number;
+            failed?: number;
+            errors?: Array<{ statusCode?: number | null; message?: string }>;
           };
-          if (!response.ok || typeof result.data?.sentCount !== "number") {
-            throw new Error(result.error || "Could not notify the Accountant workspace.");
-          }
-          return {
-            sentCount: result.data.sentCount,
-            pushDelivery: result.data.pushDelivery,
-          };
-        })(),
-        (async () => {
-          const { data, error } = await supabase.functions.invoke("send-client-nudge", {
-            body: { clientId: client.id, message: reminderMessage },
-          });
-          if (error) throw new Error(error.message);
-          if (typeof data?.notificationId !== "string" || typeof data?.message !== "string") {
-            throw new Error("The client notification service returned an invalid response.");
-          }
-          const delivery = data as {
-            message: string;
-            push?: { sent?: unknown; targetCount?: unknown; recipientCount?: unknown; checked?: unknown };
-            whatsapp?: { sent?: unknown };
-          };
-          const clientPushChecked = delivery.push?.checked === true
-            && typeof delivery.push.targetCount === "number"
-            && Number.isFinite(delivery.push.targetCount)
-            && delivery.push.targetCount >= 0;
-          const count = (value: unknown) =>
-            typeof value === "number" && Number.isFinite(value) && value >= 0
-              ? Math.floor(value)
-              : 0;
-          return {
-            message: delivery.message,
-            clientPushSent: count(delivery.push?.sent),
-            clientPushTargetCount: count(delivery.push?.targetCount),
-            clientPushChecked,
-            clientAccountCount: count(delivery.push?.recipientCount),
-            whatsappSent: count(delivery.whatsapp?.sent),
-          };
-        })(),
-      ]);
-
-      const workspaceSentCount = workspaceResult.status === "fulfilled" ? workspaceResult.value.sentCount : 0;
-      const clientDelivery = clientResult.status === "fulfilled" ? clientResult.value : null;
-      const clientReminderQueued = Boolean(
-        clientDelivery
-        && (clientDelivery.clientAccountCount > 0
-          || clientDelivery.clientPushSent > 0
-          || clientDelivery.whatsappSent > 0),
-      );
-      if (workspaceSentCount === 0 && !clientReminderQueued) {
-        if (!wasAlreadyNudged) {
-          setNudgedClients((current) => {
-            const next = new Set(current);
-            next.delete(client.email);
-            return next;
-          });
-        }
-      } else {
-        setNudgedClients((current) => new Set(current).add(client.email));
+        };
+        error?: string;
+      };
+      if (!response.ok || typeof result.data?.sentCount !== "number") {
+        throw new Error(result.error || "Could not notify the Accountant workspace.");
       }
-      const pushDelivery = workspaceResult.status === "fulfilled"
-        ? workspaceResult.value.pushDelivery
-        : undefined;
-      const pushAccepted = (pushDelivery?.sent ?? 0) > 0 || (clientDelivery?.clientPushSent ?? 0) > 0;
-      const noPushDevicesFound = pushDelivery?.status === "no_subscriptions"
-        && (pushDelivery.recipientsWithoutSubscription ?? 0) > 0
-        && clientDelivery !== null
-        && clientDelivery.clientPushChecked
-        && clientDelivery.clientPushTargetCount === 0;
-      const pushDeliveryNotice = pushAccepted
-        ? pushDelivery?.failed
-          ? `${t("Push notification partially delivered.")} ${pushDelivery.sent} accepted, ${pushDelivery.failed} failed.${pushDelivery.errors?.[0]
-            ? ` ${pushDelivery.errors[0].statusCode ? `(HTTP ${pushDelivery.errors[0].statusCode}) ` : ""}${pushDelivery.errors[0].message ?? ""}`
-            : ""}`
-          : t("Push notification accepted.")
-        : noPushDevicesFound
-          ? t("Sent to Accountant workspace. No push-enabled device found yet.")
-          : pushDelivery?.status === "not_configured"
-            ? t("Background push is not configured on the server.")
-            : pushDelivery?.status === "failed" || (clientDelivery?.clientPushTargetCount ?? 0) > 0
-              ? `${t("Push delivery failed.")}${pushDelivery?.errors?.[0]
-                ? ` ${pushDelivery.errors[0].statusCode ? `(HTTP ${pushDelivery.errors[0].statusCode}) ` : ""}${pushDelivery.errors[0].message ?? ""}`
-                : ""}`
-              : pushDelivery || clientDelivery
-                ? t("No push delivery was confirmed.")
-                : "";
-      const clientChannelNotice = clientDelivery?.whatsappSent
-        ? t("Client WhatsApp reminder accepted.")
-        : clientResult.status === "rejected"
-          ? `Client reminder failed: ${clientResult.reason instanceof Error ? clientResult.reason.message : "unknown error"}`
-          : "";
-      const results = [
-        workspaceSentCount > 0
-          ? `Accountant workspace notified (${workspaceSentCount}).`
-          : workspaceResult.status === "rejected"
-            ? `Accountant workspace alert failed: ${workspaceResult.reason instanceof Error ? workspaceResult.reason.message : "unknown error"}`
-            : "No Accountant workspace members were notified.",
-        pushDeliveryNotice,
-        clientChannelNotice,
-      ];
-      setClientNotice(results.join(" "));
+      nudgeSent = true;
+      setNudgedClients((current) => new Set(current).add(client.email));
+      const delivery = result.data.pushDelivery;
+      const pushSent = delivery?.sent ?? 0;
+      const pushFailed = delivery?.failed ?? 0;
+      const firstFailure = delivery?.errors?.[0];
+      const errorDetail = firstFailure
+        ? `${firstFailure.statusCode ? `(HTTP ${firstFailure.statusCode}) ` : ""}${firstFailure.message ?? ""}`
+        : "";
+      const pushNotice = pushSent > 0
+        ? pushFailed > 0
+          ? `Push partially delivered: ${pushSent} accepted, ${pushFailed} failed. ${errorDetail}`
+          : "Push notification accepted."
+        : delivery?.status === "not_configured"
+          ? "Background push is not configured on the server."
+          : delivery?.status === "no_subscriptions"
+            ? "No push-enabled Accountant device found yet."
+            : `Push delivery failed. ${errorDetail}`;
+      setClientNotice(`Accountant workspace notified (${result.data.sentCount}). ${pushNotice}`);
     } catch (error: unknown) {
-      if (!wasAlreadyNudged) {
-        setNudgedClients((current) => {
-          const next = new Set(current);
-          next.delete(client.email);
-          return next;
-        });
-      }
       setClientNotice(error instanceof Error ? error.message : "Could not send the client reminder.");
     } finally {
       sendingNudgeClientsRef.current.delete(client.email);
@@ -5501,20 +5397,20 @@ export default function Home() {
         next.delete(client.email);
         return next;
       });
-      const existingTimer = nudgeResetTimersRef.current.get(client.email);
-      if (existingTimer !== undefined) window.clearTimeout(existingTimer);
-      const resetTimer = window.setTimeout(() => {
-        nudgeResetTimersRef.current.delete(client.email);
-        setNudgedClients((current) => {
-          if (!current.has(client.email)) return current;
-          const next = new Set(current);
-          next.delete(client.email);
-          return next;
-        });
-        // Force a re-render or state update so the button text updates immediately
-        setClientNotice((val) => val);
-      }, 2000);
-      nudgeResetTimersRef.current.set(client.email, resetTimer);
+      if (nudgeSent) {
+        const existingTimer = nudgeResetTimersRef.current.get(client.email);
+        if (existingTimer !== undefined) window.clearTimeout(existingTimer);
+        const resetTimer = window.setTimeout(() => {
+          nudgeResetTimersRef.current.delete(client.email);
+          setNudgedClients((current) => {
+            if (!current.has(client.email)) return current;
+            const next = new Set(current);
+            next.delete(client.email);
+            return next;
+          });
+        }, 5_000);
+        nudgeResetTimersRef.current.set(client.email, resetTimer);
+      }
     }
   }
 
@@ -7003,7 +6899,6 @@ export default function Home() {
               >
                 <span aria-hidden="true" className="notification-icon">
                   <BellIcon
-                    className="notification-bell"
                     ringing={unreadCount > 0}
                   />
                   <span
@@ -8553,23 +8448,25 @@ export default function Home() {
                           <Icon name="clock" size={15} />
                           <span>{t("Deadline")}</span>
                         </button>
-                        <button
-                          aria-label={`${t("Nudge")} ${client.name} ${client.company}`}
-                          aria-busy={sendingNudgeClients.has(client.email) || undefined}
-                          aria-pressed={nudgedClients.has(client.email)}
-                          className={`nudge-button${nudgedClients.has(client.email) ? " nudged" : ""}`}
-                          disabled={sendingNudgeClients.has(client.email)}
-                          onClick={() => void sendClientNudge(client)}
-                          title={t("Accountant reminder")}
-                          type="button"
-                        >
-                          <BellIcon />
-                          <span>
-                            {sendingNudgeClients.has(client.email)
-                              ? t("Sending…")
-                              : t(nudgedClients.has(client.email) ? "Nudged" : "Nudge")}
-                          </span>
-                        </button>
+                        {!clientProgress.isComplete && (
+                          <button
+                            aria-label={`${t("Nudge")} ${client.name} ${client.company}`}
+                            aria-busy={sendingNudgeClients.has(client.email) || undefined}
+                            aria-pressed={nudgedClients.has(client.email)}
+                            className={`nudge-button${nudgedClients.has(client.email) ? " nudged" : ""}`}
+                            disabled={sendingNudgeClients.has(client.email)}
+                            onClick={() => void sendClientNudge(client)}
+                            title={t("Accountant reminder")}
+                            type="button"
+                          >
+                            <BellIcon />
+                            <span>
+                              {sendingNudgeClients.has(client.email)
+                                ? t("Sending…")
+                                : t(nudgedClients.has(client.email) ? "Nudged" : "Nudge")}
+                            </span>
+                          </button>
+                        )}
                       </div>
 
                       <button

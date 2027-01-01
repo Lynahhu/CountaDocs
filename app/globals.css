@@ -261,7 +261,8 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .topbar .notification-button:hover { background: #ffffff1a; }
 .notification-wrap { position: relative; }
 .notification-icon { position: relative; display: inline-flex; width: 24px; height: 24px; flex: 0 0 24px; align-items: center; justify-content: center; }
-.notification-bell { display: block; width: auto; height: 24px; }
+.notification-bell { display: block; width: 22px; height: 22px; flex: 0 0 22px; color: #475467; }
+.notification-bell.active { color: #16834b; }
 .notification-dot { position: absolute; z-index: 1; top: -2px; right: -3px; width: 9px; height: 9px; border: 1.5px solid #2E8B57; border-radius: 50%; background: #EF4444; opacity: 0; visibility: hidden; }
 .notification-dot.active { opacity: 1; visibility: visible; }
 .notification-empty-inline { display: grid; max-width: 180px; gap: 3px; text-align: end; }
@@ -277,10 +278,10 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .notification-item:hover { background: #f5f8f6; }
 .notification-item.unread { background: #ecfdf5; }
 .notification-item.unread:hover { background: #e2f8ee; }
-.notification-item.deadline-reminder { margin-bottom: 6px; border: 1px solid #e5e7eb; background: #fff; }
-.notification-item.deadline-reminder:hover { background: #f9fafb; }
-.notification-item.deadline-reminder.unread { background: #fff; }
-.notification-item.deadline-reminder.unread:hover { background: #f9fafb; }
+.notification-item.deadline-reminder { margin-bottom: 6px; border: 1px solid #bbf7d0; border-left: 4px solid #16a34a; background: #f0fdf4; }
+.notification-item.deadline-reminder:hover { background: #dcfce7; }
+.notification-item.deadline-reminder.unread { background: #f0fdf4; }
+.notification-item.deadline-reminder.unread:hover { background: #dcfce7; }
 .notification-item.deadline-overdue,
 .notification-item.deadline-reminder.deadline-overdue,
 .notification-item.unread.deadline-overdue,
@@ -2195,7 +2196,8 @@ h1, h2, h3, p { margin-top: 0; }
 .team-progress span { display: block; height: 100%; border-radius: inherit; background: #218557; transition: width .15s ease; }
 .team-notification { display: grid; gap: 5px; padding: 10px; border: 1px solid #e1ebe4; border-radius: 7px; color: #35413c; background: #fff; cursor: pointer; text-align: left; }
 .team-notification.unread { border-color: #b7d9c2; background: #eaf6f0; }
-.team-notification.deadline-reminder { border-color: #e5e7eb; background: #fff; }
+.team-notification.deadline-reminder { border-color: #bbf7d0; border-left: 4px solid #16a34a; background: #f0fdf4; }
+.team-notification.deadline-reminder:hover { background: #dcfce7; }
 .team-notification.deadline-overdue,
 .team-notification.unread.deadline-overdue,
 .team-notification.deadline-reminder.deadline-overdue {

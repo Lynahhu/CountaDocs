@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect } from "react";
+import { playWorkspaceReminderSound } from "@/components/useWorkspaceNotificationSounds";
 
 export default function ServiceWorkerRegistrar() {
   useEffect(() => {
@@ -11,6 +12,30 @@ export default function ServiceWorkerRegistrar() {
     ) {
       return;
     }
+
+    const onServiceWorkerMessage = (event: MessageEvent<unknown>) => {
+      if (
+        event.data === null
+        || typeof event.data !== "object"
+        || (event.data as { type?: unknown }).type !== "workspace-message-alert"
+        || document.visibilityState !== "visible"
+      ) {
+        return;
+      }
+
+      const preferenceKey = window.location.pathname.startsWith("/accountant")
+        ? "countadocs-accountant-workspace-sound-enabled"
+        : "countadocs-workspace-sound-enabled";
+      let soundEnabled = true;
+      try {
+        const preference = window.localStorage.getItem(preferenceKey);
+        soundEnabled = preference === null || preference === "true";
+      } catch (storageError: unknown) {
+        console.warn("Could not read the workspace message sound setting:", storageError);
+      }
+      if (soundEnabled) void playWorkspaceReminderSound();
+    };
+    navigator.serviceWorker.addEventListener("message", onServiceWorkerMessage);
 
     navigator.serviceWorker
       .getRegistration("/")
@@ -24,6 +49,10 @@ export default function ServiceWorkerRegistrar() {
       .catch((error: unknown) => {
         console.error("[ServiceWorker] registration failed:", error);
       });
+
+    return () => {
+      navigator.serviceWorker.removeEventListener("message", onServiceWorkerMessage);
+    };
   }, []);
 
   return null;

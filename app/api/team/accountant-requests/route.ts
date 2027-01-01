@@ -1,6 +1,7 @@
 import { getWorkspaceTeamContext } from "@/lib/workspace-team-server";
 import { resolveConnectedAccountantForWorkspace } from "@/lib/client-accountant-sync";
 import { createAndSendWorkspaceNotifications } from "@/lib/workspace-notification-delivery";
+import type { WorkspacePushDeliverySummary } from "@/lib/workspace-push";
 
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const documentTypePattern = /^[a-z0-9]+(?:_[a-z0-9]+)*$/;
@@ -279,6 +280,10 @@ export async function POST(request: Request) {
       timeZone: "UTC",
     }).format(new Date(data.deadline_at))
     : "no due date set";
+  let notificationDelivery:
+    | { pushDelivery: WorkspacePushDeliverySummary }
+    | { error: string; statusCode: number; errorCode?: string }
+    | undefined;
   try {
     const { notifications, pushDelivery } = await createAndSendWorkspaceNotifications(
       adminClient,
@@ -301,11 +306,27 @@ export async function POST(request: Request) {
         ...pushDelivery,
       });
     }
+    notificationDelivery = { pushDelivery };
   } catch (notificationError: unknown) {
-    console.error("Could not create and deliver the new Accountant request notification:", notificationError);
+    const record = notificationError !== null && typeof notificationError === "object"
+      ? notificationError as { code?: unknown; status?: unknown; message?: unknown }
+      : null;
+    const message = notificationError instanceof Error
+      ? notificationError.message
+      : typeof record?.message === "string" ? record.message : String(notificationError);
+    const statusCode = typeof record?.status === "number" && record.status >= 400 && record.status <= 599
+      ? record.status
+      : 500;
+    const errorCode = typeof record?.code === "string" ? record.code : undefined;
+    console.error("Could not create and deliver the new Accountant request notification:", {
+      statusCode,
+      errorCode,
+      message,
+    });
+    notificationDelivery = { error: message, statusCode, ...(errorCode ? { errorCode } : {}) };
   }
 
-  return Response.json({ data }, { status: 201, headers: { "Cache-Control": "no-store" } });
+  return Response.json({ data, notificationDelivery }, { status: 201, headers: { "Cache-Control": "no-store" } });
 }
 
 export async function PATCH(request: Request) {

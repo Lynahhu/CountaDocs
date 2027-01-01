@@ -11,6 +11,7 @@ import WorkspaceTeam, {
   type AccountantWorkspaceChrome,
   type TeamNotification,
 } from "@/components/WorkspaceTeam";
+import WorkspaceBellIcon from "@/components/WorkspaceBellIcon";
 import WorkspaceNotificationPrompt from "@/components/WorkspaceNotificationPrompt";
 import {
   getServerManagedAccessToken,
@@ -110,7 +111,12 @@ function formatRelativeBellTime(value: string, locale: Locale) {
 function getAccountantNotificationClassName(notification: TeamNotification) {
   const classes = ["notification-item"];
   if (!notification.is_read) classes.push("unread");
-  if (notification.type === "nudge" || notification.type === "reminder") {
+  if (
+    notification.type === "file"
+    || notification.type === "nudge"
+    || notification.type === "reminder"
+    || /\b(?:new request|document submitted)\b/i.test(notification.title)
+  ) {
     classes.push("deadline-reminder");
   }
   if (isOverdueWorkspaceNotification(notification)) {
@@ -316,16 +322,7 @@ function AccountantWorkspaceFrame({
                 type="button"
               >
                 <span aria-hidden="true" className="notification-icon">
-                  <Image
-                    alt=""
-                    aria-hidden="true"
-                    className="notification-bell"
-                    height={22}
-                    src={unreadCount > 0 ? "/bell-active.png" : "/bell-idle.png"}
-                    style={{ width: 22, height: 22, objectFit: "contain", flexShrink: 0 }}
-                    unoptimized
-                    width={22}
-                  />
+                  <WorkspaceBellIcon ringing={unreadCount > 0} size={22} />
                   <span
                     aria-hidden="true"
                     className={`notification-dot${unreadCount > 0 ? " active" : ""}`}

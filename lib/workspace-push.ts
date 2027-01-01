@@ -15,6 +15,7 @@ export type WorkspaceNotification = {
   target_url?: string | null;
   pushTitle?: string;
   pushBody?: string;
+  persistDeliveryStatus?: boolean;
 };
 
 type PushSubscriptionRow = {
@@ -105,6 +106,29 @@ function getVapidConfiguration() {
   }
 
   return { publicKey, privateKey, subject };
+}
+
+function getMessageTargetUrl(notification: WorkspaceNotification, managerId: string) {
+  if (!notification.target_url) return null;
+  try {
+    const target = new URL(notification.target_url, "https://workspace.invalid");
+    if (target.origin !== "https://workspace.invalid") return null;
+    const view = target.searchParams.get("view");
+    if (isAccountantRecipient(notification, managerId)) {
+      if (target.pathname !== "/accountant" || target.searchParams.get("workspaceId") !== managerId) return null;
+    } else if (target.pathname !== "/" || (view !== "messages" && view !== "manage-accountants")) {
+      return null;
+    }
+    const targetWorkspaceId = target.searchParams.get("workspaceId");
+    if (targetWorkspaceId && targetWorkspaceId !== managerId) return null;
+    return `${target.pathname}${target.search}${target.hash}`;
+  } catch {
+    return null;
+  }
+}
+
+function isAccountantRecipient(notification: WorkspaceNotification, managerId: string) {
+  return notification.recipient_id !== managerId;
 }
 
 function getWorkspacePushCopy(notification: WorkspaceNotification) {
@@ -477,9 +501,11 @@ export async function sendWorkspacePushNotifications(
       let targetUrl = !isAccountantTargetedNotification(notification)
         ? notification.type === "file" || isManagerOverdueNotification(notification)
           ? "/?view=documents"
-          : "/?view=messages"
+          : "/?view=manage-accountants"
         : `/accountant?${url.toString()}`;
-      if (isAccountantTargetedNotification(notification) && notification.target_url && notification.target_url.startsWith("/accountant?")) {
+      if (notification.type === "message" && notification.target_url) {
+        targetUrl = getMessageTargetUrl(notification, managerId) ?? targetUrl;
+      } else if (isAccountantTargetedNotification(notification) && notification.target_url && notification.target_url.startsWith("/accountant?")) {
         try {
           const parsedTarget = new URL(notification.target_url, "https://workspace.invalid");
           if (
@@ -593,7 +619,12 @@ export async function sendWorkspacePushNotifications(
   const sent = deliveryResults.filter((result) => result.sent).length;
   const failed = deliveryResults.length - sent;
   const notificationsAccepted = new Set(
-    deliveryResults.filter((result) => result.sent).map((result) => result.notificationId),
+    deliveryResults
+      .filter((result) => result.sent)
+      .map((result) => result.notificationId)
+      .filter((notificationId) => routedNotifications.some((notification) =>
+        notification.id === notificationId && notification.persistDeliveryStatus !== false
+      )),
   );
   for (const notificationId of notificationsAccepted) {
     const { data: updated, error: updateError } = await adminClient

@@ -11,6 +11,7 @@ type WorkspaceSoundNotification = {
 };
 
 let workspaceAudio: HTMLAudioElement | null = null;
+let workspaceAudioQueue: Promise<void> = Promise.resolve();
 
 function getWorkspaceAudio() {
   if (!workspaceAudio) workspaceAudio = new Audio();
@@ -47,6 +48,17 @@ async function playWorkspaceAudio(source: string, soundLabel: string) {
   }
 }
 
+function queueWorkspaceAudio(source: string, soundLabel: string) {
+  workspaceAudioQueue = workspaceAudioQueue.then(
+    () => playWorkspaceAudio(source, soundLabel),
+  );
+  return workspaceAudioQueue;
+}
+
+export function playWorkspaceReminderSound() {
+  return queueWorkspaceAudio("/sounds/reminder.mp3", "reminder notification sound");
+}
+
 export function useWorkspaceNotificationSounds(
   notifications: readonly WorkspaceSoundNotification[],
   enabled: boolean,
@@ -55,7 +67,6 @@ export function useWorkspaceNotificationSounds(
 ) {
   const seenNotificationIdsRef = useRef(new Set<string>());
   const notificationHistoryInitializedRef = useRef(false);
-  const soundQueueRef = useRef<Promise<void>>(Promise.resolve());
 
   useEffect(() => {
     if (loading) {
@@ -75,14 +86,10 @@ export function useWorkspaceNotificationSounds(
     if (!enabled || incomingNotifications.length === 0) return;
 
     const hasOverdueNotification = incomingNotifications.some(isOverdueWorkspaceNotification);
-    const source = hasOverdueNotification
-      ? "/sounds/overdue.mp3"
-      : customSound || "/sounds/notification.mp3";
+    const source = hasOverdueNotification ? "/sounds/overdue.mp3" : customSound || "/sounds/reminder.mp3";
     const soundLabel = hasOverdueNotification
       ? "overdue notification sound"
       : "workspace notification sound";
-    soundQueueRef.current = soundQueueRef.current.then(
-      () => playWorkspaceAudio(source, soundLabel),
-    );
+    void queueWorkspaceAudio(source, soundLabel);
   }, [customSound, enabled, loading, notifications]);
 }

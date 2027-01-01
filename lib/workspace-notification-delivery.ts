@@ -20,6 +20,14 @@ export type WorkspaceNotificationInsert = {
   target_url?: string | null;
 };
 
+export async function sendWorkspaceNotificationPushes(
+  adminClient: SupabaseClient,
+  managerId: string,
+  notifications: WorkspaceNotification[],
+) {
+  return sendWorkspacePushNotifications(adminClient, managerId, notifications);
+}
+
 export async function createAndSendWorkspaceNotifications(
   adminClient: SupabaseClient,
   managerId: string,
@@ -53,6 +61,6 @@ export async function createAndSendWorkspaceNotifications(
 
   const notifications = (data ?? []) as WorkspaceNotification[];
   const pushNotifications = preparePushNotifications?.(notifications) ?? notifications;
-  const pushDelivery = await sendWorkspacePushNotifications(adminClient, managerId, pushNotifications);
+  const pushDelivery = await sendWorkspaceNotificationPushes(adminClient, managerId, pushNotifications);
   return { notifications, pushDelivery };
 }

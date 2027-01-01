@@ -304,9 +304,8 @@ export async function POST(request: Request) {
       .eq("manager_id", managerId)
       .eq("recipient_id", user.id)
       .eq("accountant_request_id", requestedDocument.id)
-      .eq("type", "reminder")
+      .in("type", ["reminder", "nudge"])
       .in("title", [`Overdue: ${requestedDocument.label}`, `Reminder: ${requestedDocument.label}`])
-      .eq("is_read", false)
       .or("web_push_status.is.null,web_push_status.eq.pending");
     if (overdueCleanupError) {
       console.error("Could not clear pending reminders for the completed Accountant request:", overdueCleanupError);
@@ -316,6 +315,10 @@ export async function POST(request: Request) {
   const accountantName = typeof user.user_metadata?.full_name === "string" && user.user_metadata.full_name.trim()
     ? user.user_metadata.full_name.trim()
     : user.email?.split("@")[0] || "Accountant";
+  let notificationDelivery:
+    | { pushDelivery: Awaited<ReturnType<typeof createAndSendWorkspaceNotifications>>["pushDelivery"] }
+    | { error: string; statusCode: number; errorCode?: string }
+    | undefined;
   try {
     const { notifications: managerNotifs, pushDelivery } = await createAndSendWorkspaceNotifications(
       adminClient,
@@ -340,13 +343,30 @@ export async function POST(request: Request) {
         ...pushDelivery,
       });
     }
+    notificationDelivery = { pushDelivery };
   } catch (notificationError: unknown) {
-    console.error("[Document Submit Push] Notification creation or delivery failed:", notificationError);
+    const record = notificationError !== null && typeof notificationError === "object"
+      ? notificationError as { code?: unknown; status?: unknown; message?: unknown }
+      : null;
+    const message = notificationError instanceof Error
+      ? notificationError.message
+      : typeof record?.message === "string" ? record.message : String(notificationError);
+    const statusCode = typeof record?.status === "number" && record.status >= 400 && record.status <= 599
+      ? record.status
+      : 500;
+    const errorCode = typeof record?.code === "string" ? record.code : undefined;
+    console.error("[Document Submit Push] Notification creation or delivery failed:", {
+      statusCode,
+      errorCode,
+      message,
+    });
+    notificationDelivery = { error: message, statusCode, ...(errorCode ? { errorCode } : {}) };
   }
 
   return Response.json(
     {
       data: { ...data, signed_url: signedData.signedUrl },
+      notificationDelivery,
       request: updatedRequest ?? {
         id: requestedDocument.id,
         status: requestComplete ? "submitted" : "pending",

@@ -39,7 +39,9 @@ function databaseErrorResponse(
 
 function failureResponse(operation: string, error: unknown) {
   const record = isRecord(error) ? error : null;
-  const message = error instanceof Error ? error.message : String(error);
+  const message = error instanceof Error
+    ? error.message
+    : typeof record?.message === "string" ? record.message : String(error);
   const statusValue = typeof record?.statusCode === "number"
     ? record.statusCode
     : typeof record?.status === "number" ? record.status : null;
@@ -96,7 +98,8 @@ export async function POST(request: Request) {
   const clientId = hasClientId && typeof clientIdValue === "string" && uuidPattern.test(clientIdValue.trim())
     ? clientIdValue.trim()
     : null;
-  const requestSpecificNudge = type === "nudge" && (typeof requestId === "string" || clientId !== null);
+  const requestSpecificNudge = (type === "nudge" || type === "reminder")
+    && (typeof requestId === "string" || clientId !== null);
   if ((!message && !requestSpecificNudge) || message.length > 500) {
     return Response.json({ error: "Enter a notification message of 1 to 500 characters." }, { status: 400 });
   }
@@ -377,7 +380,7 @@ export async function POST(request: Request) {
       };
     }
 
-    if (linkedClientIsOverdue && linkedClient?.deadline_at) {
+    if (!requestSpecificNudge && linkedClientIsOverdue && linkedClient?.deadline_at) {
       const deadlineDate = new Intl.DateTimeFormat("en-GB", {
         day: "numeric",
         month: "short",
@@ -391,16 +394,7 @@ export async function POST(request: Request) {
       };
     }
 
-    if (linkedRequest && type === "reminder") {
-      const remainingDocuments = Math.max(linkedRequest.required_document_count - uploadedCount, 0);
-      return {
-        ...notification,
-        pushTitle: "Document reminder",
-        pushBody: `${linkedRequest.label} — ${remainingDocuments} ${remainingDocuments === 1 ? "document" : "documents"} left`,
-      };
-    }
-
-    return type === "reminder"
+    return type === "reminder" && !requestSpecificNudge
       ? { ...notification, pushTitle: "Document reminder" }
       : notification;
   });

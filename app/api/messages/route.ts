@@ -1,7 +1,8 @@
 import { after } from "next/server";
 import { getRequestAuthContext } from "@/lib/manager-auth-server";
 import { resolveConnectedAccountantForWorkspace } from "@/lib/client-accountant-sync";
-import { formatMessagePushCopy, sendWorkspacePushNotifications } from "@/lib/workspace-push";
+import { formatMessagePushCopy } from "@/lib/workspace-push";
+import { sendWorkspaceNotificationPushes } from "@/lib/workspace-notification-delivery";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 
 const clientIdPattern = /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\d+)$/i;
@@ -605,17 +606,19 @@ export async function POST(request: Request) {
         messageBody,
         typeof client.document_set === "string" ? client.document_set : null,
       );
-      await sendWorkspacePushNotifications(
+      await sendWorkspaceNotificationPushes(
         adminClient,
         user.id,
         [...recipientIds].map((recipientId) => ({
-          id: insertedMessageId,
+          id: `${insertedMessageId}:${recipientId}`,
           recipient_id: recipientId,
           sender_id: user.id,
           type: "message",
           title: pushCopy.title,
           message: pushCopy.body,
           related_message_id: insertedMessageId,
+          target_url: `/accountant?workspaceId=${encodeURIComponent(user.id)}&view=messages`,
+          persistDeliveryStatus: false,
         })),
       );
     } catch (pushError: unknown) {

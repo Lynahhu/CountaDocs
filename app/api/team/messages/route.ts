@@ -6,7 +6,8 @@ import {
   getWorkspaceTeamContext,
 } from "@/lib/workspace-team-server";
 import { isMissingColumnError } from "@/lib/workspace-access-server";
-import { formatMessagePushCopy, sendWorkspacePushNotifications } from "@/lib/workspace-push";
+import { formatMessagePushCopy } from "@/lib/workspace-push";
+import { sendWorkspaceNotificationPushes } from "@/lib/workspace-notification-delivery";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -140,14 +141,16 @@ export async function POST(request: Request) {
       after(async () => {
         try {
           const pushCopy = formatMessagePushCopy(senderName, content, targetClient.document_set);
-          await sendWorkspacePushNotifications(adminClient, managerId, [{
-            id: insertedClientMessage.id,
+          await sendWorkspaceNotificationPushes(adminClient, managerId, [{
+            id: `${insertedClientMessage.id}:${managerId}`,
             recipient_id: managerId,
             sender_id: user.id,
             type: "message",
             title: pushCopy.title,
             message: pushCopy.body,
             related_message_id: insertedClientMessage.id,
+            target_url: `/?view=messages&clientId=${encodeURIComponent(String(targetClient.id))}`,
+            persistDeliveryStatus: false,
           }]);
         } catch (pushError: unknown) {
           console.error("Could not send manager push notification for accountant message:", pushError);
@@ -222,17 +225,34 @@ export async function POST(request: Request) {
   }
 
   after(async () => {
-    const { data: notifications, error: notificationError } = await adminClient
-      .from("workspace_notifications")
-      .select("id, recipient_id, sender_id, type, title, message, related_message_id, related_file_id")
-      .eq("manager_id", managerId)
-      .eq("related_message_id", data.id);
-    if (notificationError) {
-      console.error("Could not load recipients for workspace message push notifications:", notificationError);
-      return;
-    }
     try {
-      await sendWorkspacePushNotifications(adminClient, managerId, notifications ?? []);
+      const pushCopy = formatMessagePushCopy(senderName, data.content);
+      const recipientIds = role === "manager"
+        ? await (async () => {
+          const { data: members, error: membersError } = await adminClient
+            .from("workspace_members")
+            .select("user_id")
+            .eq("manager_id", managerId)
+            .neq("user_id", user.id)
+            .limit(100);
+          if (membersError) throw membersError;
+          return (members ?? []).map((member) => member.user_id);
+        })()
+        : [managerId];
+      const targetUrl = role === "manager"
+        ? `/accountant?workspaceId=${encodeURIComponent(managerId)}&view=messages`
+        : "/?view=manage-accountants";
+      await sendWorkspaceNotificationPushes(adminClient, managerId, recipientIds.map((recipientId) => ({
+        id: `${data.id}:${recipientId}`,
+        recipient_id: recipientId,
+        sender_id: user.id,
+        type: "message",
+        title: pushCopy.title,
+        message: pushCopy.body,
+        related_message_id: data.id,
+        target_url: targetUrl,
+        persistDeliveryStatus: false,
+      })));
     } catch (pushError: unknown) {
       console.error("Could not send workspace message push notifications:", pushError);
     }

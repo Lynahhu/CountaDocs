@@ -4,9 +4,10 @@ import {
   getServerConfig,
 } from "@/lib/manager-auth-server";
 import {
-  sendWorkspacePushNotifications,
-  type WorkspaceNotification,
-} from "@/lib/workspace-push";
+  createAndSendWorkspaceNotifications,
+  sendWorkspaceNotificationPushes,
+} from "@/lib/workspace-notification-delivery";
+import type { WorkspaceNotification } from "@/lib/workspace-push";
 
 type ClaimedOverdueNotification = WorkspaceNotification & {
   manager_id: string;
@@ -115,7 +116,7 @@ export async function POST(request: Request) {
         return "skipped";
       }
       try {
-        const delivery = await sendWorkspacePushNotifications(
+        const delivery = await sendWorkspaceNotificationPushes(
           adminClient,
           notification.manager_id,
           [notification],
@@ -175,23 +176,28 @@ export async function POST(request: Request) {
           const accountantName = accountantProfile?.full_name?.trim()
             || accountantProfile?.email?.split("@")[0]
             || "Accountant";
-          const { data: managerOverdueNotifs, error: managerOverdueError } = await adminClient
-            .from("workspace_notifications")
-            .insert({
-              manager_id: notification.manager_id,
-              recipient_id: notification.manager_id,
-              sender_id: notification.recipient_id,
-              accountant_request_id: notification.accountant_request_id,
-              type: "reminder",
-              title: `Overdue: ${requestName}`,
-              message: `${accountantName} hasn't submitted the required documents (due ${deadlineDate}).`,
-              web_push_status: "sent",
-            })
-            .select("id, recipient_id, sender_id, title, message, type, target_url");
-          if (managerOverdueError) {
-            console.error("Could not create Manager overdue workspace notification:", managerOverdueError);
-          } else if (managerOverdueNotifs?.length) {
-            await sendWorkspacePushNotifications(adminClient, notification.manager_id, managerOverdueNotifs);
+          try {
+            const { notifications: managerOverdueNotifs, pushDelivery } = await createAndSendWorkspaceNotifications(
+              adminClient,
+              notification.manager_id,
+              [{
+                manager_id: notification.manager_id,
+                recipient_id: notification.manager_id,
+                sender_id: notification.recipient_id,
+                accountant_request_id: notification.accountant_request_id,
+                type: "reminder",
+                title: `Overdue: ${requestName}`,
+                message: `${accountantName} hasn't submitted the required documents (due ${deadlineDate}).`,
+              }],
+            );
+            console.info("Manager overdue workspace notification delivery result:", {
+              managerId: notification.manager_id,
+              recipientId: notification.manager_id,
+              notificationIds: managerOverdueNotifs.map((item) => item.id),
+              ...pushDelivery,
+            });
+          } catch (managerOverdueError: unknown) {
+            console.error("Could not create and deliver the Manager overdue workspace notification:", managerOverdueError);
           }
         }
       }

@@ -266,9 +266,39 @@ export default function ManagerAccountantRequests({
           deadlineAt: deadlineInput ? new Date(deadlineInput).toISOString() : null,
         }),
       });
-      const result = await response.json() as { error?: string };
+      const result = await response.json() as {
+        error?: string;
+        notificationDelivery?: {
+          error?: string;
+          pushDelivery?: {
+            status?: string;
+            sent?: number;
+            failed?: number;
+            errors?: Array<{ statusCode?: number | null; message?: string }>;
+          };
+        };
+      };
       if (!response.ok) throw new Error(result.error || "Could not create the document request.");
-      setNotice("Document request added.");
+      const notification = result.notificationDelivery;
+      const pushDelivery = notification?.pushDelivery;
+      const pushSent = pushDelivery?.sent ?? 0;
+      const pushFailed = pushDelivery?.failed ?? 0;
+      const firstError = pushDelivery?.errors?.[0];
+      const detail = firstError
+        ? `${firstError.statusCode ? `(HTTP ${firstError.statusCode}) ` : ""}${firstError.message ?? ""}`
+        : "";
+      const notice = notification?.error
+        ? `Document request added, but notification creation failed (${notification.error}).`
+        : pushSent > 0
+          ? pushFailed > 0
+            ? `Document request added. Push partially delivered: ${pushSent} accepted, ${pushFailed} failed. ${detail}`
+            : "Document request added. Push notification accepted."
+          : pushDelivery?.status === "not_configured"
+            ? "Document request added, but background push is not configured on the server."
+            : pushDelivery?.status === "no_subscriptions"
+              ? "Document request added. No push-enabled Accountant device found yet."
+              : "Document request added, but push delivery was not confirmed.";
+      setNotice(notice);
       setNewDeadlineDrafts((current) => ({ ...current, [accountantId]: "" }));
       setExpandedAccountantIds((current) => new Set(current).add(accountantId));
       await refresh();
@@ -343,9 +373,19 @@ export default function ManagerAccountantRequests({
       });
       const result = await response.json() as {
         error?: string;
-        data?: { sentCount?: number };
+        data?: {
+          sentCount?: number;
+          pushDelivery?: {
+            status?: string;
+            sent?: number;
+            failed?: number;
+            errors?: Array<{ statusCode?: number | null; message?: string }>;
+          };
+        };
       };
-      if (!response.ok) throw new Error(result.error || "Could not send the nudge.");
+      if (!response.ok || typeof result.data?.sentCount !== "number") {
+        throw new Error(result.error || "Could not send the nudge.");
+      }
       setNudgedRequestIds((current) => new Set(current).add(request.id));
       const timer = window.setTimeout(() => {
         setNudgedRequestIds((current) => {
@@ -358,7 +398,21 @@ export default function ManagerAccountantRequests({
       const previousTimer = nudgeResetTimersRef.current.get(request.id);
       if (previousTimer !== undefined) window.clearTimeout(previousTimer);
       nudgeResetTimersRef.current.set(request.id, timer);
-      setNotice("Nudge sent.");
+      const delivery = result.data.pushDelivery;
+      const firstError = delivery?.errors?.[0];
+      const detail = firstError
+        ? `${firstError.statusCode ? `(HTTP ${firstError.statusCode}) ` : ""}${firstError.message ?? ""}`
+        : "";
+      const pushNotice = (delivery?.sent ?? 0) > 0
+        ? delivery?.failed
+          ? `Push partially delivered: ${delivery.sent} accepted, ${delivery.failed} failed. ${detail}`
+          : "Push notification accepted."
+        : delivery?.status === "not_configured"
+          ? "Background push is not configured on the server."
+          : delivery?.status === "no_subscriptions"
+            ? "No push-enabled Accountant device found yet."
+            : `Push delivery failed. ${detail}`;
+      setNotice(`Nudge sent. ${pushNotice}`);
       await refresh();
       onRequestsChanged?.();
     } catch (actionError: unknown) {

@@ -408,7 +408,12 @@ export default function WorkspaceTeam({
     headers["x-workspace-role"] = role;
     return headers;
   }, [accessToken, role, workspaceId]);
-  useWorkspaceNotificationSounds(notifications, soundEnabled, loading || !notificationsLoaded, customSound);
+  useWorkspaceNotificationSounds(
+    role === "accountant" ? notifications : [],
+    soundEnabled,
+    loading || !notificationsLoaded,
+    customSound,
+  );
   const typingSupabase = useMemo(() => getSupabaseClient(), []);
   const {
     typingSenderName,
@@ -1667,9 +1672,39 @@ export default function WorkspaceTeam({
       headers: workspaceHeaders,
       body: formData,
     });
-    const result = await response.json() as { data?: unknown; error?: string };
+    const result = await response.json() as {
+      data?: unknown;
+      error?: string;
+      notificationDelivery?: {
+        error?: string;
+        statusCode?: number;
+        pushDelivery?: {
+          status?: string;
+          sent?: number;
+          failed?: number;
+          errors?: Array<{ statusCode?: number | null; message?: string }>;
+        };
+      };
+    };
     if (!response.ok || !result.data) {
       throw new Error(result.error || `Could not upload ${file.name}.`);
+    }
+    const notificationDelivery = result.notificationDelivery;
+    const pushDelivery = notificationDelivery?.pushDelivery;
+    const firstPushError = pushDelivery?.errors?.[0];
+    const pushErrorDetail = firstPushError
+      ? `${firstPushError.statusCode ? `(HTTP ${firstPushError.statusCode}) ` : ""}${firstPushError.message ?? ""}`
+      : "";
+    if (notificationDelivery?.error) {
+      setError(
+        `Document uploaded, but Manager notification creation failed${notificationDelivery.statusCode ? ` (HTTP ${notificationDelivery.statusCode})` : ""}: ${notificationDelivery.error}`,
+      );
+    } else if (pushDelivery?.status === "not_configured") {
+      setError("Document uploaded, but background push is not configured on the server.");
+    } else if ((pushDelivery?.failed ?? 0) > 0 || pushDelivery?.status === "failed") {
+      setError(`Document uploaded, but Manager push delivery failed. ${pushErrorDetail}`);
+    } else if (pushDelivery?.status === "no_subscriptions") {
+      setError("Document uploaded. No push-enabled Manager device found yet.");
     }
     await reloadAccountantDocuments();
   }
@@ -2356,7 +2391,7 @@ export default function WorkspaceTeam({
           <div className="team-notification-list">
             {notifications.map((notification) => (
               <button
-                className={`team-notification${notification.is_read ? "" : " unread"}${notification.type === "nudge" || notification.type === "reminder" ? " deadline-reminder" : ""}${isOverdueWorkspaceNotification(notification) ? " deadline-overdue" : ""}`}
+                className={`team-notification${notification.is_read ? "" : " unread"}${notification.type === "file" || notification.type === "nudge" || notification.type === "reminder" || /\b(?:new request|document submitted)\b/i.test(notification.title) ? " deadline-reminder" : ""}${isOverdueWorkspaceNotification(notification) ? " deadline-overdue" : ""}`}
                 key={notification.id}
                 onClick={() => void markNotificationRead(notification)}
                 type="button"
