@@ -51,7 +51,9 @@ async function playWorkspaceAudio(source: string, soundLabel: string) {
 function queueWorkspaceAudio(source: string, soundLabel: string) {
   workspaceAudioQueue = workspaceAudioQueue.then(
     () => playWorkspaceAudio(source, soundLabel),
-  );
+  ).catch((audioError: unknown) => {
+    console.warn(`Could not play the ${soundLabel}:`, audioError);
+  });
   return workspaceAudioQueue;
 }
 

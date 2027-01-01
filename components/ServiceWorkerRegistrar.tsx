@@ -33,7 +33,11 @@ export default function ServiceWorkerRegistrar() {
       } catch (storageError: unknown) {
         console.warn("Could not read the workspace message sound setting:", storageError);
       }
-      if (soundEnabled) void playWorkspaceReminderSound();
+      if (soundEnabled) {
+        void playWorkspaceReminderSound().catch((audioError: unknown) => {
+          console.warn("Could not play the workspace message alert sound:", audioError);
+        });
+      }
     };
     navigator.serviceWorker.addEventListener("message", onServiceWorkerMessage);
 

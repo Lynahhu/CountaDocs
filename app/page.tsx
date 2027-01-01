@@ -5320,11 +5320,6 @@ export default function Home() {
       setClientNotice(t("This sample client is not connected to notifications. Add a real client record first."));
       return;
     }
-    const progress = getClientRequestProgress(client);
-    if (progress.isComplete) {
-      setClientNotice(t("This request is complete. No reminder was sent."));
-      return;
-    }
     const supabase = getSupabaseClient();
     if (!supabase) {
       setClientNotice(t("Supabase isn’t configured. Add the project URL and publishable key to .env.local, then restart the app."));
@@ -8448,25 +8443,23 @@ export default function Home() {
                           <Icon name="clock" size={15} />
                           <span>{t("Deadline")}</span>
                         </button>
-                        {!clientProgress.isComplete && (
-                          <button
-                            aria-label={`${t("Nudge")} ${client.name} ${client.company}`}
-                            aria-busy={sendingNudgeClients.has(client.email) || undefined}
-                            aria-pressed={nudgedClients.has(client.email)}
-                            className={`nudge-button${nudgedClients.has(client.email) ? " nudged" : ""}`}
-                            disabled={sendingNudgeClients.has(client.email)}
-                            onClick={() => void sendClientNudge(client)}
-                            title={t("Accountant reminder")}
-                            type="button"
-                          >
-                            <BellIcon />
-                            <span>
-                              {sendingNudgeClients.has(client.email)
-                                ? t("Sending…")
-                                : t(nudgedClients.has(client.email) ? "Nudged" : "Nudge")}
-                            </span>
-                          </button>
-                        )}
+                        <button
+                          aria-label={`${t("Nudge")} ${client.name} ${client.company}`}
+                          aria-busy={sendingNudgeClients.has(client.email) || undefined}
+                          aria-pressed={nudgedClients.has(client.email)}
+                          className={`nudge-button${nudgedClients.has(client.email) ? " nudged" : ""}`}
+                          disabled={clientProgress.isComplete || sendingNudgeClients.has(client.email)}
+                          onClick={() => void sendClientNudge(client)}
+                          title={t("Accountant reminder")}
+                          type="button"
+                        >
+                          <BellIcon />
+                          <span>
+                            {sendingNudgeClients.has(client.email)
+                              ? t("Sending…")
+                              : t(nudgedClients.has(client.email) ? "Nudged" : "Nudge")}
+                          </span>
+                        </button>
                       </div>
 
                       <button

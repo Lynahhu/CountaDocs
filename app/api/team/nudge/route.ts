@@ -216,6 +216,18 @@ export async function POST(request: Request) {
       );
     }
 
+    if (
+      !clientRecipientIds.length
+      && !(requests ?? []).length
+      && linkedClient
+      && linkedClient.uploaded_count >= linkedClient.required_document_count
+    ) {
+      return Response.json(
+        { error: "This request is complete. No reminder was sent." },
+        { status: 409 },
+      );
+    }
+
     if (!clientRecipientIds.length) {
       const connectedAccountant = await resolveConnectedAccountantForWorkspace(adminClient, managerId, {
         fallbackToSingleConnectedAccountant: true,

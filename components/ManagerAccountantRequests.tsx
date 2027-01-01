@@ -541,37 +541,39 @@ export default function ManagerAccountantRequests({
                                   )}
                                 </div>
                               </div>
-                              {submission.status === "pending" && (
-                                <div className="manager-request-actions">
-                                  <label>
-                                    Deadline
-                                    <input
-                                      onChange={(event) => setDeadlineDrafts((current) => ({
-                                        ...current,
-                                        [request.id]: event.target.value,
-                                      }))}
-                                      type="datetime-local"
-                                      value={deadlineDrafts[request.id] ?? toLocalDateTimeInput(request.deadline_at)}
-                                    />
-                                  </label>
-                                  <button className="secondary-button" disabled={working} onClick={() => void updateDeadline(request)} type="button">
-                                    Save deadline
-                                  </button>
-                                  <button className="team-text-button" disabled={working} onClick={() => void cancelRequest(request)} type="button">
-                                    Cancel request
-                                  </button>
-                                  <button
-                                    className="secondary-button"
-                                    disabled={nudgingRequestIds.has(request.id) || nudgedRequestIds.has(request.id)}
-                                    onClick={() => void sendRequestNudge(request)}
-                                    type="button"
-                                  >
-                                    {t(nudgingRequestIds.has(request.id)
-                                      ? "Sending…"
-                                      : nudgedRequestIds.has(request.id) ? "Nudged" : "Nudge")}
-                                  </button>
-                                </div>
-                              )}
+                              <div className="manager-request-actions">
+                                {submission.status === "pending" && (
+                                  <>
+                                    <label>
+                                      Deadline
+                                      <input
+                                        onChange={(event) => setDeadlineDrafts((current) => ({
+                                          ...current,
+                                          [request.id]: event.target.value,
+                                        }))}
+                                        type="datetime-local"
+                                        value={deadlineDrafts[request.id] ?? toLocalDateTimeInput(request.deadline_at)}
+                                      />
+                                    </label>
+                                    <button className="secondary-button" disabled={working} onClick={() => void updateDeadline(request)} type="button">
+                                      Save deadline
+                                    </button>
+                                    <button className="team-text-button" disabled={working} onClick={() => void cancelRequest(request)} type="button">
+                                      Cancel request
+                                    </button>
+                                  </>
+                                )}
+                                <button
+                                  className="secondary-button"
+                                  disabled={submission.status !== "pending" || nudgingRequestIds.has(request.id) || nudgedRequestIds.has(request.id)}
+                                  onClick={() => void sendRequestNudge(request)}
+                                  type="button"
+                                >
+                                  {t(nudgingRequestIds.has(request.id)
+                                    ? "Sending…"
+                                    : nudgedRequestIds.has(request.id) ? "Nudged" : "Nudge")}
+                                </button>
+                              </div>
                               {submission.submittedAt && (
                                 <small className="manager-request-submitted-at">
                                   Submitted {formatDeadline(submission.submittedAt)}

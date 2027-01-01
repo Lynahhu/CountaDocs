@@ -1,3 +1,5 @@
+import Image from "next/image";
+
 type WorkspaceBellIconProps = {
   ringing?: boolean;
   size?: number;
@@ -10,19 +12,15 @@ export default function WorkspaceBellIcon({
   className = "",
 }: WorkspaceBellIconProps) {
   return (
-    <svg
+    <Image
+      alt=""
       aria-hidden="true"
-      className={`notification-bell${ringing ? " active" : ""}${className ? ` ${className}` : ""}`}
-      fill="none"
+      className={className}
       height={size}
-      stroke="currentColor"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      strokeWidth="1.8"
-      viewBox="0 0 24 24"
+      src={ringing ? "/bell-active.png" : "/bell-idle.png"}
+      style={{ width: size, height: size, objectFit: "contain", flexShrink: 0 }}
+      unoptimized
       width={size}
-    >
-      <path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4" />
-    </svg>
+    />
   );
 }
