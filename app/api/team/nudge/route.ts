@@ -1,5 +1,8 @@
 import { checkRateLimit } from "@/lib/rate-limit";
-import { resolveConnectedAccountantForWorkspace } from "@/lib/client-accountant-sync";
+import {
+  resolveConnectedAccountantForWorkspace,
+  syncClientRequestToAccountant,
+} from "@/lib/client-accountant-sync";
 import { getWorkspaceTeamContext } from "@/lib/workspace-team-server";
 import { getRequiredDocumentCount } from "@/lib/client-request-progress";
 import {
@@ -97,7 +100,7 @@ export async function POST(request: Request) {
   if (clientId !== null) {
     const { data: client, error: clientError } = await adminClient
       .from("clients")
-      .select("email, document_set, deadline_at")
+      .select("document_set, deadline_at")
       .eq("id", clientId)
       .eq("manager_id", managerId)
       .maybeSingle();
@@ -128,16 +131,14 @@ export async function POST(request: Request) {
 
     const { data: requests, error: requestsError } = await adminClient
       .from("accountant_document_requests")
-      .select("id, accountant_id, required_document_count")
+      .select("id, accountant_id, required_document_count, status")
       .eq("manager_id", managerId)
       .eq("client_id", clientId)
-      .neq("status", "cancelled")
       .limit(100);
     if (requestsError) {
       console.error("Could not load the client's Accountant requests for a nudge:", requestsError);
       return Response.json({ error: "Could not find the Accountant assigned to this client." }, { status: 500 });
     }
-
     const requestIds = (requests ?? []).map((item) => item.id);
     const { data: documents, error: documentsError } = requestIds.length
       ? await adminClient
@@ -158,22 +159,55 @@ export async function POST(request: Request) {
         (uploadedCounts.get(document.accountant_request_id) ?? 0) + 1,
       );
     }
+    const activeRequests = (requests ?? []).filter((item) => item.status !== "cancelled");
     clientRecipientIds = Array.from(new Set(
-      (requests ?? [])
-        .filter((item) => (uploadedCounts.get(item.id) ?? 0) < 1)
+      activeRequests
+        .filter((item) => (uploadedCounts.get(item.id) ?? 0) < item.required_document_count)
         .map((item) => item.accountant_id),
     ));
 
+    if (!clientRecipientIds.length && activeRequests.length > 0) {
+      return Response.json(
+        { error: "All Accountant requests for this client are complete; no reminder was sent." },
+        { status: 409 },
+      );
+    }
+    if (!clientRecipientIds.length && (requests ?? []).length > 0) {
+      return Response.json(
+        { error: "This client's Accountant requests have been cancelled; create a new request before sending a reminder." },
+        { status: 409 },
+      );
+    }
+
     if (!clientRecipientIds.length) {
       const connectedAccountant = await resolveConnectedAccountantForWorkspace(adminClient, managerId, {
-        accountantEmail: typeof client.email === "string" ? client.email : null,
+        fallbackToSingleConnectedAccountant: true,
       });
       if (connectedAccountant.error) {
         console.error("Could not resolve the Accountant for a workspace client nudge:", connectedAccountant.error);
         return Response.json({ error: "Could not find the Accountant assigned to this client." }, { status: 500 });
       }
       if (!connectedAccountant.accountantId) {
-        return Response.json({ error: "No Accountant is connected to this client in this workspace." }, { status: 409 });
+        return Response.json(
+          { error: "This client has no uniquely assigned Accountant. Connect one Accountant or create an Accountant request for this client first." },
+          { status: 409 },
+        );
+      }
+      const requestLabel = typeof client.document_set === "string" ? client.document_set.trim() : "";
+      if (requestLabel) {
+        const requestSynced = await syncClientRequestToAccountant(adminClient, {
+          managerId,
+          clientId,
+          documentSet: requestLabel,
+          deadlineAt: typeof client.deadline_at === "string" ? client.deadline_at : null,
+          accountantId: connectedAccountant.accountantId,
+        });
+        if (!requestSynced) {
+          return Response.json(
+            { error: "Could not synchronize this client request to the Accountant workspace." },
+            { status: 500 },
+          );
+        }
       }
       clientRecipientIds = [connectedAccountant.accountantId];
     }

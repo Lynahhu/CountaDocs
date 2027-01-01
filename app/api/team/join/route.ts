@@ -4,6 +4,7 @@ import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 import { getRequestAuthContext, getServerConfig } from "@/lib/manager-auth-server";
 import { resolveTrustedOrigin } from "@/lib/security";
 import { buildWorkspaceQrDataUrl, isMissingColumnError } from "@/lib/workspace-access-server";
+import { syncExistingClientRequestsForAccountant } from "@/lib/client-accountant-sync";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -105,5 +106,29 @@ export async function POST(request: Request) {
     console.warn("Could not store the connected access code on workspace_members:", memberUpdateError);
   }
 
-  return Response.json({ data: { managerId } }, { status: 200, headers: { "Cache-Control": "no-store" } });
+  let syncWarning: string | null = null;
+  if (roles.includes("accountant") && user.email) {
+    const syncResult = await syncExistingClientRequestsForAccountant(adminClient, {
+      managerId,
+      accountantId: user.id,
+    });
+    if (syncResult.error) {
+      console.error("Could not synchronize client requests after Accountant joined the workspace:", syncResult.error);
+      syncWarning = "You joined the workspace, but existing client requests could not be synchronized. Ask the Manager to retry the connection.";
+    } else if (syncResult.failedCount > 0) {
+      console.error("Some client requests could not be synchronized after Accountant joined the workspace:", {
+        managerId,
+        accountantId: user.id,
+        failedCount: syncResult.failedCount,
+      });
+      syncWarning = "You joined the workspace, but some client requests could not be synchronized. Ask the Manager to retry the connection.";
+    } else if (syncResult.requiresAssignment) {
+      syncWarning = "You joined the workspace. The Manager must assign each client request to an Accountant.";
+    }
+  }
+
+  return Response.json(
+    { data: { managerId, ...(syncWarning ? { syncWarning } : {}) } },
+    { status: 200, headers: { "Cache-Control": "no-store" } },
+  );
 }

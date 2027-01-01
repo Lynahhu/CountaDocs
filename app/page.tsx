@@ -1488,8 +1488,8 @@ export default function Home() {
   const [documentSetPickerOpen, setDocumentSetPickerOpen] = useState(false);
   const documentSetPickerRef = useRef<HTMLDivElement>(null);
   const [nudgedClients, setNudgedClients] = useState<Set<string>>(() => new Set());
+  const [sendingNudgeClients, setSendingNudgeClients] = useState<Set<string>>(() => new Set());
   const sendingNudgeClientsRef = useRef(new Set<string>());
-  const nudgeSuccessRef = useRef<{ clientEmail: string; timestamp: number } | null>(null);
   const nudgeResetTimersRef = useRef(new Map<string, number>());
   useEffect(() => {
     const timers = nudgeResetTimersRef.current;
@@ -5340,9 +5340,8 @@ export default function Home() {
     }
 
     sendingNudgeClientsRef.current.add(client.email);
-    setNudgedClients((current) => new Set(current).add(client.email));
-    nudgeSuccessRef.current = { clientEmail: client.email, timestamp: Date.now() };
-    setClientNotice((val) => val);
+    setSendingNudgeClients((current) => new Set(current).add(client.email));
+    setClientNotice(t("Sending…"));
     try {
       const accessToken = await getServerManagedAccessToken(supabase);
       if (!accessToken) throw new Error("Sign in again before sending a workspace nudge.");
@@ -5440,6 +5439,8 @@ export default function Home() {
             return next;
           });
         }
+      } else {
+        setNudgedClients((current) => new Set(current).add(client.email));
       }
       const pushDelivery = workspaceResult.status === "fulfilled"
         ? workspaceResult.value.pushDelivery
@@ -5487,13 +5488,16 @@ export default function Home() {
       setClientNotice(error instanceof Error ? error.message : "Could not send the client reminder.");
     } finally {
       sendingNudgeClientsRef.current.delete(client.email);
+      setSendingNudgeClients((current) => {
+        if (!current.has(client.email)) return current;
+        const next = new Set(current);
+        next.delete(client.email);
+        return next;
+      });
       const existingTimer = nudgeResetTimersRef.current.get(client.email);
       if (existingTimer !== undefined) window.clearTimeout(existingTimer);
       const resetTimer = window.setTimeout(() => {
         nudgeResetTimersRef.current.delete(client.email);
-        if (nudgeSuccessRef.current?.clientEmail === client.email) {
-          nudgeSuccessRef.current = null;
-        }
         setNudgedClients((current) => {
           if (!current.has(client.email)) return current;
           const next = new Set(current);
@@ -8544,21 +8548,19 @@ export default function Home() {
                         </button>
                         <button
                           aria-label={`${t("Nudge")} ${client.name} ${client.company}`}
+                          aria-busy={sendingNudgeClients.has(client.email) || undefined}
                           aria-pressed={nudgedClients.has(client.email)}
                           className={`nudge-button${nudgedClients.has(client.email) ? " nudged" : ""}`}
+                          disabled={sendingNudgeClients.has(client.email)}
                           onClick={() => void sendClientNudge(client)}
                           title={t("Accountant reminder")}
                           type="button"
                         >
                           <BellIcon />
                           <span>
-                            {t(
-                              nudgeSuccessRef.current?.clientEmail === client.email
-                                ? "Nudged"
-                                : nudgedClients.has(client.email)
-                                ? "Nudged"
-                                : "Nudge"
-                            )}
+                            {sendingNudgeClients.has(client.email)
+                              ? t("Sending…")
+                              : t(nudgedClients.has(client.email) ? "Nudged" : "Nudge")}
                           </span>
                         </button>
                       </div>

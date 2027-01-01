@@ -182,7 +182,7 @@ export async function POST(request: Request) {
     const { adminClient, user } = authResult.context;
     const existingResult = await adminClient
       .from("clients")
-      .select("id, name, company_name, email")
+      .select("id")
       .eq("id", existingClientId)
       .eq("manager_id", user.id)
       .maybeSingle();
@@ -200,7 +200,6 @@ export async function POST(request: Request) {
     await syncClientRequestToAccountant(adminClient, {
       managerId: user.id,
       clientId: Number(existingClientId),
-      clientEmail: existingResult.data.email,
       documentSet,
       deadlineAt: null,
       accountantId,
@@ -235,7 +234,6 @@ export async function POST(request: Request) {
   await syncClientRequestToAccountant(adminClient, {
     managerId: user.id,
     clientId: Number(data.id),
-    clientEmail: input.email,
     documentSet: input.documentSet,
     deadlineAt: null,
     accountantId: input.accountantId,
@@ -276,7 +274,6 @@ export async function PATCH(request: Request) {
   await syncClientRequestToAccountant(adminClient, {
     managerId: user.id,
     clientId: Number(data.id),
-    clientEmail: input.email,
     documentSet: input.documentSet,
     deadlineAt: typeof data.deadline_at === "string" ? data.deadline_at : null,
     accountantId: input.accountantId,

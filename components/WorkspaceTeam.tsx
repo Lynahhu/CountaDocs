@@ -316,8 +316,6 @@ export default function WorkspaceTeam({
   const [files, setFiles] = useState<TeamFile[]>(initialWorkspaceSnapshot?.files ?? []);
   const [accountantDocuments, setAccountantDocuments] = useState<ConnectedAccountantDocument[]>([]);
   const [accountantRequests, setAccountantRequests] = useState<ConnectedAccountantRequest[]>([]);
-  const [accountantRequestSyncMessage, setAccountantRequestSyncMessage] = useState("");
-  const [accountantRequestWorkspaceOptions, setAccountantRequestWorkspaceOptions] = useState<Array<{ id: string; name: string }>>([]);
   const [accountantDocumentTypes, setAccountantDocumentTypes] = useState<DocumentTypeOption[]>(defaultDocumentTypes);
   const [accountantDocumentsLoading, setAccountantDocumentsLoading] = useState(false);
   const [accountantProfile, setAccountantProfile] = useState<{ fullName: string; email: string; recoveryPhone: string }>({
@@ -683,13 +681,6 @@ export default function WorkspaceTeam({
       data?: {
         accountantRequests?: ConnectedAccountantRequest[];
         accountantDocuments?: ConnectedAccountantDocument[];
-        requestSync?: {
-          identityVerified: boolean;
-          managerWorkspaceLinked: boolean;
-          matchingClientCount: number;
-          configuredRequestCount: number;
-          matchingManagerWorkspaces: Array<{ id: string; name: string }>;
-        };
         userProfile?: { fullName: string; email: string; recoveryPhone: string };
       };
       error?: string;
@@ -719,39 +710,8 @@ export default function WorkspaceTeam({
       fetchConnectedAccountantRequests(),
       fetchWorkspaceDocumentTypes(),
     ]);
-    const requestSync = requestData.requestSync;
-    const matchingWorkspaces = requestSync?.matchingManagerWorkspaces ?? [];
-    const hasActiveRequests = (requestData.accountantRequests ?? [])
-      .some((request) => request.status !== "cancelled");
-    if (
-      !hasActiveRequests
-      && requestSync?.matchingClientCount === 0
-      && matchingWorkspaces.length === 1
-      && new URL(window.location.href).searchParams.get("workspaceId") !== matchingWorkspaces[0].id
-    ) {
-      const targetUrl = new URL(window.location.href);
-      targetUrl.searchParams.set("workspaceId", matchingWorkspaces[0].id);
-      targetUrl.searchParams.set("view", "documents");
-      window.location.replace(targetUrl.toString());
-      return;
-    }
-
     setAccountantDocuments(requestData.accountantDocuments ?? []);
     setAccountantRequests(requestData.accountantRequests ?? []);
-    setAccountantRequestWorkspaceOptions(matchingWorkspaces);
-    setAccountantRequestSyncMessage(hasActiveRequests || !requestSync
-      ? ""
-      : !requestSync.identityVerified
-        ? "Verify your Accountant email before matching Manager client requests."
-        : !requestSync.managerWorkspaceLinked
-          ? "This Accountant account is not linked to the selected Manager workspace."
-          : matchingWorkspaces.length > 1
-            ? "Your sign-in email matches clients in multiple Manager workspaces. Choose where the Manager added this request."
-          : requestSync.matchingClientCount === 0
-            ? "No Manager client record with this sign-in email was found in the selected workspace. Check the email and workspace."
-            : requestSync.configuredRequestCount === 0
-              ? "A client record matches this email, but it does not have a valid document type set."
-              : "A matching client was found, but no active request is available. Check whether the request was cancelled.");
     if (requestData.userProfile) setAccountantProfile(requestData.userProfile);
     setAccountantDocumentTypes(types);
   }, [fetchConnectedAccountantRequests, fetchWorkspaceDocumentTypes]);
@@ -1024,7 +984,12 @@ export default function WorkspaceTeam({
         body: JSON.stringify(email ? { email, accessCode } : { accessCode }),
       });
       const result = await response.json() as {
-        data?: { name?: string; email?: string; alreadyConnected?: boolean };
+        data?: {
+          name?: string;
+          email?: string;
+          alreadyConnected?: boolean;
+          syncWarning?: string;
+        };
         error?: string;
       };
       if (!response.ok || !result.data) {
@@ -1042,6 +1007,7 @@ export default function WorkspaceTeam({
       setConnectAccountantEmail("");
       setRequestsRefreshSignal((signal) => signal + 1);
       await loadData();
+      if (result.data.syncWarning) setError(result.data.syncWarning);
     } catch (actionError: unknown) {
       setError(actionError instanceof Error ? actionError.message : "Could not connect this Accountant.");
     } finally {
@@ -1091,7 +1057,10 @@ export default function WorkspaceTeam({
         response = await submitJoin(token);
       }
 
-      const result = await response.json() as { data?: { managerId?: string }; error?: string };
+      const result = await response.json() as {
+        data?: { managerId?: string; syncWarning?: string };
+        error?: string;
+      };
       if (!response.ok) throw new Error(result.error || "Could not join this workspace.");
       setJoinNotice("You joined the manager's workspace.");
       if (result.data?.managerId) {
@@ -1100,6 +1069,7 @@ export default function WorkspaceTeam({
         } else {
           await loadData(true);
         }
+        if (result.data.syncWarning) setError(result.data.syncWarning);
         return;
       }
       await loadData(true);
@@ -2351,8 +2321,6 @@ export default function WorkspaceTeam({
               documentTypes={accountantDocumentTypes}
               focusFileId={focusFileId}
               loading={accountantDocumentsLoading}
-              requestSyncMessage={accountantRequestSyncMessage}
-              requestSyncWorkspaceOptions={accountantRequestWorkspaceOptions}
               onDeleteAccountantDocument={deleteAccountantDocument}
               onUploadFile={uploadAccountantDocument}
             />

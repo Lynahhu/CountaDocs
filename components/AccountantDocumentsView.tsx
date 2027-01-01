@@ -213,8 +213,6 @@ export default function AccountantDocumentsView({
   accountantDocuments,
   documentTypes,
   loading = false,
-  requestSyncMessage,
-  requestSyncWorkspaceOptions = [],
   onUploadFile,
   onDeleteAccountantDocument,
   focusFileId,
@@ -223,8 +221,6 @@ export default function AccountantDocumentsView({
   accountantDocuments: ConnectedAccountantDocument[];
   documentTypes: DocumentTypeOption[];
   loading?: boolean;
-  requestSyncMessage?: string;
-  requestSyncWorkspaceOptions?: Array<{ id: string; name: string }>;
   onUploadFile: (file: File, documentType: string, requestId: string) => Promise<void>;
   onDeleteAccountantDocument: (id: string) => Promise<void>;
   focusFileId?: string | null;
@@ -543,16 +539,7 @@ export default function AccountantDocumentsView({
           ) : (
             <div className="accountant-requested-empty">
               <strong>{t("No requested documents yet")}</strong>
-              <span>{requestSyncMessage ? t(requestSyncMessage) : t("Requests assigned to your account will appear here.")}</span>
-              {requestSyncWorkspaceOptions.map((workspace) => (
-                <a
-                  className="accountant-requested-workspace-link"
-                  href={`/accountant?workspaceId=${encodeURIComponent(workspace.id)}&view=documents`}
-                  key={workspace.id}
-                >
-                  {t("Open")} {workspace.name}
-                </a>
-              ))}
+              <span>{t("Requests assigned to your account will appear here. Ask the Manager to assign a request if you do not see one.")}</span>
             </div>
           )}
 

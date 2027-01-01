@@ -506,7 +506,7 @@ export async function POST(request: Request) {
 
   const { data: client, error: clientError } = await adminClient
     .from("clients")
-    .select("id, email, document_set")
+    .select("id, document_set")
     .eq("id", clientId)
     .eq("manager_id", user.id)
     .abortSignal(AbortSignal.timeout(messageDatabaseTimeoutMs))
@@ -579,10 +579,23 @@ export async function POST(request: Request) {
 
   after(async () => {
     try {
-      const connected = await resolveConnectedAccountantForWorkspace(adminClient, user.id, {
-        accountantEmail: typeof client.email === "string" ? client.email : null,
-      });
-      if (connected.error || !connected.accountantId) return;
+      const { data: assignedRequests, error: assignedRequestsError } = await adminClient
+        .from("accountant_document_requests")
+        .select("accountant_id")
+        .eq("manager_id", user.id)
+        .eq("client_id", client.id);
+      if (assignedRequestsError) throw assignedRequestsError;
+
+      const recipientIds = new Set((assignedRequests ?? []).map((request) => request.accountant_id));
+      if (recipientIds.size === 0) {
+        const connected = await resolveConnectedAccountantForWorkspace(adminClient, user.id, {
+          fallbackToSingleConnectedAccountant: true,
+        });
+        if (connected.error) throw connected.error;
+        if (connected.accountantId) recipientIds.add(connected.accountantId);
+      }
+      if (recipientIds.size === 0) return;
+
       const managerName = typeof user.user_metadata?.full_name === "string" && user.user_metadata.full_name.trim()
         ? user.user_metadata.full_name.trim()
         : user.email?.split("@")[0] || "Manager";
@@ -592,15 +605,19 @@ export async function POST(request: Request) {
         messageBody,
         typeof client.document_set === "string" ? client.document_set : null,
       );
-      await sendWorkspacePushNotifications(adminClient, user.id, [{
-        id: insertedMessageId,
-        recipient_id: connected.accountantId,
-        sender_id: user.id,
-        type: "message",
-        title: pushCopy.title,
-        message: pushCopy.body,
-        related_message_id: insertedMessageId,
-      }]);
+      await sendWorkspacePushNotifications(
+        adminClient,
+        user.id,
+        [...recipientIds].map((recipientId) => ({
+          id: insertedMessageId,
+          recipient_id: recipientId,
+          sender_id: user.id,
+          type: "message",
+          title: pushCopy.title,
+          message: pushCopy.body,
+          related_message_id: insertedMessageId,
+        })),
+      );
     } catch (pushError: unknown) {
       console.error("Could not send accountant push notification for manager message:", pushError);
     }

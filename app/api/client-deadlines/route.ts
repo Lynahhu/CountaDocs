@@ -155,13 +155,18 @@ export async function PATCH(request: Request) {
     );
   }
 
-  await syncClientDeadlineToExistingRequests(adminClient, {
+  const requestSyncResult = await syncClientDeadlineToExistingRequests(adminClient, {
     managerId: user.id,
     clientId: Number(data.id),
-    clientEmail: typeof current.email === "string" ? current.email : null,
-    documentSet: typeof current.document_set === "string" ? current.document_set : null,
     deadlineAt: data.deadline_at as string | null,
   });
+  if (requestSyncResult.error) {
+    console.error("Could not synchronize the updated deadline to assigned Accountant requests:", requestSyncResult.error);
+    return Response.json(
+      { error: "The client deadline was saved, but assigned Accountant requests could not be updated. Refresh and try again." },
+      { status: 500 },
+    );
+  }
 
   let notificationResult: {
     status: "sent" | "skipped" | "failed";

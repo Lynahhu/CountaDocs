@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { getRequestAuthContext } from "@/lib/manager-auth-server";
 import {
   getConnectedAccountantWorkspaceAccess,
@@ -17,29 +16,6 @@ function databaseErrorResponse(operation: string, error: { code?: string; messag
   );
 }
 
-function getClientEmailRequestId(managerId: string, accountantId: string, clientId: number) {
-  const digest = createHash("sha1")
-    .update(`countadocs-client-email-request:${managerId}:${accountantId}:${clientId}`)
-    .digest();
-  const bytes = Buffer.from(digest.subarray(0, 16));
-  bytes[6] = (bytes[6] & 0x0f) | 0x50;
-  bytes[8] = (bytes[8] & 0x3f) | 0x80;
-  const hex = bytes.toString("hex");
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
-}
-
-function getRequestDocumentType(label: string) {
-  const value = label
-    .normalize("NFKD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "_")
-    .replace(/^_+|_+$/g, "")
-    .slice(0, 80)
-    .replace(/_+$/g, "");
-  return value || "other";
-}
-
 async function loadAccountantRequests(request: Request) {
   const authResult = await getRequestAuthContext(request);
   if ("response" in authResult) return authResult.response;
@@ -48,22 +24,6 @@ async function loadAccountantRequests(request: Request) {
   if (role !== "accountant") {
     return Response.json({ error: "An Accountant account is required." }, { status: 403 });
   }
-  const requestSync = {
-    identityVerified: Boolean(user.email && user.email_confirmed_at),
-    managerWorkspaceLinked: Boolean(workspaceManagerId),
-    matchingClientCount: 0,
-    configuredRequestCount: 0,
-    matchingManagerWorkspaces: [] as Array<{ id: string; name: string }>,
-  };
-  let matchingClients: Array<{
-    id: number;
-    name: string | null;
-    company_name: string | null;
-    email: string | null;
-    document_set: string | null;
-    deadline_at: string | null;
-    created_at: string;
-  }> = [];
   if (!workspaceManagerId) {
     let workspaceAccess: Awaited<ReturnType<typeof getOrCreateAccountantWorkspaceAccess>>;
     try {
@@ -79,7 +39,6 @@ async function loadAccountantRequests(request: Request) {
         clientRequests: [],
         clientDocuments: [],
         accountantDocuments: [],
-        requestSync,
         workspaceAccess,
         workspaceName: "",
         userProfile: {
@@ -103,146 +62,6 @@ async function loadAccountantRequests(request: Request) {
       { error: "This Accountant workspace does not have active team access." },
       { status: 402 },
     );
-  }
-
-  if (user.email && user.email_confirmed_at) {
-    const normalizedEmail = user.email.trim().toLowerCase();
-    const emailPattern = normalizedEmail.replace(/[\\%_]/g, "\\$&");
-    const clientRequestsResult = await adminClient
-      .from("clients")
-      .select("id, name, company_name, email, document_set, deadline_at, created_at")
-      .eq("manager_id", workspaceManagerId)
-      .ilike("email", `%${emailPattern}%`)
-      .limit(200);
-    if (clientRequestsResult.error) {
-      return databaseErrorResponse("load requests for the verified Accountant email from", clientRequestsResult.error);
-    }
-
-    matchingClients = (clientRequestsResult.data ?? []).filter((client) =>
-      typeof client.email === "string" && client.email.trim().toLowerCase() === normalizedEmail
-    );
-    requestSync.matchingClientCount = matchingClients.length;
-    requestSync.configuredRequestCount = matchingClients.filter((client) => {
-      const label = typeof client.document_set === "string" ? client.document_set.trim() : "";
-      return label.length > 0 && label.length <= 120;
-    }).length;
-    if (matchingClients.length === 0) {
-      const otherManagerIds = workspaces
-        .filter((workspace) => workspace.role === "accountant" && workspace.managerId !== workspaceManagerId)
-        .map((workspace) => workspace.managerId);
-      if (otherManagerIds.length > 0) {
-        const otherClientMatchesResult = await adminClient
-          .from("clients")
-          .select("manager_id, email")
-          .in("manager_id", otherManagerIds)
-          .ilike("email", emailPattern)
-          .limit(1000);
-        if (otherClientMatchesResult.error) {
-          return databaseErrorResponse("find verified client requests in connected Manager workspaces from", otherClientMatchesResult.error);
-        }
-
-        const matchingManagerIds = new Set(
-          (otherClientMatchesResult.data ?? [])
-            .filter((client) => typeof client.email === "string" && client.email.trim().toLowerCase() === normalizedEmail)
-            .map((client) => client.manager_id),
-        );
-        requestSync.matchingManagerWorkspaces = workspaces
-          .filter((workspace) => matchingManagerIds.has(workspace.managerId))
-          .map((workspace) => ({ id: workspace.managerId, name: workspace.name }));
-      }
-    }
-    if (matchingClients.length > 0 && role === "accountant") {
-      const clientIds = matchingClients.map((client) => Number(client.id));
-      const existingRequestsResult = await adminClient
-        .from("accountant_document_requests")
-        .select("id, client_id, status")
-        .eq("manager_id", workspaceManagerId)
-        .eq("accountant_id", user.id)
-        .in("client_id", clientIds);
-      if (existingRequestsResult.error) {
-        return databaseErrorResponse("check existing requests for verified client records in", existingRequestsResult.error);
-      }
-
-      const existingRequestsByClientId = new Map<number, typeof existingRequestsResult.data>();
-      for (const existingRequest of existingRequestsResult.data ?? []) {
-        const clientRequests = existingRequestsByClientId.get(existingRequest.client_id) ?? [];
-        clientRequests.push(existingRequest);
-        existingRequestsByClientId.set(existingRequest.client_id, clientRequests);
-      }
-
-      const clientEmailRequests: Array<Record<string, unknown>> = [];
-      const clientEmailRequestUpdates: Array<{
-        id: string;
-        document_type: string;
-        label: string;
-        required_document_count: number;
-        deadline_at: string | null;
-      }> = [];
-      for (const client of matchingClients) {
-        const clientId = Number(client.id);
-        const label = typeof client.document_set === "string" ? client.document_set.trim() : "";
-        if (!label || label.length > 120) continue;
-
-        const requestId = getClientEmailRequestId(workspaceManagerId, user.id, clientId);
-        const requestsForClient = existingRequestsByClientId.get(clientId) ?? [];
-        const linkedRequest = requestsForClient.find((row) => row.id === requestId);
-        if (linkedRequest) {
-          if (linkedRequest.status === "pending") {
-            clientEmailRequestUpdates.push({
-              id: requestId,
-              document_type: getRequestDocumentType(label),
-              label,
-              required_document_count: 1,
-              deadline_at: typeof client.deadline_at === "string" ? client.deadline_at : null,
-            });
-          }
-          continue;
-        }
-        if (requestsForClient.length > 0) continue;
-
-        clientEmailRequests.push({
-          id: requestId,
-          manager_id: workspaceManagerId,
-          accountant_id: user.id,
-          client_id: clientId,
-          document_type: getRequestDocumentType(label),
-          label,
-          required_document_count: 1,
-          description: null,
-          deadline_at: typeof client.deadline_at === "string" ? client.deadline_at : null,
-          status: "pending",
-          created_by: workspaceManagerId,
-        });
-      }
-
-      const requestUpdateResults = await Promise.all(clientEmailRequestUpdates.map((update) =>
-        adminClient
-          .from("accountant_document_requests")
-          .update({
-            document_type: update.document_type,
-            label: update.label,
-            required_document_count: update.required_document_count,
-            deadline_at: update.deadline_at,
-            updated_at: new Date().toISOString(),
-          })
-          .eq("id", update.id)
-          .eq("manager_id", workspaceManagerId)
-          .eq("accountant_id", user.id)
-          .eq("status", "pending")
-      ));
-      const failedRequestUpdate = requestUpdateResults.find((result) => result.error);
-      if (failedRequestUpdate?.error) {
-        return databaseErrorResponse("synchronize pending requests for verified client records in", failedRequestUpdate.error);
-      }
-      if (clientEmailRequests.length > 0) {
-        const { error } = await adminClient
-          .from("accountant_document_requests")
-          .upsert(clientEmailRequests, { onConflict: "id", ignoreDuplicates: true });
-        if (error) {
-          return databaseErrorResponse("connect matching client requests to the verified Accountant in", error);
-        }
-      }
-    }
   }
 
   const [
@@ -458,7 +277,6 @@ async function loadAccountantRequests(request: Request) {
       clientRequests,
       clientDocuments: [],
       accountantDocuments: signedAccountantDocs,
-      requestSync,
       workspaceAccess,
       workspaceName: managerResult.data?.name || membership?.name || "Accounting workspace",
       userProfile: {

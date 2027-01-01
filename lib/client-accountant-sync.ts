@@ -30,7 +30,11 @@ export function getRequestDocumentType(label: string) {
 export async function resolveConnectedAccountantForWorkspace(
   adminClient: SupabaseClient,
   managerId: string,
-  options: { accountantId?: string | null; accountantEmail?: string | null },
+  options: {
+    accountantId?: string | null;
+    accountantEmail?: string | null;
+    fallbackToSingleConnectedAccountant?: boolean;
+  },
 ): Promise<{ accountantId: string | null; error: { code?: string; message: string } | null }> {
   if (typeof options.accountantId === "string" && uuidPattern.test(options.accountantId)) {
     const { data: member, error } = await adminClient
@@ -47,7 +51,7 @@ export async function resolveConnectedAccountantForWorkspace(
   const normalizedEmail = typeof options.accountantEmail === "string"
     ? normalizeEmail(options.accountantEmail)
     : "";
-  if (!normalizedEmail) {
+  if (!normalizedEmail && !options.fallbackToSingleConnectedAccountant) {
     return { accountantId: null, error: null };
   }
 
@@ -60,6 +64,14 @@ export async function resolveConnectedAccountantForWorkspace(
   if (membersError) return { accountantId: null, error: membersError };
   const memberIds = (members ?? []).map((member) => member.user_id);
   if (memberIds.length === 0) return { accountantId: null, error: null };
+  if (!normalizedEmail) {
+    return {
+      accountantId: options.fallbackToSingleConnectedAccountant && memberIds.length === 1
+        ? memberIds[0]
+        : null,
+      error: null,
+    };
+  }
 
   const { data: profiles, error: profilesError } = await adminClient
     .from("profiles")
@@ -72,7 +84,14 @@ export async function resolveConnectedAccountantForWorkspace(
     && typeof profile.email === "string"
     && normalizeEmail(profile.email) === normalizedEmail
   );
-  if (!matchedProfile) return { accountantId: null, error: null };
+  if (!matchedProfile) {
+    return {
+      accountantId: options.fallbackToSingleConnectedAccountant && memberIds.length === 1
+        ? memberIds[0]
+        : null,
+      error: null,
+    };
+  }
 
   const { data: authResult, error: authError } = await adminClient.auth.admin.getUserById(matchedProfile.id);
   if (authError) return { accountantId: null, error: authError };
@@ -92,27 +111,31 @@ export async function syncClientRequestToAccountant(
   params: {
     managerId: string;
     clientId: number;
-    clientEmail?: string | null;
     documentSet?: string | null;
     deadlineAt?: string | null;
     accountantId?: string | null;
     accountantEmail?: string | null;
   },
-) {
-  const { managerId, clientId, clientEmail, documentSet, deadlineAt, accountantId, accountantEmail } = params;
+): Promise<boolean> {
+  const { managerId, clientId, documentSet, deadlineAt, accountantId, accountantEmail } = params;
   const label = typeof documentSet === "string" ? documentSet.trim() : "";
-  if (!label || label.length > 120) return;
+  if (!label || label.length > 120) return false;
 
   const target = await resolveConnectedAccountantForWorkspace(adminClient, managerId, {
     accountantId,
-    accountantEmail: accountantEmail ?? clientEmail,
+    accountantEmail,
+    fallbackToSingleConnectedAccountant: true,
   });
-  if (target.error || !target.accountantId) return;
+  if (target.error) {
+    console.warn("Could not resolve the Accountant for a synced client request:", target.error);
+    return false;
+  }
+  if (!target.accountantId) return false;
 
   const resolvedAccountantId = target.accountantId;
   const requestId = getClientEmailRequestId(managerId, resolvedAccountantId, clientId);
   const documentType = getRequestDocumentType(label);
-  if (documentType === "other") return;
+  if (documentType === "other") return false;
 
   const { data: existing, error: existingError } = await adminClient
     .from("accountant_document_requests")
@@ -123,7 +146,7 @@ export async function syncClientRequestToAccountant(
     .maybeSingle();
   if (existingError) {
     console.warn("Could not check synced accountant request:", existingError);
-    return;
+    return false;
   }
 
   if (existing) {
@@ -142,10 +165,23 @@ export async function syncClientRequestToAccountant(
         .eq("status", "pending");
       if (updateError) {
         console.warn("Could not update synced accountant request:", updateError);
+        return false;
       }
     }
-    return;
+    return true;
   }
+
+  const { data: assignedRequests, error: assignedRequestsError } = await adminClient
+    .from("accountant_document_requests")
+    .select("id")
+    .eq("manager_id", managerId)
+    .eq("client_id", clientId)
+    .limit(1);
+  if (assignedRequestsError) {
+    console.warn("Could not check existing Accountant assignments for the client:", assignedRequestsError);
+    return false;
+  }
+  if (assignedRequests?.length) return true;
 
   const { error: insertError } = await adminClient
     .from("accountant_document_requests")
@@ -164,7 +200,63 @@ export async function syncClientRequestToAccountant(
     }, { onConflict: "id", ignoreDuplicates: true });
   if (insertError) {
     console.warn("Could not insert synced accountant request:", insertError);
+    return false;
   }
+  return true;
+}
+
+export async function syncExistingClientRequestsForAccountant(
+  adminClient: SupabaseClient,
+  params: { managerId: string; accountantId: string },
+): Promise<{
+  syncedCount: number;
+  failedCount: number;
+  requiresAssignment: boolean;
+  error: { code?: string; message: string } | null;
+}> {
+  const { managerId, accountantId } = params;
+  const { data: members, error: membersError } = await adminClient
+    .from("workspace_members")
+    .select("user_id")
+    .eq("manager_id", managerId)
+    .eq("role", "accountant")
+    .limit(2);
+  if (membersError) {
+    return { syncedCount: 0, failedCount: 0, requiresAssignment: false, error: membersError };
+  }
+
+  const isOnlyConnectedAccountant = members?.length === 1
+    && members[0].user_id === accountantId;
+  if (!isOnlyConnectedAccountant) {
+    return { syncedCount: 0, failedCount: 0, requiresAssignment: true, error: null };
+  }
+
+  const { data: clients, error: clientsError } = await adminClient
+    .from("clients")
+    .select("id, document_set, deadline_at")
+    .eq("manager_id", managerId)
+    .limit(100);
+  if (clientsError) {
+    return { syncedCount: 0, failedCount: 0, requiresAssignment: false, error: clientsError };
+  }
+
+  let syncedCount = 0;
+  let failedCount = 0;
+  for (const client of clients ?? []) {
+    if (typeof client.document_set !== "string" || !client.document_set.trim()) continue;
+
+    const synced = await syncClientRequestToAccountant(adminClient, {
+      managerId,
+      clientId: Number(client.id),
+      documentSet: client.document_set,
+      deadlineAt: typeof client.deadline_at === "string" ? client.deadline_at : null,
+      accountantId,
+    });
+    if (synced) syncedCount += 1;
+    else failedCount += 1;
+  }
+
+  return { syncedCount, failedCount, requiresAssignment: false, error: null };
 }
 
 export async function syncClientDeadlineToExistingRequests(
@@ -172,35 +264,18 @@ export async function syncClientDeadlineToExistingRequests(
   params: {
     managerId: string;
     clientId: number;
-    clientEmail?: string | null;
-    documentSet?: string | null;
     deadlineAt: string | null;
   },
 ) {
-  const { managerId, clientId, clientEmail, documentSet, deadlineAt } = params;
-  const { data: existingRequests, error } = await adminClient
+  const { managerId, clientId, deadlineAt } = params;
+  const { error } = await adminClient
     .from("accountant_document_requests")
-    .select("id")
+    .update({
+      deadline_at: deadlineAt,
+      updated_at: new Date().toISOString(),
+    })
     .eq("manager_id", managerId)
     .eq("client_id", clientId)
     .eq("status", "pending");
-  if (!error && existingRequests && existingRequests.length > 0) {
-    await adminClient
-      .from("accountant_document_requests")
-      .update({
-        deadline_at: deadlineAt,
-        updated_at: new Date().toISOString(),
-      })
-      .eq("manager_id", managerId)
-      .eq("client_id", clientId)
-      .eq("status", "pending");
-  }
-
-  await syncClientRequestToAccountant(adminClient, {
-    managerId,
-    clientId,
-    clientEmail,
-    documentSet,
-    deadlineAt,
-  });
+  return { error };
 }

@@ -2,7 +2,7 @@ import { checkRateLimit } from "@/lib/rate-limit";
 import { getWorkspaceTeamContext } from "@/lib/workspace-team-server";
 import { isValidEmail, normalizeEmail } from "@/lib/manager-auth-server";
 import { isMissingColumnError } from "@/lib/workspace-access-server";
-import { syncClientRequestToAccountant } from "@/lib/client-accountant-sync";
+import { syncExistingClientRequestsForAccountant } from "@/lib/client-accountant-sync";
 
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -173,25 +173,19 @@ export async function POST(request: Request) {
     console.warn("Could not store connection code metadata on workspace_members:", codeUpdateError);
   }
 
-  const normalizedAccountantEmail = normalizeEmail(accountant.email);
-  const { data: matchingClients } = await adminClient
-    .from("clients")
-    .select("id, email, document_set, deadline_at")
-    .eq("manager_id", managerId)
-    .ilike("email", `%${normalizedAccountantEmail.replace(/[\\%_]/g, "\\$&")}%`)
-    .limit(100);
-  for (const client of matchingClients ?? []) {
-    if (typeof client.email === "string" && normalizeEmail(client.email) === normalizedAccountantEmail) {
-      await syncClientRequestToAccountant(adminClient, {
-        managerId,
-        clientId: Number(client.id),
-        clientEmail: client.email,
-        documentSet: client.document_set,
-        deadlineAt: typeof client.deadline_at === "string" ? client.deadline_at : null,
-        accountantId: accountant.id,
-        accountantEmail: normalizedAccountantEmail,
-      });
-    }
+  const syncResult = await syncExistingClientRequestsForAccountant(adminClient, {
+    managerId,
+    accountantId: accountant.id,
+  });
+  if (syncResult.error) {
+    return databaseErrorResponse("synchronize existing client requests for", syncResult.error);
+  }
+  if (syncResult.failedCount > 0) {
+    console.error("Some existing client requests could not be synchronized after Accountant connection:", {
+      managerId,
+      accountantId: accountant.id,
+      failedCount: syncResult.failedCount,
+    });
   }
 
   return Response.json({
@@ -200,6 +194,13 @@ export async function POST(request: Request) {
       name: profile.full_name?.trim() || accountant.email.split("@")[0],
       email: normalizeEmail(accountant.email),
       alreadyConnected,
+      syncedClientRequestCount: syncResult.syncedCount,
+      clientRequestSyncFailedCount: syncResult.failedCount,
+      ...(syncResult.failedCount > 0
+        ? { syncWarning: "The Accountant connected, but some existing client requests could not be synchronized." }
+        : syncResult.requiresAssignment
+          ? { syncWarning: "The Accountant connected. Assign each client to an Accountant in the Requests section to keep access scoped." }
+          : {}),
     },
   }, { headers: { "Cache-Control": "no-store" } });
 }
