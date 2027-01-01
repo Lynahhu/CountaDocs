@@ -5314,7 +5314,8 @@ export default function Home() {
   }
 
   async function sendClientNudge(client: Client) {
-    if (sendingNudgeClientsRef.current.has(client.email)) return;
+    const nudgeKey = client.id ?? client.email;
+    if (sendingNudgeClientsRef.current.has(nudgeKey)) return;
     setClientNotice("");
     if (!client.id) {
       setClientNotice(t("This sample client is not connected to notifications. Add a real client record first."));
@@ -5326,12 +5327,23 @@ export default function Home() {
       return;
     }
 
-    sendingNudgeClientsRef.current.add(client.email);
-    setSendingNudgeClients((current) => new Set(current).add(client.email));
+    sendingNudgeClientsRef.current.add(nudgeKey);
+    setSendingNudgeClients((current) => new Set(current).add(nudgeKey));
     setClientNotice(t("Sending…"));
     let nudgeSent = false;
     try {
-      const accessToken = await getServerManagedAccessToken(supabase);
+      let authTimeoutId: number | undefined;
+      const accessToken = await Promise.race([
+        getServerManagedAccessToken(supabase),
+        new Promise<never>((_, reject) => {
+          authTimeoutId = window.setTimeout(
+            () => reject(new Error("Workspace authentication timed out. Please try again.")),
+            15_000,
+          );
+        }),
+      ]).finally(() => {
+        if (authTimeoutId !== undefined) window.clearTimeout(authTimeoutId);
+      });
       if (!accessToken) throw new Error("Sign in again before sending a workspace nudge.");
 
       const response = await fetch("/api/team/nudge", {
@@ -5346,7 +5358,7 @@ export default function Home() {
           clientId: client.id,
           targetView: "documents",
         }),
-        signal: AbortSignal.timeout(60_000),
+        signal: AbortSignal.timeout(30_000),
       });
       const result = await response.json() as {
         data?: {
@@ -5364,7 +5376,7 @@ export default function Home() {
         throw new Error(result.error || "Could not notify the Accountant workspace.");
       }
       nudgeSent = true;
-      setNudgedClients((current) => new Set(current).add(client.email));
+      setNudgedClients((current) => new Set(current).add(nudgeKey));
       const delivery = result.data.pushDelivery;
       const pushSent = delivery?.sent ?? 0;
       const pushFailed = delivery?.failed ?? 0;
@@ -5383,28 +5395,31 @@ export default function Home() {
             : `Push delivery failed. ${errorDetail}`;
       setClientNotice(`Accountant workspace notified (${result.data.sentCount}). ${pushNotice}`);
     } catch (error: unknown) {
-      setClientNotice(error instanceof Error ? error.message : "Could not send the client reminder.");
+      const message = error instanceof DOMException && error.name === "TimeoutError"
+        ? "The nudge request timed out. Check your connection and try again."
+        : error instanceof Error ? error.message : "Could not send the client reminder.";
+      setClientNotice(message);
     } finally {
-      sendingNudgeClientsRef.current.delete(client.email);
+      sendingNudgeClientsRef.current.delete(nudgeKey);
       setSendingNudgeClients((current) => {
-        if (!current.has(client.email)) return current;
+        if (!current.has(nudgeKey)) return current;
         const next = new Set(current);
-        next.delete(client.email);
+        next.delete(nudgeKey);
         return next;
       });
       if (nudgeSent) {
-        const existingTimer = nudgeResetTimersRef.current.get(client.email);
+        const existingTimer = nudgeResetTimersRef.current.get(nudgeKey);
         if (existingTimer !== undefined) window.clearTimeout(existingTimer);
         const resetTimer = window.setTimeout(() => {
-          nudgeResetTimersRef.current.delete(client.email);
+          nudgeResetTimersRef.current.delete(nudgeKey);
           setNudgedClients((current) => {
-            if (!current.has(client.email)) return current;
+            if (!current.has(nudgeKey)) return current;
             const next = new Set(current);
-            next.delete(client.email);
+            next.delete(nudgeKey);
             return next;
           });
         }, 5_000);
-        nudgeResetTimersRef.current.set(client.email, resetTimer);
+        nudgeResetTimersRef.current.set(nudgeKey, resetTimer);
       }
     }
   }
@@ -8445,19 +8460,19 @@ export default function Home() {
                         </button>
                         <button
                           aria-label={`${t("Nudge")} ${client.name} ${client.company}`}
-                          aria-busy={sendingNudgeClients.has(client.email) || undefined}
-                          aria-pressed={nudgedClients.has(client.email)}
-                          className={`nudge-button${nudgedClients.has(client.email) ? " nudged" : ""}`}
-                          disabled={clientProgress.isComplete || sendingNudgeClients.has(client.email)}
+                          aria-busy={sendingNudgeClients.has(clientKey) || undefined}
+                          aria-pressed={nudgedClients.has(clientKey)}
+                          className={`nudge-button${nudgedClients.has(clientKey) ? " nudged" : ""}`}
+                          disabled={clientProgress.isComplete || sendingNudgeClients.has(clientKey)}
                           onClick={() => void sendClientNudge(client)}
                           title={t("Accountant reminder")}
                           type="button"
                         >
                           <BellIcon />
                           <span>
-                            {sendingNudgeClients.has(client.email)
+                            {sendingNudgeClients.has(clientKey)
                               ? t("Sending…")
-                              : t(nudgedClients.has(client.email) ? "Nudged" : "Nudge")}
+                              : t(nudgedClients.has(clientKey) ? "Nudged" : "Nudge")}
                           </span>
                         </button>
                       </div>

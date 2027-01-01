@@ -125,6 +125,7 @@ export default function ManagerAccountantRequests({
   const [newDeadlineDrafts, setNewDeadlineDrafts] = useState<Record<string, string>>({});
   const [trackedRequestId, setTrackedRequestId] = useState<string | null>(null);
   const [nudgingRequestIds, setNudgingRequestIds] = useState<Set<string>>(() => new Set());
+  const nudgingRequestIdsRef = useRef(new Set<string>());
   const [nudgedRequestIds, setNudgedRequestIds] = useState<Set<string>>(() => new Set());
   const nudgeResetTimersRef = useRef(new Map<string, number>());
   const [now, setNow] = useState(() => Date.now());
@@ -361,7 +362,8 @@ export default function ManagerAccountantRequests({
   }
 
   async function sendRequestNudge(request: AccountantRequest) {
-    if (nudgingRequestIds.has(request.id) || nudgedRequestIds.has(request.id)) return;
+    if (nudgingRequestIdsRef.current.has(request.id) || nudgedRequestIds.has(request.id)) return;
+    nudgingRequestIdsRef.current.add(request.id);
     setNudgingRequestIds((current) => new Set(current).add(request.id));
     setError("");
     setNotice("");
@@ -370,6 +372,7 @@ export default function ManagerAccountantRequests({
         method: "POST",
         headers: { "Content-Type": "application/json", ...headers },
         body: JSON.stringify({ requestId: request.id, type: "nudge" }),
+        signal: AbortSignal.timeout(30_000),
       });
       const result = await response.json() as {
         error?: string;
@@ -413,11 +416,15 @@ export default function ManagerAccountantRequests({
             ? "No push-enabled Accountant device found yet."
             : `Push delivery failed. ${detail}`;
       setNotice(`Nudge sent. ${pushNotice}`);
-      await refresh();
+      void refresh();
       onRequestsChanged?.();
     } catch (actionError: unknown) {
-      setError(actionError instanceof Error ? actionError.message : "Could not send the nudge.");
+      const message = actionError instanceof DOMException && actionError.name === "TimeoutError"
+        ? "The nudge request timed out. Check your connection and try again."
+        : actionError instanceof Error ? actionError.message : "Could not send the nudge.";
+      setError(message);
     } finally {
+      nudgingRequestIdsRef.current.delete(request.id);
       setNudgingRequestIds((current) => {
         const next = new Set(current);
         next.delete(request.id);
