@@ -42,14 +42,53 @@ export type WorkspacePushDeliverySummary = {
   recipientsWithoutSubscription: number;
   recipientsPushDisabled: number;
   recipientsWithoutWorkspaceMembership: number;
+  errors?: WorkspacePushFailure[];
 };
 
+export type WorkspacePushFailure = {
+  phase: "configuration" | "recipient_lookup" | "subscription_lookup" | "send" | "subscription_cleanup" | "persist_status";
+  recipientId: string | null;
+  notificationId: string | null;
+  endpointOrigin: string | null;
+  statusCode: number | null;
+  code?: string;
+  message: string;
+  responseBody?: string | null;
+};
+
+let lastVapidConfigurationSummary = "";
+
 function getVapidConfiguration() {
-  const publicKey = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY?.trim()
-    || process.env.WEB_PUSH_VAPID_PUBLIC_KEY?.trim();
-  const privateKey = process.env.VAPID_PRIVATE_KEY?.trim()
-    || process.env.WEB_PUSH_VAPID_PRIVATE_KEY?.trim();
+  const publicKeySource = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY?.trim()
+    ? "NEXT_PUBLIC_VAPID_PUBLIC_KEY"
+    : process.env.WEB_PUSH_VAPID_PUBLIC_KEY?.trim()
+      ? "WEB_PUSH_VAPID_PUBLIC_KEY"
+      : null;
+  const privateKeySource = process.env.VAPID_PRIVATE_KEY?.trim()
+    ? "VAPID_PRIVATE_KEY"
+    : process.env.WEB_PUSH_VAPID_PRIVATE_KEY?.trim()
+      ? "WEB_PUSH_VAPID_PRIVATE_KEY"
+      : null;
+  const publicKey = publicKeySource
+    ? process.env[publicKeySource]?.trim()
+    : undefined;
+  const privateKey = privateKeySource
+    ? process.env[privateKeySource]?.trim()
+    : undefined;
   const subject = process.env.WEB_PUSH_VAPID_SUBJECT?.trim();
+  const summary = {
+    configured: Boolean(publicKey && privateKey && subject),
+    publicKeyDefined: Boolean(publicKey),
+    publicKeySource,
+    privateKeyDefined: Boolean(privateKey),
+    privateKeySource,
+    subjectDefined: Boolean(subject),
+  };
+  const summaryKey = JSON.stringify(summary);
+  if (summaryKey !== lastVapidConfigurationSummary) {
+    lastVapidConfigurationSummary = summaryKey;
+    console.info("[Workspace Push] VAPID configuration status:", summary);
+  }
   if (!publicKey || !privateKey || !subject) return null;
 
   try {
@@ -146,6 +185,7 @@ export async function sendWorkspacePushNotifications(
       recipientsWithoutWorkspaceMembership: 0,
     };
   }
+  const failures: WorkspacePushFailure[] = [];
   const vapid = getVapidConfiguration();
   if (!vapid) {
     console.warn("Web Push is not configured; workspace notifications remain available in-app.");
@@ -215,6 +255,15 @@ export async function sendWorkspacePushNotifications(
     .in("user_id", membershipCheckIds);
   if (membershipError) {
     console.error("Could not verify workspace push recipients:", membershipError);
+    failures.push({
+      phase: "recipient_lookup",
+      recipientId: null,
+      notificationId: null,
+      endpointOrigin: null,
+      statusCode: null,
+      code: membershipError.code,
+      message: membershipError.message,
+    });
     return {
       status: "failed",
       attempted: 0,
@@ -223,6 +272,7 @@ export async function sendWorkspacePushNotifications(
       recipientsWithoutSubscription: 0,
       recipientsPushDisabled: 0,
       recipientsWithoutWorkspaceMembership: 0,
+      errors: failures,
     };
   }
   const memberByUserId = new Map((accountantMembers ?? []).map((member) => [member.user_id, member]));
@@ -248,6 +298,15 @@ export async function sendWorkspacePushNotifications(
       .maybeSingle();
     if (managerPreferenceError) {
       console.error("Could not verify the Manager's workspace push preference:", managerPreferenceError);
+      failures.push({
+        phase: "recipient_lookup",
+        recipientId: managerId,
+        notificationId: null,
+        endpointOrigin: null,
+        statusCode: null,
+        code: managerPreferenceError.code,
+        message: managerPreferenceError.message,
+      });
       return {
         status: "failed",
         attempted: 0,
@@ -256,6 +315,7 @@ export async function sendWorkspacePushNotifications(
         recipientsWithoutSubscription: 0,
         recipientsPushDisabled: 0,
         recipientsWithoutWorkspaceMembership: missingMemberIds.length,
+        errors: failures,
       };
     }
     managerPreferenceMissing = !managerPreference;
@@ -316,6 +376,15 @@ export async function sendWorkspacePushNotifications(
   const { data: subscriptions, error } = await subscriptionQuery;
   if (error) {
     console.error("Could not load workspace push subscriptions:", error);
+    failures.push({
+      phase: "subscription_lookup",
+      recipientId: null,
+      notificationId: null,
+      endpointOrigin: null,
+      statusCode: null,
+      code: error.code,
+      message: error.message,
+    });
     return {
       status: "failed",
       attempted: 0,
@@ -324,6 +393,7 @@ export async function sendWorkspacePushNotifications(
       recipientsWithoutSubscription: 0,
       recipientsPushDisabled: disabledRecipientIds.length,
       recipientsWithoutWorkspaceMembership: missingMemberIds.length + Number(managerPreferenceMissing),
+      errors: failures,
     };
   }
 
@@ -331,6 +401,14 @@ export async function sendWorkspacePushNotifications(
     setVapidDetails(vapid.subject, vapid.publicKey, vapid.privateKey);
   } catch (configurationError: unknown) {
     console.error("Web Push VAPID configuration is invalid:", configurationError);
+    failures.push({
+      phase: "configuration",
+      recipientId: null,
+      notificationId: null,
+      endpointOrigin: null,
+      statusCode: null,
+      message: configurationError instanceof Error ? configurationError.message : String(configurationError),
+    });
     return {
       status: "failed",
       attempted: 0,
@@ -339,6 +417,7 @@ export async function sendWorkspacePushNotifications(
       recipientsWithoutSubscription: 0,
       recipientsPushDisabled: disabledRecipientIds.length,
       recipientsWithoutWorkspaceMembership: missingMemberIds.length + Number(managerPreferenceMissing),
+      errors: failures,
     };
   }
   const subscriptionsByUser = new Map<string, PushSubscriptionRow[]>();
@@ -444,26 +523,39 @@ export async function sendWorkspacePushNotifications(
           endpointOrigin: getPushEndpointOrigin(subscription.endpoint),
           statusCode: pushResult.statusCode,
         });
-        // Mark this notification as sent in the DB so it won't be re-dispatched
-        await adminClient
-          .from("workspace_notifications")
-          .update({ web_push_status: "sent" })
-          .eq("id", notification.id)
-          .eq("manager_id", managerId)
-          .eq("web_push_status", "processing");
-        return true;
+        return { notificationId: notification.id, sent: true };
       } catch (pushError: unknown) {
         const statusCode = pushError instanceof WebPushError ? pushError.statusCode : null;
         const message = pushError instanceof Error ? pushError.message : String(pushError);
         const responseBody = pushError instanceof WebPushError
           ? String(pushError.body).slice(0, 500)
           : null;
+        failures.push({
+          phase: "send",
+          recipientId: notification.recipient_id,
+          notificationId: notification.id,
+          endpointOrigin: getPushEndpointOrigin(subscription.endpoint),
+          statusCode,
+          message,
+          responseBody,
+        });
         if (pushError instanceof WebPushError && (pushError.statusCode === 404 || pushError.statusCode === 410)) {
           const { error: deleteError } = await adminClient
             .from("workspace_push_subscriptions")
             .delete()
             .eq("endpoint", subscription.endpoint);
-          if (deleteError) console.error("Could not remove an expired workspace push subscription:", deleteError);
+          if (deleteError) {
+            console.error("Could not remove an expired workspace push subscription:", deleteError);
+            failures.push({
+              phase: "subscription_cleanup",
+              recipientId: notification.recipient_id,
+              notificationId: notification.id,
+              endpointOrigin: getPushEndpointOrigin(subscription.endpoint),
+              statusCode: null,
+              code: deleteError.code,
+              message: deleteError.message,
+            });
+          }
           console.error("Workspace Web Push provider rejected an expired subscription:", {
             managerId,
             recipientId: notification.recipient_id,
@@ -473,7 +565,7 @@ export async function sendWorkspacePushNotifications(
             message,
             responseBody,
           });
-          return false;
+          return { notificationId: notification.id, sent: false };
         }
         console.log("[PUSH DEBUG] sendNotification ERROR", {
           managerId,
@@ -493,13 +585,45 @@ export async function sendWorkspacePushNotifications(
           message,
           responseBody,
         });
-        return false;
+        return { notificationId: notification.id, sent: false };
       }
     }),
   );
-  const results = await Promise.all(deliveries);
-  const sent = results.filter(Boolean).length;
-  const failed = results.length - sent;
+  const deliveryResults = await Promise.all(deliveries);
+  const sent = deliveryResults.filter((result) => result.sent).length;
+  const failed = deliveryResults.length - sent;
+  const notificationsAccepted = new Set(
+    deliveryResults.filter((result) => result.sent).map((result) => result.notificationId),
+  );
+  for (const notificationId of notificationsAccepted) {
+    const { data: updated, error: updateError } = await adminClient
+      .from("workspace_notifications")
+      .update({
+        web_push_status: "sent",
+        web_push_claimed_at: null,
+        web_push_next_attempt_at: null,
+        web_push_last_error: null,
+      })
+      .eq("id", notificationId)
+      .eq("manager_id", managerId)
+      .or("web_push_status.is.null,web_push_status.eq.processing")
+      .select("id")
+      .maybeSingle();
+    if (updateError || !updated) {
+      const message = updateError?.message ?? "The notification's delivery status was not updated.";
+      console.error("Could not save the accepted workspace push delivery status:", updateError ?? notificationId);
+      failures.push({
+        phase: "persist_status",
+        recipientId: null,
+        notificationId,
+        endpointOrigin: null,
+        statusCode: null,
+        ...(updateError?.code ? { code: updateError.code } : {}),
+        message,
+      });
+    }
+  }
+  const results = deliveryResults.map((result) => result.sent);
   const status = results.length === 0
     ? "no_subscriptions"
     : failed === 0
@@ -519,5 +643,6 @@ export async function sendWorkspacePushNotifications(
     recipientsWithoutSubscription,
     recipientsPushDisabled: disabledRecipientIds.length,
     recipientsWithoutWorkspaceMembership: missingMemberIds.length + Number(managerPreferenceMissing),
+    errors: failures,
   };
 }

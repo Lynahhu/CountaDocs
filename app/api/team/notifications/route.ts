@@ -14,7 +14,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function databaseErrorResponse(operation: string, error: { code?: string; message: string }) {
   console.error(`Could not ${operation} workspace notifications:`, error);
   return Response.json(
-    { error: `Could not ${operation} workspace notifications${error.code ? ` (${error.code})` : ""}.` },
+    {
+      error: `Could not ${operation} workspace notifications: ${error.message}`,
+      ...(error.code ? { errorCode: error.code } : {}),
+    },
     { status: 500 },
   );
 }

@@ -157,7 +157,7 @@ export async function PATCH(request: Request) {
 
   const requestSyncResult = await syncClientDeadlineToExistingRequests(adminClient, {
     managerId: user.id,
-    clientId: Number(data.id),
+    clientId: String(data.id),
     deadlineAt: data.deadline_at as string | null,
   });
   if (requestSyncResult.error) {

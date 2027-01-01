@@ -19,7 +19,7 @@ export type ConnectedClientRequest = {
 
 export type ConnectedClientDocument = {
   id: string;
-  client_id: number;
+  client_id: string;
   file_name: string;
   mime_type: string;
   size_bytes: number;
@@ -45,7 +45,7 @@ export type ConnectedAccountantRequest = {
   document_type: string;
   label: string;
   description: string | null;
-  client_id: number | null;
+  client_id: string | null;
   client_name: string | null;
   client_company_name: string | null;
   deadline_at: string | null;

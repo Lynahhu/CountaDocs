@@ -293,7 +293,7 @@ type Client = {
 type AccountantRequestSummary = {
   id: string;
   accountant_id: string;
-  client_id: number | null;
+  client_id: string | null;
   document_type: string;
   label: string;
   status: string;
@@ -3639,7 +3639,7 @@ export default function Home() {
     const linkedRequests = accountantRequests.filter((request) =>
       request.client_id !== null
       && client.id !== null
-      && request.client_id === Number(client.id)
+      && request.client_id === client.id
       && request.label === client.documentSet
       && request.status !== "cancelled"
     );
@@ -5348,8 +5348,8 @@ export default function Home() {
 
       const [workspaceResult, clientResult] = await Promise.allSettled([
         (async () => {
-          const clientId = Number(client.id);
-          if (!Number.isSafeInteger(clientId) || clientId < 1) {
+          const clientId = client.id;
+          if (!clientId) {
             throw new Error(t("Choose a valid client before sending a workspace nudge."));
           }
           const isOverdueNudge = currentTime !== null && client.deadlineAt !== null && Date.parse(client.deadlineAt) <= currentTime;
@@ -5362,7 +5362,7 @@ export default function Home() {
               "Content-Type": "application/json",
             },
             body: JSON.stringify({
-              type: "reminder",
+              type: "nudge",
               title: isOverdueNudge ? `Overdue reminder from ${profileName}` : `Reminder from ${profileName}`,
               message: workspaceReminderMessage,
               clientId,
@@ -5379,6 +5379,7 @@ export default function Home() {
                 sent?: number;
                 failed?: number;
                 recipientsWithoutSubscription?: number;
+                errors?: Array<{ statusCode?: number | null; message?: string }>;
               };
             };
             error?: string;
@@ -5452,13 +5453,19 @@ export default function Home() {
         && clientDelivery.clientPushChecked
         && clientDelivery.clientPushTargetCount === 0;
       const pushDeliveryNotice = pushAccepted
-        ? t("Push notification accepted.")
+        ? pushDelivery?.failed
+          ? `${t("Push notification partially delivered.")} ${pushDelivery.sent} accepted, ${pushDelivery.failed} failed.${pushDelivery.errors?.[0]
+            ? ` ${pushDelivery.errors[0].statusCode ? `(HTTP ${pushDelivery.errors[0].statusCode}) ` : ""}${pushDelivery.errors[0].message ?? ""}`
+            : ""}`
+          : t("Push notification accepted.")
         : noPushDevicesFound
           ? t("Sent to Accountant workspace. No push-enabled device found yet.")
           : pushDelivery?.status === "not_configured"
             ? t("Background push is not configured on the server.")
             : pushDelivery?.status === "failed" || (clientDelivery?.clientPushTargetCount ?? 0) > 0
-              ? t("Push delivery failed.")
+              ? `${t("Push delivery failed.")}${pushDelivery?.errors?.[0]
+                ? ` ${pushDelivery.errors[0].statusCode ? `(HTTP ${pushDelivery.errors[0].statusCode}) ` : ""}${pushDelivery.errors[0].message ?? ""}`
+                : ""}`
               : pushDelivery || clientDelivery
                 ? t("No push delivery was confirmed.")
                 : "";
@@ -8437,7 +8444,7 @@ export default function Home() {
                 <div className="client-directory">
                   {filteredClients.map((client) => {
                     const clientRequests = accountantRequests.filter((request) =>
-                      request.client_id !== null && client.id !== null && request.client_id === Number(client.id)
+                      request.client_id !== null && client.id !== null && request.client_id === client.id
                     );
                     const clientProgress = getClientRequestProgress(client);
                     const clientKey = client.id ?? client.email;

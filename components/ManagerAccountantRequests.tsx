@@ -9,7 +9,7 @@ import { translate } from "@/lib/translations";
 
 type Accountant = { id: string; name: string; email: string };
 type DocumentType = { value: string; label: string; description: string | null };
-type Client = { id: number; name: string; company_name: string };
+type Client = { id: string; name: string; company_name: string };
 type RequestFile = {
   id: string;
   accountant_request_id: string;
@@ -24,7 +24,7 @@ type RequestFile = {
 type AccountantRequest = {
   id: string;
   accountant_id: string;
-  client_id: number | null;
+  client_id: string | null;
   document_type: string;
   label: string;
   description: string | null;

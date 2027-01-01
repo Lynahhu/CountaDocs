@@ -199,7 +199,7 @@ export async function POST(request: Request) {
     if (updateResult.error) return databaseErrorResponse("save", updateResult.error);
     await syncClientRequestToAccountant(adminClient, {
       managerId: user.id,
-      clientId: Number(existingClientId),
+      clientId: String(existingClientId),
       documentSet,
       deadlineAt: null,
       accountantId,
@@ -233,7 +233,7 @@ export async function POST(request: Request) {
   }
   await syncClientRequestToAccountant(adminClient, {
     managerId: user.id,
-    clientId: Number(data.id),
+    clientId: String(data.id),
     documentSet: input.documentSet,
     deadlineAt: null,
     accountantId: input.accountantId,
@@ -273,7 +273,7 @@ export async function PATCH(request: Request) {
   if (!data) return Response.json({ error: "That client record was not found in your workspace." }, { status: 404 });
   await syncClientRequestToAccountant(adminClient, {
     managerId: user.id,
-    clientId: Number(data.id),
+    clientId: String(data.id),
     documentSet: input.documentSet,
     deadlineAt: typeof data.deadline_at === "string" ? data.deadline_at : null,
     accountantId: input.accountantId,

@@ -4,7 +4,7 @@ import { normalizeEmail } from "@/lib/manager-auth-server";
 
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
-export function getClientEmailRequestId(managerId: string, accountantId: string, clientId: number) {
+export function getClientEmailRequestId(managerId: string, accountantId: string, clientId: string) {
   const digest = createHash("sha1")
     .update(`countadocs-client-email-request:${managerId}:${accountantId}:${clientId}`)
     .digest();
@@ -110,7 +110,7 @@ export async function syncClientRequestToAccountant(
   adminClient: SupabaseClient,
   params: {
     managerId: string;
-    clientId: number;
+    clientId: string;
     documentSet?: string | null;
     deadlineAt?: string | null;
     accountantId?: string | null;
@@ -247,7 +247,7 @@ export async function syncExistingClientRequestsForAccountant(
 
     const synced = await syncClientRequestToAccountant(adminClient, {
       managerId,
-      clientId: Number(client.id),
+      clientId: String(client.id),
       documentSet: client.document_set,
       deadlineAt: typeof client.deadline_at === "string" ? client.deadline_at : null,
       accountantId,
@@ -263,7 +263,7 @@ export async function syncClientDeadlineToExistingRequests(
   adminClient: SupabaseClient,
   params: {
     managerId: string;
-    clientId: number;
+    clientId: string;
     deadlineAt: string | null;
   },
 ) {

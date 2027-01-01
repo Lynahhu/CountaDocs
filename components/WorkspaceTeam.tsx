@@ -1409,6 +1409,7 @@ export default function WorkspaceTeam({
             sent?: number;
             failed?: number;
             recipientsWithoutSubscription?: number;
+            errors?: Array<{ statusCode?: number | null; message?: string }>;
           };
         };
         error?: string;
@@ -1422,12 +1423,18 @@ export default function WorkspaceTeam({
       const pushDelivery = result.data?.pushDelivery;
       const pushDeliveryNotice = pushDelivery?.status === "delivered"
         ? ` ${t("Background push accepted by the push service.")}`
+        : pushDelivery?.status === "partial"
+          ? ` ${t("Background push partially delivered.")} ${pushDelivery.sent ?? 0} accepted, ${pushDelivery.failed ?? 0} failed.${pushDelivery.errors?.[0]
+            ? ` ${pushDelivery.errors[0].statusCode ? `(HTTP ${pushDelivery.errors[0].statusCode}) ` : ""}${pushDelivery.errors[0].message ?? ""}`
+            : ""}`
         : pushDelivery?.status === "no_subscriptions"
           ? ` ${t("Background push not sent: no active Push alerts subscription or Push alerts are turned off for the Accountant.")}`
           : pushDelivery?.status === "not_configured"
             ? ` ${t("Background push is not configured on the server.")}`
             : pushDelivery
-              ? ` ${t("Background push delivery failed.")}`
+              ? ` ${t("Background push delivery failed.")}${pushDelivery.errors?.[0]
+                ? ` ${pushDelivery.errors[0].statusCode ? `(HTTP ${pushDelivery.errors[0].statusCode}) ` : ""}${pushDelivery.errors[0].message ?? ""}`
+                : ""}`
               : "";
       setNudgeNotice(`Notification sent to ${result.data?.sentCount ?? 0} accountant(s).${pushDeliveryNotice}`);
       await loadData();

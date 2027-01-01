@@ -18,6 +18,47 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+function databaseErrorResponse(
+  operation: string,
+  error: { code?: string; message: string; status?: number },
+) {
+  const statusCode = typeof error.status === "number" && error.status >= 400 && error.status <= 599
+    ? error.status
+    : 500;
+  console.error(`Could not ${operation} for a workspace nudge:`, {
+    statusCode,
+    code: error.code ?? null,
+    message: error.message,
+  });
+  return Response.json({
+    error: `${operation}: ${error.message}`,
+    ...(error.code ? { errorCode: error.code } : {}),
+    statusCode,
+  }, { status: statusCode });
+}
+
+function failureResponse(operation: string, error: unknown) {
+  const record = isRecord(error) ? error : null;
+  const message = error instanceof Error ? error.message : String(error);
+  const statusValue = typeof record?.statusCode === "number"
+    ? record.statusCode
+    : typeof record?.status === "number" ? record.status : null;
+  const statusCode = statusValue !== null && statusValue >= 400 && statusValue <= 599
+    ? statusValue
+    : 500;
+  const code = typeof record?.code === "string" ? record.code : null;
+  console.error(`Could not ${operation} for a workspace nudge:`, {
+    statusCode,
+    code,
+    message,
+  });
+  return Response.json({
+    error: `${operation}: ${message}`,
+    ...(code ? { errorCode: code } : {}),
+    statusCode,
+  }, { status: statusCode });
+}
+
 export async function POST(request: Request) {
   const authResult = await getWorkspaceTeamContext(request, true);
   if ("response" in authResult) return authResult.response;
@@ -51,14 +92,11 @@ export async function POST(request: Request) {
   const requestId = requestIdValue === undefined || requestIdValue === ""
     ? null
     : requestIdValue;
-  const clientId = clientIdValue === undefined || clientIdValue === null || clientIdValue === ""
-    ? null
-    : typeof clientIdValue === "number"
-      ? clientIdValue
-      : typeof clientIdValue === "string" && /^\d+$/.test(clientIdValue)
-        ? Number(clientIdValue)
-        : Number.NaN;
-  const requestSpecificNudge = type === "nudge" && typeof requestId === "string";
+  const hasClientId = clientIdValue !== undefined && clientIdValue !== null && clientIdValue !== "";
+  const clientId = hasClientId && typeof clientIdValue === "string" && uuidPattern.test(clientIdValue.trim())
+    ? clientIdValue.trim()
+    : null;
+  const requestSpecificNudge = type === "nudge" && (typeof requestId === "string" || clientId !== null);
   if ((!message && !requestSpecificNudge) || message.length > 500) {
     return Response.json({ error: "Enter a notification message of 1 to 500 characters." }, { status: 400 });
   }
@@ -74,7 +112,7 @@ export async function POST(request: Request) {
   if (requestId !== null && (typeof requestId !== "string" || !uuidPattern.test(requestId))) {
     return Response.json({ error: "Choose a valid document request." }, { status: 400 });
   }
-  if (clientId !== null && (!Number.isSafeInteger(clientId) || clientId < 1 || clientId > 2_147_483_647)) {
+  if (hasClientId && !clientId) {
     return Response.json({ error: "Choose a valid client." }, { status: 400 });
   }
   if (clientId !== null && (recipientId !== null || requestId !== null)) {
@@ -105,8 +143,7 @@ export async function POST(request: Request) {
       .eq("manager_id", managerId)
       .maybeSingle();
     if (clientError) {
-      console.error("Could not load the client for a workspace nudge:", clientError);
-      return Response.json({ error: "Could not verify the selected client." }, { status: 500 });
+      return databaseErrorResponse("Could not load the selected client", clientError);
     }
     if (!client) {
       return Response.json({ error: "That client was not found in this workspace." }, { status: 404 });
@@ -116,8 +153,7 @@ export async function POST(request: Request) {
       .select("id", { count: "exact", head: true })
       .eq("client_id", clientId);
     if (clientDocumentsError) {
-      console.error("Could not check the client's uploaded documents for a workspace nudge:", clientDocumentsError);
-      return Response.json({ error: "Could not verify the client's upload progress." }, { status: 500 });
+      return databaseErrorResponse("Could not check the client's uploaded documents", clientDocumentsError);
     }
     const requestLabel = typeof client.document_set === "string" ? client.document_set.trim() : "";
     if (requestLabel) {
@@ -136,8 +172,7 @@ export async function POST(request: Request) {
       .eq("client_id", clientId)
       .limit(100);
     if (requestsError) {
-      console.error("Could not load the client's Accountant requests for a nudge:", requestsError);
-      return Response.json({ error: "Could not find the Accountant assigned to this client." }, { status: 500 });
+      return databaseErrorResponse("Could not load the client's Accountant requests", requestsError);
     }
     const requestIds = (requests ?? []).map((item) => item.id);
     const { data: documents, error: documentsError } = requestIds.length
@@ -149,8 +184,7 @@ export async function POST(request: Request) {
         .limit(10_000)
       : { data: [], error: null };
     if (documentsError) {
-      console.error("Could not check the client's Accountant request progress:", documentsError);
-      return Response.json({ error: "Could not verify the client's Accountant request progress." }, { status: 500 });
+      return databaseErrorResponse("Could not check the client's Accountant request progress", documentsError);
     }
     const uploadedCounts = new Map<string, number>();
     for (const document of documents ?? []) {
@@ -184,8 +218,7 @@ export async function POST(request: Request) {
         fallbackToSingleConnectedAccountant: true,
       });
       if (connectedAccountant.error) {
-        console.error("Could not resolve the Accountant for a workspace client nudge:", connectedAccountant.error);
-        return Response.json({ error: "Could not find the Accountant assigned to this client." }, { status: 500 });
+        return databaseErrorResponse("Could not resolve the Accountant for this client", connectedAccountant.error);
       }
       if (!connectedAccountant.accountantId) {
         return Response.json(
@@ -221,8 +254,7 @@ export async function POST(request: Request) {
       .eq("manager_id", managerId)
       .maybeSingle();
     if (requestResult.error) {
-      console.error("Could not load the Accountant request for a nudge:", requestResult.error);
-      return Response.json({ error: "Could not verify the selected document request." }, { status: 500 });
+      return databaseErrorResponse("Could not load the selected Accountant request", requestResult.error);
     }
     if (!requestResult.data) {
       return Response.json({ error: "That document request was not found in this workspace." }, { status: 404 });
@@ -239,8 +271,7 @@ export async function POST(request: Request) {
       .eq("manager_id", managerId)
       .eq("accountant_id", linkedRequest.accountant_id);
     if (documentsResult.error) {
-      console.error("Could not check the selected Accountant request's uploads:", documentsResult.error);
-      return Response.json({ error: "Could not verify the selected request's upload status." }, { status: 500 });
+      return databaseErrorResponse("Could not check the selected Accountant request's uploads", documentsResult.error);
     }
     uploadedCount = documentsResult.count ?? 0;
     if (uploadedCount >= linkedRequest.required_document_count) {
@@ -258,8 +289,7 @@ export async function POST(request: Request) {
     .eq("role", "accountant")
     .limit(100);
   if (membersError) {
-    console.error("Could not load accountants for a workspace nudge:", membersError);
-    return Response.json({ error: "Could not load workspace accountants." }, { status: 500 });
+    return databaseErrorResponse("Could not load workspace accountants", membersError);
   }
   const effectiveRecipientId = linkedRequest?.accountant_id ?? recipientId;
   const recipients = clientRecipientIds
@@ -283,8 +313,7 @@ export async function POST(request: Request) {
     .eq("id", user.id)
     .maybeSingle();
   if (profileError) {
-    console.error("Could not load the manager name for a workspace nudge:", profileError);
-    return Response.json({ error: "Could not prepare the workspace nudge." }, { status: 500 });
+    return databaseErrorResponse("Could not load the Manager name", profileError);
   }
 
   const managerName = managerProfile?.full_name || user.email?.split("@")[0] || "Your manager";
@@ -303,19 +332,21 @@ export async function POST(request: Request) {
   const titlePrefix = requestIsOverdue
     ? `Overdue ${type === "reminder" ? "reminder" : "nudge"}`
     : type === "update" ? "Important update" : type === "reminder" ? "Reminder" : "Nudge";
-  const requestDueDate = linkedRequest?.deadline_at
+  const nudgeRequestLabel = linkedRequest?.label ?? linkedClient?.label;
+  const nudgeDeadline = linkedRequest?.deadline_at ?? linkedClient?.deadline_at;
+  const requestDueDate = nudgeDeadline
     ? new Intl.DateTimeFormat("en-GB", {
       day: "numeric",
       month: "short",
       year: "numeric",
       timeZone: "UTC",
-    }).format(new Date(linkedRequest.deadline_at))
+    }).format(new Date(nudgeDeadline))
     : "date not set";
-  const notificationTitle = requestSpecificNudge && linkedRequest
-    ? `Reminder: ${linkedRequest.label}`
+  const notificationTitle = requestSpecificNudge && nudgeRequestLabel
+    ? `Reminder: ${nudgeRequestLabel}`
     : `${titlePrefix} from ${managerName}`;
-  const notificationMessage = requestSpecificNudge && linkedRequest
-    ? `${managerName} sent a nudge to upload documents for ${linkedRequest.label} (due ${requestDueDate}).`
+  const notificationMessage = requestSpecificNudge && nudgeRequestLabel
+    ? `${managerName} sent a nudge to upload documents for ${nudgeRequestLabel} (due ${requestDueDate}).`
     : message;
   const targetUrl = targetView === "documents" || linkedRequest
     ? `/accountant?workspaceId=${encodeURIComponent(managerId)}&view=documents`
@@ -391,8 +422,13 @@ export async function POST(request: Request) {
       preparePushNotifications,
     ));
   } catch (deliveryError: unknown) {
-    console.error("Could not create and deliver workspace Accountant nudges:", deliveryError);
-    return Response.json({ error: "Could not send the nudge to workspace accountants." }, { status: 500 });
+    return failureResponse("Could not create and deliver the workspace notification", deliveryError);
   }
+  console.info("[Workspace Nudge] delivery summary:", {
+    managerId,
+    recipientIds: recipients.map((recipient) => recipient.user_id),
+    insertedNotificationCount: notifications.length,
+    pushDelivery,
+  });
   return Response.json({ data: { sentCount: notifications.length, pushDelivery } }, { status: 201 });
 }

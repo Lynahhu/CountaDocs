@@ -67,7 +67,10 @@ export async function GET(request: Request) {
   ]);
   if (error) {
     console.error("Could not check the workspace push notification setting:", error);
-    return Response.json({ error: "Could not load push notification settings." }, { status: 500 });
+    return Response.json({
+      error: `Could not load push notification settings: ${error.message}`,
+      errorCode: error.code,
+    }, { status: 500 });
   }
 
   let endpointKnown = false;
@@ -80,7 +83,10 @@ export async function GET(request: Request) {
       .abortSignal(AbortSignal.timeout(10_000));
     if (endpointError) {
       console.error("Could not check whether the browser push endpoint is still registered:", endpointError);
-      return Response.json({ error: "Could not check the browser push subscription." }, { status: 500 });
+      return Response.json({
+        error: `Could not check the browser push subscription: ${endpointError.message}`,
+        errorCode: endpointError.code,
+      }, { status: 500 });
     }
     endpointKnown = Boolean(matchingSubscription?.length);
   }
@@ -96,7 +102,10 @@ export async function GET(request: Request) {
       .maybeSingle();
     if (membershipError) {
       console.error("Could not check the Accountant's first-time push prompt:", membershipError);
-      return Response.json({ error: "Could not check the notification prompt status." }, { status: 500 });
+      return Response.json({
+        error: `Could not check the notification prompt status: ${membershipError.message}`,
+        errorCode: membershipError.code,
+      }, { status: 500 });
     }
     onboardingEligible = membership?.push_onboarding_seen_at === null;
     pushEnabled = membership?.push_enabled !== false;
@@ -108,10 +117,29 @@ export async function GET(request: Request) {
       .maybeSingle();
     if (managerError) {
       console.error("Could not check the Manager's workspace push preference:", managerError);
-      return Response.json({ error: "Could not check the Push alerts preference." }, { status: 500 });
+      return Response.json({
+        error: `Could not check the Push alerts preference: ${managerError.message}`,
+        errorCode: managerError.code,
+      }, { status: 500 });
     }
     pushEnabled = manager?.push_enabled !== false;
   }
+
+  const endpointOrigins = Array.from(new Set((data ?? []).map((subscription) => {
+    try {
+      return new URL(subscription.endpoint).origin;
+    } catch {
+      return "invalid";
+    }
+  })));
+  console.info("[Workspace Push] saved subscription status:", {
+    workspaceRole: role,
+    subscriptionCount: data?.length ?? 0,
+    endpointOrigins,
+    browserEndpointKnown: endpointKnown,
+    pushEnabled,
+    vapidConfigured: Boolean(publicKey),
+  });
 
   return Response.json({
     pushAvailable: Boolean(publicKey),
@@ -173,7 +201,10 @@ export async function PATCH(request: Request) {
         role,
         reason: "Workspace account was not found.",
       });
-      return Response.json({ error: "Could not save the Push alerts preference." }, { status: 500 });
+      return Response.json({
+        error: `Could not save the Push alerts preference: ${preferenceError?.message ?? "workspace account was not found"}`,
+        ...(preferenceError?.code ? { errorCode: preferenceError.code } : {}),
+      }, { status: 500 });
     }
     return Response.json({ pushEnabled: savedPreference });
   }
@@ -191,7 +222,10 @@ export async function PATCH(request: Request) {
     .maybeSingle();
   if (error) {
     console.error("Could not record the Accountant's first-time push prompt:", error);
-    return Response.json({ error: "Could not save the notification prompt status." }, { status: 500 });
+    return Response.json({
+      error: `Could not save the notification prompt status: ${error.message}`,
+      errorCode: error.code,
+    }, { status: 500 });
   }
   return Response.json({ seen: Boolean(data) });
 }
@@ -234,7 +268,10 @@ export async function POST(request: Request) {
       code: error.code,
       message: error.message,
     });
-    return Response.json({ error: "Could not enable push notifications for this workspace." }, { status: 500 });
+    return Response.json({
+      error: `Could not enable push notifications for this workspace: ${error.message}`,
+      errorCode: error.code,
+    }, { status: 500 });
   }
 
   if (role === "accountant") {
@@ -246,7 +283,10 @@ export async function POST(request: Request) {
       .eq("role", "accountant");
     if (preferenceError) {
       console.error("Could not enable the Accountant's workspace push preference:", preferenceError);
-      return Response.json({ error: "Could not save the Push alerts preference." }, { status: 500 });
+      return Response.json({
+        error: `Could not save the Push alerts preference: ${preferenceError.message}`,
+        errorCode: preferenceError.code,
+      }, { status: 500 });
     }
   } else {
     const { error: preferenceError } = await adminClient
@@ -255,7 +295,10 @@ export async function POST(request: Request) {
       .eq("user_id", user.id);
     if (preferenceError) {
       console.error("Could not enable the Manager's workspace push preference:", preferenceError);
-      return Response.json({ error: "Could not save the Push alerts preference." }, { status: 500 });
+      return Response.json({
+        error: `Could not save the Push alerts preference: ${preferenceError.message}`,
+        errorCode: preferenceError.code,
+      }, { status: 500 });
     }
   }
 
@@ -295,7 +338,10 @@ export async function DELETE(request: Request) {
         userId: user.id,
         reason: "Workspace membership was not found.",
       });
-      return Response.json({ error: "Could not save the Push alerts preference." }, { status: 500 });
+      return Response.json({
+        error: `Could not save the Push alerts preference: ${preferenceError?.message ?? "workspace membership was not found"}`,
+        ...(preferenceError?.code ? { errorCode: preferenceError.code } : {}),
+      }, { status: 500 });
     }
   } else {
     const { data: manager, error: preferenceError } = await adminClient
@@ -310,7 +356,10 @@ export async function DELETE(request: Request) {
         userId: user.id,
         reason: "Manager account was not found.",
       });
-      return Response.json({ error: "Could not save the Push alerts preference." }, { status: 500 });
+      return Response.json({
+        error: `Could not save the Push alerts preference: ${preferenceError?.message ?? "Manager account was not found"}`,
+        ...(preferenceError?.code ? { errorCode: preferenceError.code } : {}),
+      }, { status: 500 });
     }
   }
   if (!endpoint) {
@@ -328,7 +377,10 @@ export async function DELETE(request: Request) {
     .eq("endpoint", endpoint);
   if (error) {
     console.error("Could not disable workspace push notifications:", error);
-    return Response.json({ error: "Could not disable push notifications for this workspace." }, { status: 500 });
+    return Response.json({
+      error: `Could not disable push notifications for this workspace: ${error.message}`,
+      errorCode: error.code,
+    }, { status: 500 });
   }
   const { data: otherSubscriptions, error: otherSubscriptionsError } = await adminClient
     .from("workspace_push_subscriptions")

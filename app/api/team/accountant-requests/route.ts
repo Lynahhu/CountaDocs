@@ -30,16 +30,10 @@ function parseDeadline(value: unknown): string | null | undefined {
   return new Date(timestamp).toISOString();
 }
 
-function parseClientId(value: unknown): number | null | undefined {
+function parseClientId(value: unknown): string | null | undefined {
   if (value === undefined || value === null || value === "") return null;
-  const clientId = typeof value === "number"
-    ? value
-    : typeof value === "string" && /^\d+$/.test(value)
-      ? Number(value)
-      : Number.NaN;
-  return Number.isInteger(clientId) && clientId > 0 && clientId <= 2_147_483_647
-    ? clientId
-    : undefined;
+  if (typeof value !== "string" || !uuidPattern.test(value.trim())) return undefined;
+  return value.trim();
 }
 
 export async function GET(request: Request) {

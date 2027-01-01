@@ -18,7 +18,7 @@ create table if not exists public.accountant_document_requests (
   id uuid primary key default gen_random_uuid(),
   manager_id uuid not null references public.managers(user_id) on delete cascade,
   accountant_id uuid not null references auth.users(id) on delete cascade,
-  client_id integer,
+  client_id uuid,
   document_type text not null,
   label text not null check (char_length(btrim(label)) between 1 and 120),
   description text,

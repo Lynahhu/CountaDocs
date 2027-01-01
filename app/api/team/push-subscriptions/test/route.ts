@@ -146,9 +146,10 @@ export async function POST(request: Request) {
     });
     return Response.json({
       error: statusCode
-        ? `Push delivery failed (HTTP ${statusCode}).`
-        : "Push delivery failed. Check the server logs for details.",
+        ? `Push delivery failed (HTTP ${statusCode}): ${message}`
+        : `Push delivery failed: ${message}`,
       providerStatusCode: statusCode,
+      providerResponseBody: responseBody,
     }, { status: 502 });
   }
 }
