@@ -3,8 +3,7 @@
  * Fixed to properly handle state switching only when unreadCount actually changes
  */
 
-import Image from "next/image";
-import { Bell } from "lucide-react";
+import WorkspaceBellIcon from "@/components/WorkspaceBellIcon";
 
 type NotificationBellProps = {
   unreadCount: number;
@@ -27,7 +26,11 @@ export default function NotificationBell({
         aria-label="Notifications"
         disabled={disabled}
       >
-        <Bell className="w-5 h-5 text-gray-500" aria-hidden="true" />
+        <WorkspaceBellIcon
+          className={className}
+          ringing={unreadCount > 0}
+          size={20}
+        />
         
         {/* Badge only shows when unreadCount > 0 */}
         {unreadCount > 0 && (
