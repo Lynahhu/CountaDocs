@@ -198,7 +198,9 @@ where notification.accountant_request_id is null
         || ').'
   );
 
-create or replace function public.claim_accountant_overdue_workspace_push_notifications(
+drop function if exists public.claim_accountant_overdue_workspace_push_notifications(timestamptz, integer);
+
+create function public.claim_accountant_overdue_workspace_push_notifications(
   p_now timestamptz,
   p_limit integer default 10
 )

@@ -8351,13 +8351,11 @@ export default function Home() {
                     const clientRequests = accountantRequests.filter((request) =>
                       request.client_id !== null && client.id !== null && request.client_id === client.id
                     );
-                    const clientProgress = getClientRequestProgress(client);
                     const activeClientRequests = clientRequests.filter((request) => request.status !== "cancelled");
                     const nudgeRequestComplete = activeClientRequests.length > 0
-                      ? activeClientRequests.every((request) => (
+                      && activeClientRequests.every((request) => (
                         request.uploaded_count >= request.required_document_count
-                      ))
-                      : clientProgress.isComplete;
+                      ));
                     const clientKey = client.id ?? client.email;
                     const isRequestsExpanded = expandedClientRequestIds.has(clientKey);
                     return (

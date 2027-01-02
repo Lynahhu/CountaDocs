@@ -151,20 +151,13 @@ export async function POST(request: Request) {
     if (!client) {
       return Response.json({ error: "That client was not found in this workspace." }, { status: 404 });
     }
-    const { count: clientUploadedCount, error: clientDocumentsError } = await adminClient
-      .from("client_documents")
-      .select("id", { count: "exact", head: true })
-      .eq("client_id", clientId);
-    if (clientDocumentsError) {
-      return databaseErrorResponse("Could not check the client's uploaded documents", clientDocumentsError);
-    }
     const requestLabel = typeof client.document_set === "string" ? client.document_set.trim() : "";
     if (requestLabel) {
       linkedClient = {
         label: requestLabel,
         deadline_at: typeof client.deadline_at === "string" ? client.deadline_at : null,
         required_document_count: getRequiredDocumentCount(requestLabel),
-        uploaded_count: clientUploadedCount ?? 0,
+        uploaded_count: 0,
       };
     }
 
@@ -216,18 +209,6 @@ export async function POST(request: Request) {
       );
     }
 
-    if (
-      !clientRecipientIds.length
-      && !(requests ?? []).length
-      && linkedClient
-      && linkedClient.uploaded_count >= linkedClient.required_document_count
-    ) {
-      return Response.json(
-        { error: "This request is complete. No reminder was sent." },
-        { status: 409 },
-      );
-    }
-
     if (!clientRecipientIds.length) {
       const connectedAccountant = await resolveConnectedAccountantForWorkspace(adminClient, managerId, {
         fallbackToSingleConnectedAccountant: true,
@@ -255,6 +236,43 @@ export async function POST(request: Request) {
             { error: "Could not synchronize this client request to the Accountant workspace." },
             { status: 500 },
           );
+        }
+      }
+      if (requestLabel) {
+        const { data: syncedRequest, error: syncedRequestError } = await adminClient
+          .from("accountant_document_requests")
+          .select("id, accountant_id, label, required_document_count, deadline_at, status")
+          .eq("manager_id", managerId)
+          .eq("client_id", clientId)
+          .eq("accountant_id", connectedAccountant.accountantId)
+          .order("created_at", { ascending: false })
+          .limit(1)
+          .maybeSingle();
+        if (syncedRequestError) {
+          return databaseErrorResponse("Could not load the synchronized Accountant request", syncedRequestError);
+        }
+        if (syncedRequest?.status === "cancelled") {
+          return Response.json(
+            { error: "This client's Accountant request was cancelled; create a new request before sending a reminder." },
+            { status: 409 },
+          );
+        }
+        if (syncedRequest) {
+          const { count, error: syncedDocumentsError } = await adminClient
+            .from("accountant_private_documents")
+            .select("id", { count: "exact", head: true })
+            .eq("accountant_request_id", syncedRequest.id)
+            .eq("manager_id", managerId)
+            .eq("accountant_id", connectedAccountant.accountantId);
+          if (syncedDocumentsError) {
+            return databaseErrorResponse("Could not check the synchronized Accountant request's uploads", syncedDocumentsError);
+          }
+          linkedRequest = syncedRequest;
+          uploadedCount = count ?? 0;
+          if (linkedClient) linkedClient.uploaded_count = uploadedCount;
+          if (uploadedCount >= syncedRequest.required_document_count) {
+            return Response.json({ error: "That document request is already complete." }, { status: 409 });
+          }
         }
       }
       clientRecipientIds = [connectedAccountant.accountantId];
