@@ -5315,7 +5315,7 @@ export default function Home() {
 
   async function sendClientNudge(client: Client) {
     const nudgeKey = client.id ?? client.email;
-    if (sendingNudgeClientsRef.current.has(nudgeKey)) return;
+    if (sendingNudgeClientsRef.current.has(nudgeKey) || nudgedClients.has(nudgeKey)) return;
     setClientNotice("");
     if (!client.id) {
       setClientNotice(t("This sample client is not connected to notifications. Add a real client record first."));
@@ -8352,6 +8352,12 @@ export default function Home() {
                       request.client_id !== null && client.id !== null && request.client_id === client.id
                     );
                     const clientProgress = getClientRequestProgress(client);
+                    const activeClientRequests = clientRequests.filter((request) => request.status !== "cancelled");
+                    const nudgeRequestComplete = activeClientRequests.length > 0
+                      ? activeClientRequests.every((request) => (
+                        request.uploaded_count >= request.required_document_count
+                      ))
+                      : clientProgress.isComplete;
                     const clientKey = client.id ?? client.email;
                     const isRequestsExpanded = expandedClientRequestIds.has(clientKey);
                     return (
@@ -8463,7 +8469,7 @@ export default function Home() {
                           aria-busy={sendingNudgeClients.has(clientKey) || undefined}
                           aria-pressed={nudgedClients.has(clientKey)}
                           className={`nudge-button${nudgedClients.has(clientKey) ? " nudged" : ""}`}
-                          disabled={clientProgress.isComplete || sendingNudgeClients.has(clientKey)}
+                          disabled={nudgeRequestComplete || sendingNudgeClients.has(clientKey) || nudgedClients.has(clientKey)}
                           onClick={() => void sendClientNudge(client)}
                           title={t("Accountant reminder")}
                           type="button"

@@ -825,7 +825,8 @@ h1, h2, h3, p { margin-top: 0; }
 .directory-card .text-button, .directory-card .primary-button { font-size: 13px; font-weight: 600; }
 .nudge-button { display: inline-flex; min-height: 32px; flex: 0 0 auto; align-items: center; justify-content: center; gap: 6px; padding: 0 9px; border: 1px solid #f1dfad; border-radius: 6px; color: #876312; background: rgba(214, 154, 23, .12); cursor: pointer; font-size: 13px; font-weight: 600; transition: background .15s, border-color .15s; }
 .nudge-button:hover { border-color: #e8ca77; background: rgba(214, 154, 23, .18); }
-.nudge-button:disabled { cursor: wait; opacity: .5; }
+.nudge-button:disabled { cursor: not-allowed; opacity: .5; }
+.nudge-button:disabled[aria-busy="true"] { cursor: wait; }
 .nudge-button svg { color: #d69a17; }
 .nudge-button.nudged { border-color: #d9eadf; color: #347456; background: rgba(57, 134, 99, .12); }
 .nudge-button.nudged:hover { background: rgba(57, 134, 99, .18); }
