@@ -1,10 +1,12 @@
 import { getRequestAuthContext } from "@/lib/manager-auth-server";
-import { findMatchingClientsForAccountant } from "@/lib/workspace-team-server";
+import { findAccountantWorkspaceClients } from "@/lib/workspace-team-server";
 import {
+  buildWorkspaceQrDataUrl,
   getConnectedAccountantWorkspaceAccess,
   getOrCreatePermanentWorkspaceCode,
   isMissingColumnError,
 } from "@/lib/workspace-access-server";
+import { resolveTrustedOrigin } from "@/lib/security";
 
 function databaseErrorResponse(operation: string, error: { code?: string; message: string }) {
   console.error(`Could not ${operation} accountant workspace data:`, error);
@@ -108,12 +110,13 @@ export async function GET(request: Request) {
     sharedConversation = ensuredConversation;
   }
 
-  let matchedClients: Awaited<ReturnType<typeof findMatchingClientsForAccountant>> = [];
+  let matchedClients: Awaited<ReturnType<typeof findAccountantWorkspaceClients>> = [];
   if (role === "accountant") {
     try {
-      matchedClients = await findMatchingClientsForAccountant(
+      matchedClients = await findAccountantWorkspaceClients(
         adminClient,
         managerId,
+        user.id,
         user.email,
         user.email_confirmed_at,
       );
@@ -314,6 +317,11 @@ export async function GET(request: Request) {
       qrCode: workspaceAccess.qrCode,
       publicWorkspaceId: workspaceAccess.publicWorkspaceId,
     };
+  const workspaceJoinUrl = new URL("/accountant", resolveTrustedOrigin(request));
+  workspaceJoinUrl.searchParams.set("join", "1");
+  workspaceJoinUrl.searchParams.set("invite", normalizedAccess.accessCode);
+  workspaceJoinUrl.searchParams.set("pairingWorkspaceId", managerId);
+  const workspaceQrCode = await buildWorkspaceQrDataUrl(workspaceJoinUrl.toString());
 
   return Response.json({
     data: {
@@ -331,7 +339,7 @@ export async function GET(request: Request) {
         conversationId: useClientMessages ? sharedClientConversationId : sharedConversation.id,
         publicWorkspaceId: normalizedAccess.publicWorkspaceId,
         accessCode: normalizedAccess.accessCode,
-        qrCode: normalizedAccess.qrCode,
+        qrCode: workspaceQrCode,
       },
       members: [
         {

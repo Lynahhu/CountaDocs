@@ -21,31 +21,96 @@ export type MatchingAccountantClient = {
   created_at: string;
 };
 
-export async function findMatchingClientsForAccountant(
+export async function findAccountantWorkspaceClients(
   adminClient: SupabaseClient,
   managerId: string,
+  accountantId: string,
   userEmail: string | undefined,
   emailConfirmedAt: string | null | undefined,
 ): Promise<MatchingAccountantClient[]> {
-  if (!userEmail || !emailConfirmedAt) return [];
-  const normalizedEmail = userEmail.trim().toLowerCase();
-  if (!normalizedEmail) return [];
+  const normalizedEmail = emailConfirmedAt ? userEmail?.trim().toLowerCase() ?? "" : "";
+  const [emailMatchesResult, requestsResult, membersResult] = await Promise.all([
+    normalizedEmail
+      ? adminClient
+        .from("clients")
+        .select("id, name, company_name, email, document_set, created_at")
+        .eq("manager_id", managerId)
+        .ilike("email", `%${normalizedEmail.replace(/[\\%_]/g, "\\$&")}%`)
+        .order("created_at", { ascending: false })
+        .limit(50)
+      : Promise.resolve({ data: [], error: null }),
+    adminClient
+      .from("accountant_document_requests")
+      .select("client_id")
+      .eq("manager_id", managerId)
+      .eq("accountant_id", accountantId)
+      .not("client_id", "is", null)
+      .limit(1000),
+    adminClient
+      .from("workspace_members")
+      .select("user_id")
+      .eq("manager_id", managerId)
+      .eq("role", "accountant")
+      .limit(2),
+  ]);
+  if (emailMatchesResult.error) throw emailMatchesResult.error;
+  if (requestsResult.error) throw requestsResult.error;
+  if (membersResult.error) throw membersResult.error;
 
-  const emailPattern = normalizedEmail.replace(/[\\%_]/g, "\\$&");
-  const { data, error } = await adminClient
-    .from("clients")
-    .select("id, name, company_name, email, document_set, created_at")
-    .eq("manager_id", managerId)
-    .ilike("email", `%${emailPattern}%`)
-    .order("created_at", { ascending: false })
-    .limit(50);
-  if (error) {
-    throw error;
+  const isOnlyConnectedAccountant = membersResult.data?.length === 1
+    && membersResult.data[0].user_id === accountantId;
+  let assignedClients: MatchingAccountantClient[] = [];
+  let assignedClientsError: { code?: string; message: string } | null = null;
+  if (isOnlyConnectedAccountant) {
+    const result = await adminClient
+      .from("clients")
+      .select("id, name, company_name, email, document_set, created_at")
+      .eq("manager_id", managerId)
+      .order("created_at", { ascending: false })
+      .limit(1000);
+    assignedClients = (result.data ?? []) as MatchingAccountantClient[];
+    assignedClientsError = result.error;
+  } else {
+    const assignedClientIds = Array.from(new Set(
+      (requestsResult.data ?? [])
+        .map((request) => request.client_id)
+        .filter((clientId): clientId is string | number => clientId !== null),
+    ));
+    if (assignedClientIds.length > 0) {
+      const result = await adminClient
+        .from("clients")
+        .select("id, name, company_name, email, document_set, created_at")
+        .eq("manager_id", managerId)
+        .in("id", assignedClientIds)
+        .order("created_at", { ascending: false })
+        .limit(1000);
+      assignedClients = (result.data ?? []) as MatchingAccountantClient[];
+      assignedClientsError = result.error;
+    }
+  }
+  if (assignedClientsError) {
+    throw assignedClientsError;
   }
 
-  return ((data ?? []) as MatchingAccountantClient[]).filter((client) =>
-    typeof client.email === "string" && client.email.trim().toLowerCase() === normalizedEmail
+  const assignedClientIds = new Set(
+    (requestsResult.data ?? []).map((request) => String(request.client_id)),
   );
+  const clientsById = new Map<string, MatchingAccountantClient>();
+  for (const client of [
+    ...(emailMatchesResult.data ?? []),
+    ...assignedClients,
+  ] as MatchingAccountantClient[]) {
+    clientsById.set(String(client.id), client);
+  }
+  return Array.from(clientsById.values())
+    .sort((left, right) => Date.parse(right.created_at) - Date.parse(left.created_at))
+    .filter((client) =>
+      (normalizedEmail !== ""
+        && typeof client.email === "string"
+        && client.email.trim().toLowerCase() === normalizedEmail)
+      || assignedClientIds.has(String(client.id))
+      || isOnlyConnectedAccountant
+    );
 }
 
 export async function ensureClientConversationId(

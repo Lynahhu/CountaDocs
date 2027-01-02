@@ -1010,6 +1010,7 @@ h1, h2, h3, p { margin-top: 0; }
 .deadline-removal-backdrop { z-index: 11; }
 .deadline-removal-confirm { width: min(100%, 390px); }
 .deadline-removal-confirm > p { margin: 0; color: #35413c; font-size: 13px; line-height: 1.5; }
+.request-modal.delete-client-confirmation-modal { height: auto; min-height: 0; }
 .modal-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 21px; }
 .modal-heading > div { display: grid; grid-template-columns: 38px 1fr; align-items: center; column-gap: 11px; }
 .modal-icon { display: grid; width: 38px; height: 38px; grid-row: span 2; place-items: center; border-radius: 9px; color: var(--teal); background: var(--teal-soft); }

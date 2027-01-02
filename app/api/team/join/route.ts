@@ -6,8 +6,21 @@ import { resolveTrustedOrigin } from "@/lib/security";
 import { buildWorkspaceQrDataUrl, isMissingColumnError } from "@/lib/workspace-access-server";
 import { syncExistingClientRequestsForAccountant } from "@/lib/client-accountant-sync";
 
+const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function databaseErrorResponse(operation: string, error: { code?: string; message: string }) {
+  console.error(`Could not ${operation} workspace pairing:`, {
+    code: error.code ?? null,
+    message: error.message,
+  });
+  return Response.json(
+    { error: `Could not ${operation} workspace pairing${error.code ? ` (${error.code})` : ""}.` },
+    { status: 500 },
+  );
 }
 
 export async function POST(request: Request) {
@@ -38,17 +51,72 @@ export async function POST(request: Request) {
 
   const rawCode = isRecord(payload) && typeof payload.code === "string" ? payload.code : "";
   const code = rawCode.replace(/[\s-]/g, "").toUpperCase();
+  const pairingWorkspaceId = isRecord(payload) && payload.pairingWorkspaceId !== undefined
+    ? payload.pairingWorkspaceId
+    : null;
   if (!/^[A-Z0-9]{8}$/.test(code)) {
     return Response.json({ error: "Enter the 8-character Manager code in XXXX-XXXX format." }, { status: 400 });
   }
+  if (pairingWorkspaceId !== null && (
+    typeof pairingWorkspaceId !== "string" || !uuidPattern.test(pairingWorkspaceId)
+  )) {
+    return Response.json({ error: "The QR code contains an invalid workspace ID." }, { status: 400 });
+  }
 
   const tokenHash = createHash("sha256").update(code, "utf8").digest("hex");
-  const targeted = await adminClient.rpc("redeem_manager_accountant_invitation", {
-    p_user_id: user.id,
-    p_token_hash: tokenHash,
-  });
-  let managerId = targeted.data;
-  if (targeted.error || typeof managerId !== "string") {
+  const formattedCode = `${code.slice(0, 4)}-${code.slice(4)}`;
+  const invitationLookup = await adminClient
+    .from("manager_accountant_invitations")
+    .select("manager_id")
+    .eq("token_hash", tokenHash)
+    .maybeSingle();
+  if (invitationLookup.error) {
+    return databaseErrorResponse("look up the invitation for", invitationLookup.error);
+  }
+
+  let codeWorkspaceId = invitationLookup.data?.manager_id ?? null;
+  if (!codeWorkspaceId) {
+    const workspaceCodeLookup = await adminClient
+      .from("workspace_codes")
+      .select("manager_id")
+      .eq("is_active", true)
+      .in("code", [code, formattedCode])
+      .limit(1)
+      .maybeSingle();
+    if (workspaceCodeLookup.error) {
+      return databaseErrorResponse("look up the access code for", workspaceCodeLookup.error);
+    }
+    codeWorkspaceId = workspaceCodeLookup.data?.manager_id ?? null;
+  }
+  if (
+    typeof pairingWorkspaceId === "string"
+    && codeWorkspaceId
+    && codeWorkspaceId !== pairingWorkspaceId
+  ) {
+    return Response.json(
+      { error: "This QR code's access code does not match its workspace ID. Scan a current code from the Manager." },
+      { status: 409 },
+    );
+  }
+
+  let managerId: unknown;
+  if (invitationLookup.data) {
+    const targeted = await adminClient.rpc("redeem_manager_accountant_invitation", {
+      p_user_id: user.id,
+      p_token_hash: tokenHash,
+    });
+    if (targeted.error) {
+      console.error("Could not redeem the Manager workspace invitation:", targeted.error);
+      if (targeted.error.code === "P0001") {
+        return Response.json(
+          { error: "This invitation is invalid, expired, revoked, or already used." },
+          { status: 400 },
+        );
+      }
+      return databaseErrorResponse("redeem the invitation for", targeted.error);
+    }
+    managerId = targeted.data;
+  } else {
     const config = getServerConfig();
     if (!config) {
       return Response.json({ error: "Authentication is not configured on the server." }, { status: 500 });
@@ -61,7 +129,7 @@ export async function POST(request: Request) {
       p_code: `${code.slice(0, 4)}-${code.slice(4)}`,
     });
     if (permanent.error) {
-      console.error("Could not redeem accountant workspace access:", targeted.error, permanent.error);
+      console.error("Could not redeem Manager workspace access:", permanent.error);
       if (
         permanent.error.code !== "P0001"
         || permanent.error.message !== "Invalid workspace access code"
@@ -78,14 +146,40 @@ export async function POST(request: Request) {
     }
     managerId = permanent.data;
   }
-  if (typeof managerId !== "string") {
+  if (typeof managerId !== "string" || !uuidPattern.test(managerId)) {
     return Response.json({ error: "The database did not confirm the workspace membership." }, { status: 500 });
   }
+  if (typeof pairingWorkspaceId === "string" && managerId !== pairingWorkspaceId) {
+    return Response.json(
+      { error: "The redeemed code joined a different workspace than the QR code specified." },
+      { status: 409 },
+    );
+  }
 
-  const formattedCode = `${code.slice(0, 4)}-${code.slice(4)}`;
-  const invitationUrl = new URL("/", resolveTrustedOrigin(request));
-  invitationUrl.searchParams.set("role", "accountant");
+  const { data: confirmedMembership, error: membershipError } = await adminClient
+    .from("workspace_members")
+    .select("manager_id, user_id, role")
+    .eq("manager_id", managerId)
+    .eq("user_id", user.id)
+    .maybeSingle();
+  if (membershipError) {
+    return databaseErrorResponse("confirm membership for", membershipError);
+  }
+  if (
+    confirmedMembership?.manager_id !== managerId
+    || confirmedMembership.user_id !== user.id
+    || confirmedMembership.role !== "accountant"
+  ) {
+    return Response.json(
+      { error: "The database did not confirm Accountant membership in the selected Manager workspace." },
+      { status: 500 },
+    );
+  }
+
+  const invitationUrl = new URL("/accountant", resolveTrustedOrigin(request));
+  invitationUrl.searchParams.set("join", "1");
   invitationUrl.searchParams.set("invite", formattedCode);
+  invitationUrl.searchParams.set("pairingWorkspaceId", managerId);
   const { data: storedInvite } = await adminClient
     .from("manager_accountant_invitations")
     .select("qr_code")
@@ -128,7 +222,7 @@ export async function POST(request: Request) {
   }
 
   return Response.json(
-    { data: { managerId, ...(syncWarning ? { syncWarning } : {}) } },
+    { data: { managerId, workspaceId: managerId, ...(syncWarning ? { syncWarning } : {}) } },
     { status: 200, headers: { "Cache-Control": "no-store" } },
   );
 }

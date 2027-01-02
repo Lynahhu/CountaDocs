@@ -596,6 +596,11 @@ export default function AccountantPage() {
   const [invite] = useState(() =>
     typeof window === "undefined" ? "" : new URLSearchParams(window.location.search).get("invite") ?? ""
   );
+  const [pairingWorkspaceId] = useState(() =>
+    typeof window === "undefined"
+      ? ""
+      : new URLSearchParams(window.location.search).get("pairingWorkspaceId") ?? ""
+  );
   const [focusMessageId, setFocusMessageId] = useState(() =>
     typeof window === "undefined" ? "" : new URLSearchParams(window.location.search).get("messageId") ?? ""
   );
@@ -620,7 +625,9 @@ export default function AccountantPage() {
   const [signingOut, setSigningOut] = useState(false);
   const [workspaceChrome, setWorkspaceChrome] = useState<AccountantWorkspaceChrome | null>(null);
   const loginUrl = invite
-    ? `/?role=accountant&invite=${encodeURIComponent(invite)}`
+    ? `/?role=accountant&invite=${encodeURIComponent(invite)}${pairingWorkspaceId
+      ? `&pairingWorkspaceId=${encodeURIComponent(pairingWorkspaceId)}`
+      : ""}`
     : "/?role=accountant";
 
   useLayoutEffect(() => {

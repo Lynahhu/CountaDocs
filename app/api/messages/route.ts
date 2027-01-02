@@ -617,7 +617,7 @@ export async function POST(request: Request) {
           title: pushCopy.title,
           message: pushCopy.body,
           related_message_id: insertedMessageId,
-          target_url: `/accountant?workspaceId=${encodeURIComponent(user.id)}&view=messages`,
+          target_url: `/accountant?workspaceId=${encodeURIComponent(user.id)}&view=messages&clientId=${encodeURIComponent(String(client.id))}`,
           persistDeliveryStatus: false,
         })),
       );

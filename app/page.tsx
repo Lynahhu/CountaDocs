@@ -82,10 +82,18 @@ function getRequestedAccountantWorkspaceId() {
   return new URLSearchParams(window.location.search).get("workspaceId")?.trim() ?? "";
 }
 
-function getAccountantPostAuthPath(workspaces: AuthWorkspace[], invite: string, requireJoin = false) {
+function getAccountantPostAuthPath(
+  workspaces: AuthWorkspace[],
+  invite: string,
+  requireJoin = false,
+  pairingWorkspaceId = "",
+) {
   const requestedWorkspaceId = getRequestedAccountantWorkspaceId();
-  if (invite) return `/accountant?join=1&invite=${encodeURIComponent(invite)}`;
-  if (requireJoin && !requestedWorkspaceId) return "/accountant?join=1";
+  const pairingQuery = pairingWorkspaceId
+    ? `&pairingWorkspaceId=${encodeURIComponent(pairingWorkspaceId)}`
+    : "";
+  if (invite) return `/accountant?join=1&invite=${encodeURIComponent(invite)}${pairingQuery}`;
+  if (requireJoin && !requestedWorkspaceId) return `/accountant?join=1${pairingQuery}`;
 
   const accountantWorkspaceIds = Array.from(new Set(
     workspaces.flatMap((workspace) =>
@@ -2051,6 +2059,7 @@ export default function Home() {
         const invite = pendingAccountantInvite
           || new URLSearchParams(window.location.search).get("invite")
           || "";
+        const pairingWorkspaceId = new URLSearchParams(window.location.search).get("pairingWorkspaceId") || "";
         const inviteQuery = invite ? `&invite=${encodeURIComponent(invite)}` : "";
         if (authRole === "accountant" || (accessResult.role === "accountant" && !hasManagerWorkspace)) {
           const hasAccountantWorkspace = workspaces.some((workspace) => workspace.role === "accountant");
@@ -2058,7 +2067,12 @@ export default function Home() {
           if (requireJoin && !getRequestedAccountantWorkspaceId()) {
             clearStoredAccountantWorkspace();
           }
-          const accountantPath = getAccountantPostAuthPath(workspaces, invite, requireJoin);
+          const accountantPath = getAccountantPostAuthPath(
+            workspaces,
+            invite,
+            requireJoin,
+            pairingWorkspaceId,
+          );
           if (accountantPath.startsWith("/accountant?join=1")) {
             window.sessionStorage.setItem(accountantAuthHandoffKey, "1");
           } else {
@@ -3464,6 +3478,7 @@ export default function Home() {
       const invite = pendingAccountantInvite
         || new URLSearchParams(window.location.search).get("invite")
         || "";
+      const pairingWorkspaceId = new URLSearchParams(window.location.search).get("pairingWorkspaceId") || "";
       const inviteQuery = invite ? `&invite=${encodeURIComponent(invite)}` : "";
       const accountantMembership = workspaces.some((workspace) =>
         String(workspace.role) === "accountant"
@@ -3483,6 +3498,7 @@ export default function Home() {
           workspaces as AuthWorkspace[],
           invite,
           requireJoin,
+          pairingWorkspaceId,
         );
         if (accountantPath.startsWith("/accountant?join=1")) {
           window.sessionStorage.setItem(accountantAuthHandoffKey, "1");
@@ -9474,7 +9490,7 @@ export default function Home() {
 
       {clientToDelete && (
         <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && !deletingClient) setClientToDelete(null); }}>
-          <section aria-labelledby="delete-client-title" aria-modal="true" className="request-modal delete-client-modal" role="alertdialog">
+          <section aria-labelledby="delete-client-title" aria-modal="true" className="request-modal delete-client-modal delete-client-confirmation-modal" role="alertdialog">
             <div className="modal-heading">
               <div>
                 <span className="modal-icon delete-modal-icon"><Icon name="close" size={19} /></span>

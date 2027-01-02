@@ -2,7 +2,7 @@ import { after } from "next/server";
 import { checkRateLimit } from "@/lib/rate-limit";
 import {
   ensureClientConversationId,
-  findMatchingClientsForAccountant,
+  findAccountantWorkspaceClients,
   getWorkspaceTeamContext,
 } from "@/lib/workspace-team-server";
 import { isMissingColumnError } from "@/lib/workspace-access-server";
@@ -53,11 +53,12 @@ export async function POST(request: Request) {
     : baseName;
 
   if (role === "accountant") {
-    let matchedClients: Awaited<ReturnType<typeof findMatchingClientsForAccountant>> = [];
+    let matchedClients: Awaited<ReturnType<typeof findAccountantWorkspaceClients>> = [];
     try {
-      matchedClients = await findMatchingClientsForAccountant(
+      matchedClients = await findAccountantWorkspaceClients(
         adminClient,
         managerId,
+        user.id,
         user.email,
         user.email_confirmed_at,
       );
@@ -297,11 +298,12 @@ export async function PUT(request: Request) {
   }
 
   if (role === "accountant") {
-    let matchedClients: Awaited<ReturnType<typeof findMatchingClientsForAccountant>> = [];
+    let matchedClients: Awaited<ReturnType<typeof findAccountantWorkspaceClients>> = [];
     try {
-      matchedClients = await findMatchingClientsForAccountant(
+      matchedClients = await findAccountantWorkspaceClients(
         adminClient,
         managerId,
+        user.id,
         user.email,
         user.email_confirmed_at,
       );
@@ -355,9 +357,20 @@ export async function PATCH(request: Request) {
     payload = {};
   }
 
-  const matchedClients = role === "accountant"
-    ? await findMatchingClientsForAccountant(adminClient, managerId, user.email, user.email_confirmed_at).catch(() => [])
-    : [];
+  let matchedClients: Awaited<ReturnType<typeof findAccountantWorkspaceClients>> = [];
+  if (role === "accountant") {
+    try {
+      matchedClients = await findAccountantWorkspaceClients(
+        adminClient,
+        managerId,
+        user.id,
+        user.email,
+        user.email_confirmed_at,
+      );
+    } catch (matchError: unknown) {
+      return databaseErrorResponse("load Accountant chat access", matchError as { code?: string; message: string });
+    }
+  }
 
   if (isRecord(payload) && payload.action === "toggle-pin" && typeof payload.messageId === "string" && typeof payload.pinned === "boolean") {
     if (role === "accountant" && matchedClients.length > 0) {
@@ -554,12 +567,18 @@ export async function DELETE(request: Request) {
   }
 
   if (role === "accountant") {
-    const matchedClients = await findMatchingClientsForAccountant(
-      adminClient,
-      managerId,
-      user.email,
-      user.email_confirmed_at,
-    ).catch(() => []);
+    let matchedClients: Awaited<ReturnType<typeof findAccountantWorkspaceClients>> = [];
+    try {
+      matchedClients = await findAccountantWorkspaceClients(
+        adminClient,
+        managerId,
+        user.id,
+        user.email,
+        user.email_confirmed_at,
+      );
+    } catch (matchError: unknown) {
+      return databaseErrorResponse("load Accountant chat access", matchError as { code?: string; message: string });
+    }
     if (matchedClients.length > 0) {
       const matchedClientIds = matchedClients.map((client) => client.id);
       const { data: deletedClientMsg, error: clientDeleteErr } = await adminClient

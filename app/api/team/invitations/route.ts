@@ -80,9 +80,10 @@ export async function POST(request: Request) {
   ).join("");
   const formattedCode = `${code.slice(0, 4)}-${code.slice(4)}`;
   const tokenHash = createHash("sha256").update(code, "utf8").digest("hex");
-  const invitationUrl = new URL("/", resolveTrustedOrigin(request));
-  invitationUrl.searchParams.set("role", "accountant");
+  const invitationUrl = new URL("/accountant", resolveTrustedOrigin(request));
+  invitationUrl.searchParams.set("join", "1");
   invitationUrl.searchParams.set("invite", formattedCode);
+  invitationUrl.searchParams.set("pairingWorkspaceId", managerId);
   const qrCode = await buildWorkspaceQrDataUrl(invitationUrl.toString());
 
   let { data, error } = await adminClient

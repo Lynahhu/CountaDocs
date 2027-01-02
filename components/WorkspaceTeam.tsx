@@ -93,6 +93,7 @@ const managerOnlyDocumentNotificationTitles = new Set([
   "Document uploaded",
   "Request complete",
 ]);
+const workspaceIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 function isManagerOnlyDocumentNotification(notification: TeamNotification) {
   return notification.type === "file" && managerOnlyDocumentNotificationTitles.has(notification.title);
@@ -233,6 +234,24 @@ function getInvitationCodeFromQr(value: string) {
   return formatInvitationCode(code);
 }
 
+function getPairingWorkspaceIdFromQr(value: string) {
+  let pairingWorkspaceId: string | null = null;
+  try {
+    pairingWorkspaceId = new URL(value.trim()).searchParams.get("pairingWorkspaceId");
+  } catch {
+    try {
+      const parsed = JSON.parse(value) as Record<string, unknown>;
+      const candidate = parsed.pairingWorkspaceId ?? parsed.managerId;
+      pairingWorkspaceId = typeof candidate === "string" ? candidate : null;
+    } catch {
+      return null;
+    }
+  }
+  return pairingWorkspaceId && workspaceIdPattern.test(pairingWorkspaceId)
+    ? pairingWorkspaceId
+    : null;
+}
+
 function isMobileOrTabletDevice() {
   if (typeof navigator === "undefined") return false;
   const isAppleTablet = navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1;
@@ -342,6 +361,11 @@ export default function WorkspaceTeam({
   const [copiedSelfAccessCode, setCopiedSelfAccessCode] = useState(false);
   const [joinCode, setJoinCode] = useState(() => (
     typeof window === "undefined" ? "" : formatInvitationCode(new URLSearchParams(window.location.search).get("invite") ?? "")
+  ));
+  const [joinPairingWorkspaceId, setJoinPairingWorkspaceId] = useState<string | null>(() => (
+    typeof window === "undefined"
+      ? null
+      : getPairingWorkspaceIdFromQr(window.location.href)
   ));
   const [joinNotice, setJoinNotice] = useState("");
   const [messageDraft, setMessageDraft] = useState("");
@@ -1045,7 +1069,10 @@ export default function WorkspaceTeam({
           ...workspaceHeaders,
           Authorization: `Bearer ${accessTokenValue}`,
         },
-        body: JSON.stringify({ code }),
+        body: JSON.stringify({
+          code,
+          ...(joinPairingWorkspaceId ? { pairingWorkspaceId: joinPairingWorkspaceId } : {}),
+        }),
       });
 
       let response = await submitJoin(token);
@@ -1063,11 +1090,17 @@ export default function WorkspaceTeam({
       }
 
       const result = await response.json() as {
-        data?: { managerId?: string; syncWarning?: string };
+        data?: { managerId?: string; workspaceId?: string; syncWarning?: string };
         error?: string;
       };
       if (!response.ok) throw new Error(result.error || "Could not join this workspace.");
-      setJoinNotice("You joined the manager's workspace.");
+      const joinedWorkspaceId = result.data?.workspaceId ?? result.data?.managerId;
+      if (joinPairingWorkspaceId && joinedWorkspaceId !== joinPairingWorkspaceId) {
+        throw new Error("The QR code and joined workspace IDs did not match. Ask the Manager for a current QR code.");
+      }
+      setJoinNotice(joinedWorkspaceId
+        ? `Joined Manager workspace ${joinedWorkspaceId}.`
+        : "You joined the manager's workspace.");
       if (result.data?.managerId) {
         if (onWorkspaceJoined) {
           await onWorkspaceJoined(result.data.managerId);
@@ -1083,7 +1116,7 @@ export default function WorkspaceTeam({
     } finally {
       setWorking(false);
     }
-  }, [accessToken, joinCode, loadData, onWorkspaceJoined, setAccessToken, workspaceHeaders]);
+  }, [accessToken, joinCode, joinPairingWorkspaceId, loadData, onWorkspaceJoined, setAccessToken, workspaceHeaders]);
 
   async function sendMessage(
     event: FormEvent<HTMLFormElement>,
@@ -1623,7 +1656,10 @@ export default function WorkspaceTeam({
           if (code) {
             const parsed = getInvitationCodeFromQr(code);
             if (target === "connect") setConnectAccountantCode(parsed);
-            else setJoinCode(parsed);
+            else {
+              setJoinPairingWorkspaceId(getPairingWorkspaceIdFromQr(code));
+              setJoinCode(parsed);
+            }
             stopCamera();
             return;
           }
@@ -1653,7 +1689,10 @@ export default function WorkspaceTeam({
       if (!code) throw new Error("No QR access code was found in that image.");
       const parsed = getInvitationCodeFromQr(code);
       if (target === "connect") setConnectAccountantCode(parsed);
-      else setJoinCode(parsed);
+      else {
+        setJoinPairingWorkspaceId(getPairingWorkspaceIdFromQr(code));
+        setJoinCode(parsed);
+      }
       setError("");
     } catch (scanError: unknown) {
       setError(scanError instanceof Error ? scanError.message : "Could not scan the selected QR image.");
@@ -1954,7 +1993,10 @@ export default function WorkspaceTeam({
               {joinMethod === "code" && (
                 <div className="team-code-panel">
                   <label>{t("Manager's Workspace Code")}
-                    <input autoCapitalize="characters" autoComplete="off" inputMode="text" maxLength={9} onChange={(event) => setJoinCode(formatInvitationCode(event.target.value))} placeholder="XXXX-XXXX" spellCheck={false} value={joinCode} />
+                    <input autoCapitalize="characters" autoComplete="off" inputMode="text" maxLength={9} onChange={(event) => {
+                      setJoinPairingWorkspaceId(null);
+                      setJoinCode(formatInvitationCode(event.target.value));
+                    }} placeholder="XXXX-XXXX" spellCheck={false} value={joinCode} />
                     <small>{t("Enter the 8-character workspace code your manager shared with you.")}</small>
                   </label>
                   <div className="team-action-row">
